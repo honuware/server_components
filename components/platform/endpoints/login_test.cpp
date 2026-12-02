@@ -111,6 +111,56 @@ TEST(LoginTest, LoginBasic) {
     Auth::ServerConfig::Shutdown();
 }
 
+// Beta feedback 4.8 (OQ-57): an account made as "Kit.Lee@Example.COM" is
+// stored lower-cased, and signing in with any capitals, or spaces around the
+// address, finds it.
+TEST(LoginTest, LoginIgnoresCapitalsAndSpacesInTheAddress) {
+    Auth::ServerConfig::Shutdown();
+    Auth::ServerConfig::InitializeTestMode();
+
+    TestDatabaseUtil testDb;
+    testDb.RunInTransaction("LoginIgnoresCapitals", [&](Transaction& transaction) {
+        EndpointTestHelper endpointHelper(transaction, testDb);
+        auto secrets = endpointHelper.GetSecretsHelper();
+        secrets->AddSecret(transaction, Secrets::kAuthSessionMaxDuractioninMicros,
+            std::to_string(15LL * 60LL * 1000000LL));
+        secrets->AddSecret(transaction, Secrets::kAuthDeviceTokenMaxDurationInMicros,
+            std::to_string(7LL * 24LL * 60LL * 60LL * 1000000LL));
+        secrets->AddSecret(transaction, Secrets::kWebsiteAddress, "example.test");
+
+        Auth::PersonHelper personHelper(testDb.GetDatabaseHelper());
+        Auth::PersonInfo info{ "Kit.Lee@Example.COM", "Kit", "Lee" };
+        personHelper.CreateFullyValidatedUser(transaction, info, "MyPassword!");
+
+        TableHelpers::People people(testDb.GetDatabaseHelper());
+        KeyValueTable stored = people.LookupPersonByEmail(transaction, "kit.lee@example.com");
+        ASSERT_FALSE(stored.empty());
+        EXPECT_EQ(stored.at(std::string(DbSchema::kPeopleEmail)), "kit.lee@example.com");
+
+        Json::JsonObject body;
+        body["email"] = std::string(" KIT.LEE@example.com ");
+        body["password"] = "MyPassword!";
+        body["remember"] = false;
+        crow::request req;
+        req.method = crow::HTTPMethod::POST;
+        req.url = "/api/login";
+        req.body = Json::Value(std::move(body)).ToString();
+        crow::response resp;
+        endpointHelper.GetWebApp().GetApp().handle_full(req, resp);
+        ThreadPool::GetInstance().Shutdown();
+
+        EXPECT_EQ(resp.code, 200);
+        auto cookieManager = endpointHelper.GetCookieManagerTest();
+        ASSERT_TRUE(cookieManager->GetCookies().count("session_token"));
+        TableHelpers::Sessions sessions(testDb.GetDatabaseHelper());
+        KeyValueTable session = sessions.LookupSessionByUuid(
+            transaction, cookieManager->GetCookies().at("session_token"));
+        EXPECT_EQ(session.at(std::string(DbSchema::kSessionsPersonId)),
+                  stored.at(std::string(DbSchema::kPeopleId)));
+    });
+    Auth::ServerConfig::Shutdown();
+}
+
 TEST(LoginTest, LoginRemember) {
     Auth::ServerConfig::Shutdown();
     Auth::ServerConfig::InitializeTestMode();

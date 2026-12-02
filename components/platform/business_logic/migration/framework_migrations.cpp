@@ -7,6 +7,7 @@
 #include "db_schema/admin_column_data_info.h"
 #include "db_schema/make_framework_tables.h"
 #include "db_schema/password_reset_tokens.h"
+#include "db_schema/people.h"
 #include "db_schema/role_assignments.h"
 #include "db_schema/role_permissions.h"
 #include "db_schema/site_assets.h"
@@ -120,6 +121,24 @@ std::vector<Migration> BuildFrameworkMigrations() {
                     transaction.RunSqlStatement(
                         sql, std::string(table), std::string(column));
                 }
+            },
+        },
+        // Beta feedback 4.8 (OQ-57): addresses are stored lower-cased now
+        // (People::AddPerson, UpdatePerson); this brings the ones stored
+        // before to the same form. email is CITEXT, so the comparison must be
+        // on ::text: a CITEXT `<>` ignores case and would match nothing. The
+        // unique constraint is case-insensitive too, so no two rows can
+        // collide. Only an UPDATE, so a fresh database and a second run both
+        // change nothing.
+        Migration{
+            NamespacedMigrationId(kFrameworkMigrationNamespace,
+                                  "0004_lower_case_emails"),
+            [](Transaction& transaction) {
+                const std::string email(DbSchema::kPeopleEmail);
+                transaction.RunSqlStatement(
+                    "UPDATE " + std::string(DbSchema::kPeopleTable)
+                    + " SET " + email + " = lower(" + email + "::text)"
+                    + " WHERE " + email + "::text <> lower(" + email + "::text)");
             },
         },
     };

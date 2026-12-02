@@ -24,6 +24,7 @@
 #include "sql_util/table_helpers/people.h"
 #include "sql_util/table_helpers/site_assets.h"
 #include "test/src/util/database_test_helper.h"
+#include "util/types.h"
 
 namespace Migration {
 namespace {
@@ -175,6 +176,49 @@ TEST(FrameworkMigrationsTest, RolePickersMigrationClearsTheReadOnlyFlags) {
         // And a second run (the next deploy) changes nothing.
         EXPECT_NO_THROW(rolePickers->apply(transaction));
         EXPECT_EQ(readonlyOf(DbSchema::kPeopleTable, DbSchema::kPeopleCreatedAt), "t");
+    });
+}
+
+// Beta feedback 4.8 (OQ-57): an address stored with capitals before
+// People::AddPerson lower-cased them is lower-cased by the migration. Read
+// through the production lookup and by id.
+TEST(FrameworkMigrationsTest, LowerCaseEmailsMigrationLowerCasesStoredAddresses) {
+    TestDatabaseUtil testDb;
+    testDb.RunInTransaction("LowerCaseEmailsMigration", [&](Transaction& transaction) {
+        TableHelpers::People people(testDb.GetDatabaseHelper());
+        int64_t mixedId = people.AddPerson(transaction, "kit@example.com", "Kit", "Lee", "hash");
+        int64_t lowerId = people.AddPerson(transaction, "jo@example.com", "Jo", "Ray", "hash");
+        // As AddPerson stored it before 4.8: written past the helper.
+        transaction.RunSqlStatement(
+            "UPDATE people SET email = $1 WHERE id = $2",
+            std::string("Kit.Lee@Example.COM"), StringFromInt(mixedId));
+        ASSERT_EQ(people.GetPersonById(transaction, mixedId)
+                      .at(std::string(DbSchema::kPeopleEmail)), "Kit.Lee@Example.COM");
+
+        const std::vector<Migration> migrations = BuildFrameworkMigrations();
+        const Migration* lowerCase = nullptr;
+        for (const Migration& migration : migrations) {
+            if (migration.id == NamespacedMigrationId(
+                    kFrameworkMigrationNamespace, "0004_lower_case_emails")) {
+                lowerCase = &migration;
+            }
+        }
+        ASSERT_NE(lowerCase, nullptr)
+            << "the lower_case_emails migration is missing from the chain";
+
+        lowerCase->apply(transaction);
+
+        EXPECT_EQ(people.GetPersonById(transaction, mixedId)
+                      .at(std::string(DbSchema::kPeopleEmail)), "kit.lee@example.com");
+        EXPECT_EQ(people.LookupPersonByEmail(transaction, "kit.lee@example.com")
+                      .at(std::string(DbSchema::kPeopleId)), StringFromInt(mixedId));
+        EXPECT_EQ(people.GetPersonById(transaction, lowerId)
+                      .at(std::string(DbSchema::kPeopleEmail)), "jo@example.com");
+
+        // And a second run (the next deploy) changes nothing.
+        EXPECT_NO_THROW(lowerCase->apply(transaction));
+        EXPECT_EQ(people.GetPersonById(transaction, mixedId)
+                      .at(std::string(DbSchema::kPeopleEmail)), "kit.lee@example.com");
     });
 }
 

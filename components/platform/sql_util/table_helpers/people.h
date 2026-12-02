@@ -1,5 +1,6 @@
 #pragma once
 
+#include <string>
 #include <string_view>
 #include <vector>
 
@@ -7,6 +8,12 @@
 #include "sql_util/database_common.h"
 
 namespace TableHelpers {
+
+// An account's email address as it is stored and looked up: no spaces around
+// it, lower-cased. people.email is CITEXT, so lookups ignore capitals anyway;
+// this keeps what's stored (and shown, and mailed to) in one form (Beta
+// feedback 4.8, OQ-57).
+std::string NormalizePersonEmail(std::string_view email);
 
 class People
 {

@@ -129,10 +129,10 @@ TEST(PeopleTableTest, AddPersonEmailCaseInsensitive) {
         EXPECT_EQ(upper.at(std::string(DbSchema::kPeopleId)),
             std::to_string(id));
 
-        // CITEXT preserves the original case in storage; only comparisons
-        // fold case.
+        // Beta feedback 4.8 (OQ-57): stored lower-cased. CITEXT alone would
+        // keep "Mason@Example.com" and only fold case when comparing.
         EXPECT_EQ(lower.at(std::string(DbSchema::kPeopleEmail)),
-            "Mason@Example.com");
+            "mason@example.com");
 
         // A second insert with a differently-cased version of the same
         // email must violate the unique constraint.
@@ -147,6 +147,61 @@ TEST(PeopleTableTest, AddPersonEmailCaseInsensitive) {
                         msg.find("constraint") != std::string::npos)
                 << "unexpected error text: " << msg;
         }
+        });
+}
+
+// Beta feedback 4.8 (OQ-57): one stored form for an address.
+TEST(PeopleTableTest, NormalizePersonEmailTrimsAndLowerCases) {
+    EXPECT_EQ(NormalizePersonEmail("  Kit.Lee+Yoga@Example.COM \t"), "kit.lee+yoga@example.com");
+    EXPECT_EQ(NormalizePersonEmail("kit@example.com"), "kit@example.com");
+    EXPECT_EQ(NormalizePersonEmail(""), "");
+}
+
+TEST(PeopleTableTest, AddPersonStoresTheAddressLowerCasedAndTrimmed) {
+    TestDatabaseUtil testDatabaseUtil;
+    testDatabaseUtil.RunInTransaction("AddPersonStoresLowerCase", [&](Transaction& transaction) {
+        People people(testDatabaseUtil.GetDatabaseHelper());
+        int64_t id = people.AddPerson(
+            transaction, " Kit.Lee@Example.COM ", "Kit", "Lee", "hash");
+
+        // Read back by id, so the lookup's own normalizing can't hide it.
+        KeyValueTable row = people.GetPersonById(transaction, id);
+        EXPECT_EQ(row.at(std::string(DbSchema::kPeopleEmail)), "kit.lee@example.com");
+
+        // Found whatever capitals or spaces are typed at sign-in.
+        KeyValueTable typed = people.LookupPersonByEmail(transaction, "  KIT.LEE@example.com ");
+        ASSERT_FALSE(typed.empty());
+        EXPECT_EQ(typed.at(std::string(DbSchema::kPeopleId)), StringFromInt(id));
+        });
+}
+
+TEST(PeopleTableTest, UpdatePersonStoresANewAddressLowerCased) {
+    TestDatabaseUtil testDatabaseUtil;
+    testDatabaseUtil.RunInTransaction("UpdatePersonStoresLowerCase", [&](Transaction& transaction) {
+        People people(testDatabaseUtil.GetDatabaseHelper());
+        int64_t id = people.AddPerson(transaction, "old@example.com", "Kit", "Lee", "hash");
+
+        people.UpdatePerson(transaction, id, {
+            { std::string(DbSchema::kPeopleEmail), "New.Address@Example.com " }
+        });
+
+        EXPECT_EQ(people.GetPersonById(transaction, id).at(std::string(DbSchema::kPeopleEmail)),
+                  "new.address@example.com");
+        EXPECT_TRUE(people.LookupPersonByEmail(transaction, "old@example.com").empty());
+        });
+}
+
+TEST(PeopleTableTest, VerifyPersonEmailFindsTheAccountWhateverTheCapitals) {
+    TestDatabaseUtil testDatabaseUtil;
+    testDatabaseUtil.RunInTransaction("VerifyPersonEmailCapitals", [&](Transaction& transaction) {
+        People people(testDatabaseUtil.GetDatabaseHelper());
+        int64_t id = people.AddPerson(transaction, "Kit@Example.com", "Kit", "Lee", "hash");
+
+        // The activation link carries the address as it was typed.
+        people.VerifyPersonEmail(transaction, " KIT@example.com");
+
+        EXPECT_FALSE(people.GetPersonById(transaction, id)
+                         .at(std::string(DbSchema::kPeopleEmailVerifiedAt)).empty());
         });
 }
 

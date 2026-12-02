@@ -4,8 +4,13 @@
 #include "sql_util/database_access/database_crud_helpers.h"
 #include "sql_util/database_access/database_util.h"
 #include "util/date_time_util.h"
+#include "util/types.h"
 
 namespace TableHelpers {
+
+std::string NormalizePersonEmail(std::string_view email) {
+    return StringToLower(StringTrim(email));
+}
 
 People::People(DatabaseHelper databaseHelper)
     : databaseHelper_(databaseHelper) {}
@@ -17,7 +22,7 @@ int64_t People::AddPerson(
     std::string_view lastName,
     std::string_view passwordHash) {
     KeyValueTable kv = {
-        { std::string(DbSchema::kPeopleEmail), std::string(email) },
+        { std::string(DbSchema::kPeopleEmail), NormalizePersonEmail(email) },
         { std::string(DbSchema::kPeopleFirstName), std::string(firstName) },
         { std::string(DbSchema::kPeopleLastName), std::string(lastName) },
         { std::string(DbSchema::kPeoplePasswordHash), std::string(passwordHash) }
@@ -46,12 +51,13 @@ KeyValueTable People::GetPersonById(
 
 KeyValueTable People::LookupPersonByEmail(
     Transaction& transaction, std::string_view email) const {
+    // CITEXT ignores capitals; spaces around a typed address are dropped here.
     return DbCrud::GetRow(
         transaction,
         databaseHelper_,
         DbSchema::kPeopleTable,
         DbSchema::kPeopleEmail,
-        email);
+        NormalizePersonEmail(email));
 }
 
 std::string People::GetCreatedAt(
@@ -87,7 +93,7 @@ void People::VerifyPersonEmail(
         databaseHelper_,
         DbSchema::kPeopleTable,
         DbSchema::kPeopleEmail,
-        email,
+        NormalizePersonEmail(email),
         kv,
         { std::string(DbSchema::kDatabaseInfoDefaultNow) });
 }
@@ -107,6 +113,10 @@ void People::UpdatePerson(
         }
     }
     auto keyValueTableCopy = keyValueTable;
+    auto emailIt = keyValueTableCopy.find(std::string(DbSchema::kPeopleEmail));
+    if (emailIt != keyValueTableCopy.end()) {
+        emailIt->second = NormalizePersonEmail(emailIt->second);
+    }
     keyValueTableCopy[std::string(DbSchema::kPeopleUpdatedAt)] = DbSchema::kDatabaseInfoDefaultNow;
     // Update arbitrary fields for a person by id.
     DbCrud::UpdateRow(
