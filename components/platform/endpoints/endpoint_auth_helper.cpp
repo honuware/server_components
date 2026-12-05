@@ -85,6 +85,10 @@ void EndpointAuthHelper::Initialize() {
     }
 }
 
+void EndpointAuthHelper::InitializeTenantOnly() {
+    ResolveTenant();
+}
+
 void EndpointAuthHelper::LogRequestSetupFailure(std::string_view what) {
     int64_t suppressed = 0;
     if (app_.GetRequestSetupLogThrottle().ShouldLog(&suppressed)) {

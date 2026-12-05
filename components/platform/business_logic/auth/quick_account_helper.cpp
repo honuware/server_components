@@ -5,6 +5,7 @@
 #include "business_logic/auth/auth_helper.h"
 #include "business_logic/auth/person.h"
 #include "business_logic/auth/quick_account_welcome_mail.h"
+#include "business_logic/branding/mail_layout.h"
 #include "db_schema/people.h"
 #include "util/mail/tenant_branding.h"
 #include "util/secrets/secret_keys.h"
@@ -104,8 +105,8 @@ QuickAccountResult QuickAccountHelper::EnsureAccountWithWelcome(
         // hardcoded in the template. The studio name doubles as the From-header
         // display name today; TenantBranding keeps the fields separate so the
         // tenancy project can diverge them per-tenant.
-        ::Mail::TenantBranding branding =
-            ::Mail::LoadTenantBranding(*secretsHelper_, transaction);
+        ::Mail::MailBranding branding =
+            ::Mail::LoadMailBranding(*secretsHelper_, transaction);
 
         std::string htmlBody =
             Mail::GenerateQuickAccountWelcomeBody(emailData, branding);

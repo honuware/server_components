@@ -1,6 +1,7 @@
 #pragma once
 
 #include <cstddef>
+#include <map>
 #include <string>
 #include <string_view>
 #include <vector>
@@ -101,5 +102,23 @@ std::string LookupFontStack(
     DatabaseHelper databaseHelper,
     Transaction& transaction,
     std::string_view family);
+
+// Beta feedback 9.2 — LoadSiteFontInventory and every LookupFontStack answer,
+// read in ONE query (SiteFonts::GetFontsForSiteInfo) instead of three plus
+// one per role. site_info uses this; the answers are the same.
+struct SiteFontSnapshot {
+    SiteFontInventory inventory;
+    // family -> fallback, for every family row, active or not; the first row
+    // wins should two share a name.
+    std::map<std::string, std::string> fallbackByFamily;
+
+    // What LookupFontStack answers for `family`.
+    std::string StackFor(std::string_view family) const;
+};
+
+SiteFontSnapshot LoadSiteFontSnapshot(
+    DatabaseHelper databaseHelper,
+    Transaction& transaction,
+    std::string_view faceUrlPrefix);
 
 }  // namespace Branding

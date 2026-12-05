@@ -3,8 +3,19 @@
 TransactionImpl::TransactionImpl(pqxx::transaction_base& trans)
     : trans_(trans) {}
 
+ColumnListCache* TransactionImpl::GetColumnListCache() {
+    return &columnListCache_;
+}
+
+void TransactionImpl::BeforeStatement(std::string_view sqlStatement) {
+    if (ColumnListCache::MayChangeColumns(sqlStatement)) {
+        columnListCache_.Clear();
+    }
+}
+
 DataResults TransactionImpl::RunSqlStatementReturningDataResultsHelper(
     std::string_view sqlStatement, const ExecParamsHelper& execParamsHelper) {
+    BeforeStatement(sqlStatement);
     StringArray columnNames;
     StringTable stringTable;
     pqxx::result res = trans_.exec_params(
@@ -30,6 +41,7 @@ DataResults TransactionImpl::RunSqlStatementReturningDataResultsHelper(
 
 KeyValueTableArray TransactionImpl::RunSqlStatementReturningKeyValueTableArrayHelper(
     std::string_view sqlStatement, const ExecParamsHelper& execParamsHelper) {
+    BeforeStatement(sqlStatement);
     KeyValueTableArray tableArray;
     pqxx::result res = trans_.exec_params(
         std::string(sqlStatement), execParamsHelper.GetParams());
@@ -51,6 +63,7 @@ KeyValueTableArray TransactionImpl::RunSqlStatementReturningKeyValueTableArrayHe
 
 StringTable TransactionImpl::RunSqlStatementReturningStringTableHelper(
     std::string_view sqlStatement, const ExecParamsHelper& execParamsHelper) {
+    BeforeStatement(sqlStatement);
     StringTable table;
     pqxx::result res = trans_.exec_params(
         std::string(sqlStatement), execParamsHelper.GetParams());
@@ -73,6 +86,7 @@ StringTable TransactionImpl::RunSqlStatementReturningStringTableHelper(
 KeyValueTable TransactionImpl::RunSqlStatementReturningOneRowHelper(
     std::string_view sqlStatement,
     const ExecParamsHelper& execParamsHelper) {
+    BeforeStatement(sqlStatement);
     KeyValueTable keyValueTable;
     pqxx::result res = trans_.exec_params(std::string(sqlStatement), execParamsHelper.GetParams());
     if (res.size() > 0) {
@@ -93,6 +107,7 @@ KeyValueTable TransactionImpl::RunSqlStatementReturningOneRowHelper(
 std::string TransactionImpl::RunSqlStatementReturningOneValueHelper(
     std::string_view sqlStatement,
     const ExecParamsHelper& execParamsHelper) {
+    BeforeStatement(sqlStatement);
     std::string value;
     pqxx::row result = trans_.exec_params1(
         std::string(sqlStatement), execParamsHelper.GetParams());
@@ -103,6 +118,7 @@ std::string TransactionImpl::RunSqlStatementReturningOneValueHelper(
 void TransactionImpl::RunSqlStatementHelper(
     std::string_view sqlStatement,
     const ExecParamsHelper& execParamsHelper) {
+    BeforeStatement(sqlStatement);
     trans_.exec_params0(
         std::string(sqlStatement), execParamsHelper.GetParams());
 }

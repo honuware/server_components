@@ -4,10 +4,12 @@
 #include <string_view>
 
 #include "business_logic/branding/site_font_inventory.h"
+#include "business_logic/branding/site_settings_cache.h"
 #include "util/json_value.h"
 #include "util/types.h"  // KeyValueTable
 
 class EndpointAuthHelper;
+class WebApp;
 
 namespace Endpoints {
 
@@ -55,5 +57,11 @@ Json::Value BuildSiteInfoResponse(
 // consumer gets its static branding. Exposed as a free function so
 // RegisterFrameworkEndpoints can anchor this translation unit into the link.
 Json::Value GetSiteInfo(EndpointAuthHelper& endpointAuthHelper);
+
+// Beta feedback 9.2 — GetSiteInfo's answer as sent, with its ETag, kept per
+// site in the WebApp's SiteSettingsCache (a minute, or until a setting
+// changes in this process). `fresh` rebuilds it regardless.
+Branding::CachedAnswer GetCachedSiteInfo(
+    WebApp& webApp, EndpointAuthHelper& endpointAuthHelper, bool fresh);
 
 }  // namespace Endpoints

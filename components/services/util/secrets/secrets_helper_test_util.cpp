@@ -1,10 +1,12 @@
 #include "secrets_helper_test_util.h"
 
+#include <map>
 #include <utility>
 #include "util/types.h"          // For KeyValueTable
 #include "secrets_helper.h"
 #include "secret_keys.h"
 #include "secret_values.h"
+#include "site_settings_generation.h"
 
 namespace Secrets {
 namespace Test {
@@ -62,18 +64,30 @@ public:
     void AddSecretTest(
         std::string_view name, std::string_view value) override {
         secrets_[std::string(name)] = std::string(value);
+        // As the database implementation does (Beta feedback 9.2), so a test
+        // that changes a setting sees it on the next site_info.
+        NoteSiteSettingsChanged();
     }
 
     void AddSecret(
-        Transaction& transaction, 
-        std::string_view name, 
+        Transaction& transaction,
+        std::string_view name,
         std::string_view value) override {
         AddSecretTest(name, value);
     }
 
+    void ForEachSecretTest(
+        const std::function<void(const std::string&, const std::string&)>&
+            visit) const override {
+        for (const auto& [name, value] : secrets_) {
+            visit(name, value);
+        }
+    }
+
 private:
-    // Simple in-memory store for test usage.
-    KeyValueTable secrets_;
+    // Simple in-memory store for test usage. Ordered, so ForEachSecretTest
+    // visits in name order.
+    std::map<std::string, std::string> secrets_;
 };
 
 } // anonymous namespace

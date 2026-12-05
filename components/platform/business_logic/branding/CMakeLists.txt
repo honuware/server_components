@@ -13,6 +13,17 @@ target_sources(honuware_platform PRIVATE
     site_theme_tokens.cpp
     site_font_inventory.h
     site_font_inventory.cpp
+    # Beta feedback 9.2 — the look every email shares (from the app's 5.11).
+    mail_layout.h
+    mail_layout.cpp
+    # Beta feedback 9.2 — finished site_info / page-head answers, per site.
+    site_settings_cache.h
+    site_settings_cache.cpp
+    # Beta feedback 9.4 — the server fills in the page head.
+    page_head.h
+    page_head.cpp
+    page_shell_source.h
+    page_shell_source.cpp
     # Phase 9 — a whole look as a portable artifact (theme bundles).
     theme_bundle.h
     theme_bundle_assets.h
@@ -39,11 +50,15 @@ target_sources(honuware_platform PRIVATE
 target_link_libraries(honuware_platform PUBLIC ${LIBZIP_LIB})
 
 target_sources(${HONUWARE_TESTS_TARGET} PUBLIC
+    mail_layout_test.cpp
     site_value_validation_test.cpp
     site_content_slots_test.cpp
     site_info_app_blocks_test.cpp
     site_theme_tokens_test.cpp
     site_font_inventory_test.cpp
+    site_settings_cache_test.cpp
+    page_head_test.cpp
+    page_shell_source_test.cpp
     theme_bundle_assets_test.cpp
     theme_bundle_sections_test.cpp
     theme_bundle_migrations_test.cpp

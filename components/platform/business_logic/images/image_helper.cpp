@@ -491,6 +491,25 @@ bool ImageHelper::HasPhoto(
     return tableItemPhotos_.HasPhoto(transaction, tableName, tableItemId);
 }
 
+void ImageHelper::ClampToMaxScaledSize(Transaction& transaction, int& width, int& height) {
+    if (!secretsHelper_) {
+        return;
+    }
+    std::string maxWidthText = secretsHelper_->LookupSecret(
+        transaction, Secrets::kImageMaxPublicScaledWidth);
+    std::string maxHeightText = secretsHelper_->LookupSecret(
+        transaction, Secrets::kImageMaxPublicScaledHeight);
+    const int maxWidth = maxWidthText.empty() ? 800 : std::stoi(maxWidthText);
+    const int maxHeight = maxHeightText.empty() ? 800 : std::stoi(maxHeightText);
+    if (width > maxWidth || height > maxHeight) {
+        BoundingRect::Rect inputRect{width, height};
+        BoundingRect::Rect boundingRect{maxWidth, maxHeight};
+        BoundingRect::Rect clipped = BoundingRect::GetClippedRect(inputRect, boundingRect);
+        width = clipped.width;
+        height = clipped.height;
+    }
+}
+
 ImageHelper::PhotoDimensions ImageHelper::GetPhotoDimensions(
     Transaction& transaction,
     std::string_view tableName,

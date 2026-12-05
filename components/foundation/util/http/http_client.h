@@ -34,6 +34,10 @@ struct HttpRequest {
     std::string method;  // "GET", "POST", etc.
     std::string body;
     std::map<std::string, std::string> headers;
+    // Beta feedback 9.4: the longest the whole request may take, after which
+    // Execute throws. 0 (the default) means no limit, as before. The page shell
+    // fetch sets one so a hung CloudFront request can't hold a server thread.
+    long timeoutMilliseconds = 0;
 };
 
 class HttpClient {

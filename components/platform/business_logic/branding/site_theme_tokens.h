@@ -84,4 +84,8 @@ bool IsValidThemeTokenValue(ThemeTokenType type, std::string_view value);
 KeyValueTable LoadSiteTheme(
     Secrets::SecretsHelper& secrets, Transaction& transaction);
 
+// Beta feedback 9.2 — the same, in two halves (see SiteContentSlotKeys).
+std::vector<std::string_view> SiteThemeTokenKeys();
+KeyValueTable SiteThemeFromStored(const KeyValueTable& stored);
+
 }  // namespace Branding

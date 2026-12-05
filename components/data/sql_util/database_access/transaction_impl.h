@@ -1,6 +1,7 @@
 #pragma
 
 #include "transaction.h"
+#include "column_list_cache.h"
 
 class TransactionImpl : public Transaction {
 public:
@@ -30,7 +31,13 @@ public:
         std::string_view sqlStatement,
         const ExecParamsHelper& execParamsHelper) override;
 
+    ColumnListCache* GetColumnListCache() override;
+
 private:
+    // Empties the column cache ahead of a statement that may change columns.
+    void BeforeStatement(std::string_view sqlStatement);
+
     pqxx::transaction_base& trans_;
+    ColumnListCache columnListCache_;
 };
 

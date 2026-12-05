@@ -7,6 +7,7 @@
 #include <boost/iostreams/device/back_inserter.hpp>
 #include <boost/iostreams/stream.hpp>
 
+#include "util/secrets/secret_keys.h"
 #include "util/secrets/secrets_helper_test_util.h"
 #include "test/src/util/database_test_helper.h"
 
@@ -32,6 +33,39 @@ std::vector<char> MakeTestJpeg(int width, int height) {
     boost::gil::write_view(stream, boost::gil::const_view(img),
                            boost::gil::jpeg_tag());
     return result;
+}
+
+// Beta feedback 9.8 — the size limit both photo routes share.
+TEST(ImageHelperTest, ClampToMaxScaledSizeKeepsTheShapeWithinTheLimit) {
+    TestDatabaseUtil testDb;
+    testDb.RunInTransaction("ClampToMaxScaledSize", [&](Transaction& transaction) {
+        DatabaseHelper databaseHelper = testDb.GetDatabaseHelper();
+        auto secretsHelper = Secrets::Test::MakeTestSecretsHelper();
+        secretsHelper->AddSecret(transaction, Secrets::kImageMaxPublicScaledWidth, "400");
+        secretsHelper->AddSecret(transaction, Secrets::kImageMaxPublicScaledHeight, "300");
+        ImageHelper imageHelper(databaseHelper, secretsHelper);
+
+        int width = 1200;
+        int height = 630;
+        imageHelper.ClampToMaxScaledSize(transaction, width, height);
+        EXPECT_LE(width, 400);
+        EXPECT_LE(height, 300);
+        EXPECT_NEAR(static_cast<double>(width) / height, 1200.0 / 630.0, 0.02);
+
+        int smallWidth = 200;
+        int smallHeight = 100;
+        imageHelper.ClampToMaxScaledSize(transaction, smallWidth, smallHeight);
+        EXPECT_EQ(smallWidth, 200);
+        EXPECT_EQ(smallHeight, 100);
+
+        // Without a secrets helper nothing is clamped.
+        ImageHelper unlimited(databaseHelper);
+        int bigWidth = 5000;
+        int bigHeight = 5000;
+        unlimited.ClampToMaxScaledSize(transaction, bigWidth, bigHeight);
+        EXPECT_EQ(bigWidth, 5000);
+        EXPECT_EQ(bigHeight, 5000);
+    });
 }
 
 TEST(ImageHelperTest, UploadAndAssociatePhotoSuccess) {

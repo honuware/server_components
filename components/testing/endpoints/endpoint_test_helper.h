@@ -74,6 +74,16 @@ public:
         Transaction& transaction,
         std::string_view siteKeyA,
         std::string_view siteKeyB);
+    // Beta feedback 9.1 — re-installs the fixed tenant with the PRODUCTION
+    // SecretsHelper, reading and writing `config_secrets` rows in the test
+    // transaction, in place of the in-memory test double. For tests that count
+    // a request's queries or check that a stored setting reaches a response:
+    // the double answers from memory, so it hides exactly what those measure.
+    // The framework defaults are written as rows first (as a seed would), so
+    // lookups find what the double would have found. Call once, after
+    // construction and before the requests. GetSecretsHelper() still returns
+    // the double, which the tenant no longer uses.
+    void UseDatabaseSecrets(Transaction& transaction);
     void AddAllowedTable(
         Transaction& transaction, std::string_view allowedTable);
     void AddAdminTopLevelTable(

@@ -3,10 +3,30 @@
 #include "db_schema/site_fonts.h"
 #include "sql_util/database_access/bytea.h"
 #include "sql_util/database_access/database_crud_helpers.h"
+#include "util/secrets/site_settings_generation.h"
 #include "util/types.h"
 
 namespace TableHelpers {
 namespace {
+
+// Beta feedback 9.2 — everything site_info needs from the font tables, in one
+// statement: every family (active or not: a role token may name an inactive
+// one, D13), its source when that source is active, and its uploaded faces
+// when the family is active. One row per face; a family without faces has
+// one row whose face columns are empty. Ordered as the separate queries
+// were: families by ordinal then id, faces by weight then style.
+constexpr std::string_view kSqlFontsForSiteInfo =
+    "SELECT f.site_font_id, f.family, f.fallback, f.source_kind, "
+    "f.font_source_id, f.spec, f.active AS font_active, "
+    "src.site_font_source_id AS active_source_id, src.base_url, "
+    "src.query_suffix, src.preconnect_lines, "
+    "ff.site_font_face_id, ff.weight, ff.style, ff.format "
+    "FROM site_fonts f "
+    "LEFT JOIN site_font_sources src "
+    "  ON src.site_font_source_id = f.font_source_id AND src.active = true "
+    "LEFT JOIN site_font_faces ff "
+    "  ON ff.site_font_id = f.site_font_id AND f.active = true "
+    "ORDER BY f.ordinal ASC, f.site_font_id ASC, ff.weight ASC, ff.style ASC";
 
 constexpr std::string_view kSqlAllSources =
     "SELECT * FROM site_font_sources ORDER BY source_key ASC";
@@ -64,6 +84,7 @@ int64_t SiteFonts::AddSource(
         { std::string(DbSchema::kSiteFontSourcePreconnectLines),
           std::string(preconnectLines) },
     };
+    Secrets::NoteSiteSettingsChanged();
     return DbCrud::AddRowToTableFetchInt64PrimaryKey(
         transaction, databaseHelper_, DbSchema::kSiteFontSources, kv);
 }
@@ -88,6 +109,7 @@ void SiteFonts::UpdateSource(
         transaction, databaseHelper_,
         DbSchema::kSiteFontSources, DbSchema::kSiteFontSourceId,
         StringFromInt(id), kv);
+    Secrets::NoteSiteSettingsChanged();
 }
 
 KeyValueTable SiteFonts::GetSource(Transaction& transaction, int64_t id) const {
@@ -117,6 +139,7 @@ void SiteFonts::DeleteSource(Transaction& transaction, int64_t id) {
     DbCrud::DeleteRow(
         transaction, databaseHelper_,
         DbSchema::kSiteFontSources, DbSchema::kSiteFontSourceId, StringFromInt(id));
+    Secrets::NoteSiteSettingsChanged();
 }
 
 // ---- families --------------------------------------------------------------
@@ -141,6 +164,7 @@ int64_t SiteFonts::AddFont(
     if (fontSourceId > 0) {
         kv[std::string(DbSchema::kSiteFontFontSourceId)] = StringFromInt(fontSourceId);
     }
+    Secrets::NoteSiteSettingsChanged();
     return DbCrud::AddRowToTableFetchInt64PrimaryKey(
         transaction, databaseHelper_, DbSchema::kSiteFonts, kv);
 }
@@ -175,6 +199,7 @@ void SiteFonts::UpdateFont(
         transaction.RunSqlStatement(
             std::string(kSqlClearFontSource), StringFromInt(id));
     }
+    Secrets::NoteSiteSettingsChanged();
 }
 
 KeyValueTable SiteFonts::GetFont(Transaction& transaction, int64_t id) const {
@@ -200,10 +225,16 @@ KeyValueTableArray SiteFonts::GetActiveFonts(Transaction& transaction) const {
         std::string(kSqlActiveFonts));
 }
 
+KeyValueTableArray SiteFonts::GetFontsForSiteInfo(Transaction& transaction) const {
+    return transaction.RunSqlStatementReturningKeyValueTableArray(
+        std::string(kSqlFontsForSiteInfo));
+}
+
 void SiteFonts::DeleteFont(Transaction& transaction, int64_t id) {
     DbCrud::DeleteRow(
         transaction, databaseHelper_,
         DbSchema::kSiteFonts, DbSchema::kSiteFontId, StringFromInt(id));
+    Secrets::NoteSiteSettingsChanged();
 }
 
 // ---- uploaded faces --------------------------------------------------------
@@ -224,6 +255,7 @@ int64_t SiteFonts::AddFace(
         { std::string(DbSchema::kSiteFontFaceBytes),
           SqlUtil::ByteaHexEncode(bytes) },
     };
+    Secrets::NoteSiteSettingsChanged();
     return DbCrud::AddRowToTableFetchInt64PrimaryKey(
         transaction, databaseHelper_, DbSchema::kSiteFontFaces, kv);
 }
@@ -257,6 +289,7 @@ void SiteFonts::DeleteFace(Transaction& transaction, int64_t id) {
     DbCrud::DeleteRow(
         transaction, databaseHelper_,
         DbSchema::kSiteFontFaces, DbSchema::kSiteFontFaceId, StringFromInt(id));
+    Secrets::NoteSiteSettingsChanged();
 }
 
 }  // namespace TableHelpers

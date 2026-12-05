@@ -30,6 +30,12 @@ public:
 
     void Initialize(); // Placeholder
 
+    // Beta feedback 9.4: resolves the tenant and nothing else, for the page
+    // route. A page is cached publicly (CloudFront, 60 s), so it must not read
+    // the session cookie, and must never answer with a Set-Cookie of its own
+    // (Initialize clears an expired session cookie, for example).
+    void InitializeTenantOnly();
+
     // Accessors to underlying objects
     WebApp& App();
     const crow::request& Request() const;

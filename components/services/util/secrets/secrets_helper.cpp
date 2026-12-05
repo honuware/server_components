@@ -25,6 +25,18 @@ public:
         return secretsAtRest_->Decrypt(raw);
     }
 
+    KeyValueTable LookupSecrets(
+        Transaction& transaction,
+        const std::vector<std::string_view>& names) const override {
+        KeyValueTable values = configSecrets_.LookupSecrets(transaction, names);
+        if (secretsAtRest_) {
+            for (auto& [name, value] : values) {
+                value = secretsAtRest_->Decrypt(value);
+            }
+        }
+        return values;
+    }
+
     void AddSecret(
         Transaction& transaction,
         std::string_view name,

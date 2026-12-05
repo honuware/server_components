@@ -5,6 +5,7 @@
 #include "sql_util/database_access/database_metadata.h"
 #include "util/error_response.h"
 #include "util/json_value.h"
+#include "util/secrets/site_settings_generation.h"
 
 namespace Endpoints {
 
@@ -98,6 +99,12 @@ namespace Endpoints {
                 *valueValue);
             written = true;
             });
+        if (written) {
+            // Beta feedback 9.2: page content is edited through here, and
+            // site_info is built from it. After the commit, so an answer
+            // rebuilt from now on reads the new row.
+            Secrets::NoteSiteSettingsChanged();
+        }
         return written;
     }
 

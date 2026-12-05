@@ -15,6 +15,8 @@ target_sources(honuware_services
     secrets_at_rest.cpp
     secrets_helper.h
     secrets_helper.cpp
+    site_settings_generation.h
+    site_settings_generation.cpp
 )
 
 # Phase 2.6: the SecretsHelper test double ships in honuware_testing. Phase 4.1:
@@ -33,6 +35,7 @@ target_sources(${HONUWARE_TESTS_TARGET}
     PUBLIC
     secrets_at_rest_test.cpp
     secrets_helper_test.cpp
+    site_settings_generation_test.cpp
 )
 
 target_link_libraries(honuware_services PUBLIC honuware_data ${LIBSODIUM_LIB})

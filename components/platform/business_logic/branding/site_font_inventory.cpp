@@ -281,6 +281,104 @@ SiteFontInventory LoadSiteFontInventory(
     return inventory;
 }
 
+std::string SiteFontSnapshot::StackFor(std::string_view family) const {
+    if (!IsValidFontFamilyName(family)) {
+        return "";
+    }
+    auto it = fallbackByFamily.find(std::string(family));
+    if (it == fallbackByFamily.end()) {
+        return "";
+    }
+    return ComposeFontStack(it->first, it->second);
+}
+
+SiteFontSnapshot LoadSiteFontSnapshot(
+    DatabaseHelper databaseHelper,
+    Transaction& transaction,
+    std::string_view faceUrlPrefix) {
+    SiteFontSnapshot snapshot;
+    SiteFontInventory& inventory = snapshot.inventory;
+    TableHelpers::SiteFonts fonts(databaseHelper);
+
+    // The same steps as LoadSiteFontInventory, over the one joined result.
+    struct SourceColumns {
+        std::string baseUrl;
+        std::string querySuffix;
+        std::string preconnectLines;
+    };
+    std::map<std::string, SourceColumns> sourcesById;
+    std::map<std::string, std::vector<std::string>> specsBySource;
+    std::string lastFontId;
+
+    for (const KeyValueTable& row : fonts.GetFontsForSiteInfo(transaction)) {
+        const std::string fontId = ValueOr(row, DbSchema::kSiteFontId);
+        const bool firstRowOfFont = fontId != lastFontId;
+        lastFontId = fontId;
+
+        if (firstRowOfFont) {
+            snapshot.fallbackByFamily.emplace(
+                ValueOr(row, DbSchema::kSiteFontFamily),
+                ValueOr(row, DbSchema::kSiteFontFallback));
+
+            const std::string sourceId = ValueOr(row, "active_source_id");
+            const std::string spec = ValueOr(row, DbSchema::kSiteFontSpec);
+            if (StringToBool(ValueOr(row, "font_active")) &&
+                ValueOr(row, DbSchema::kSiteFontSourceKind) ==
+                    DbSchema::kSiteFontSourceKindCdn &&
+                !sourceId.empty() && !spec.empty()) {
+                sourcesById[sourceId] = SourceColumns{
+                    ValueOr(row, DbSchema::kSiteFontSourceBaseUrl),
+                    ValueOr(row, DbSchema::kSiteFontSourceQuerySuffix),
+                    ValueOr(row, DbSchema::kSiteFontSourcePreconnectLines)};
+                specsBySource[sourceId].push_back(spec);
+            }
+        }
+
+        // Uploaded faces (only present for an active family).
+        if (ValueOr(row, DbSchema::kSiteFontFaceId).empty()) {
+            continue;
+        }
+        FontFaceDescriptor descriptor;
+        descriptor.family = ValueOr(row, DbSchema::kSiteFontFamily);
+        if (!IsValidFontFamilyName(descriptor.family)) {
+            continue;
+        }
+        std::string weight = ValueOr(row, DbSchema::kSiteFontFaceWeight, "400");
+        descriptor.weight = weight.empty() ? 400 : std::atoi(weight.c_str());
+        descriptor.style = ValueOr(row, DbSchema::kSiteFontFaceStyle, "normal");
+        descriptor.format = ValueOr(row, DbSchema::kSiteFontFaceFormat);
+        descriptor.url = std::string(faceUrlPrefix) +
+            ValueOr(row, DbSchema::kSiteFontFaceId);
+        if (descriptor.format.empty() || descriptor.url.empty()) {
+            continue;
+        }
+        inventory.faces.push_back(descriptor);
+    }
+
+    for (const auto& [sourceId, specs] : specsBySource) {
+        const SourceColumns& source = sourcesById[sourceId];
+        std::string url = BuildFontStylesheetUrl(
+            source.baseUrl, specs, source.querySuffix);
+        if (url.empty()) {
+            continue;
+        }
+        inventory.stylesheets.push_back(url);
+        for (FontPreconnect preconnect : ParsePreconnectLines(source.preconnectLines)) {
+            bool seen = false;
+            for (const FontPreconnect& existing : inventory.preconnects) {
+                if (existing.href == preconnect.href) {
+                    seen = true;
+                    break;
+                }
+            }
+            if (!seen) {
+                inventory.preconnects.push_back(preconnect);
+            }
+        }
+    }
+    return snapshot;
+}
+
 std::string LookupFontStack(
     DatabaseHelper databaseHelper,
     Transaction& transaction,

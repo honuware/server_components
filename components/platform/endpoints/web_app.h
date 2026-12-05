@@ -16,6 +16,7 @@
 #include "endpoints/tenant_resolution_guard.h"
 #include "endpoints/csrf_guard.h"
 #include "endpoints/security_headers.h"
+#include "business_logic/branding/site_settings_cache.h"
 #include "business_logic/tenancy/tenant_header.h"
 #include "sql_util/database_access/database_helper.h"
 #include "sql_util/schema/database_info.h"
@@ -42,6 +43,12 @@ namespace Auth {
     using CookieManagerFactoryPtr = std::shared_ptr<CookieManagerFactory>;
 
 }
+
+namespace Branding {
+
+    class PageShellSource;
+
+}  // namespace Branding
 
 namespace Tenancy {
 
@@ -155,6 +162,22 @@ public:
         return requestSetupLogThrottle_;
     }
 
+    // Beta feedback 9.2 / 9.4: finished answers built from a site's public
+    // settings (site_info, the page head). Per WebApp for the same reason.
+    Branding::SiteSettingsCache& GetSiteSettingsCache() {
+        return siteSettingsCache_;
+    }
+
+    // Beta feedback 9.4: the UI build's index.html, which the page route fills
+    // in. Null (the default, and local development) means there is no page
+    // route: addresses outside /api/ get Crow's 404.
+    void SetPageShellSource(std::shared_ptr<Branding::PageShellSource> source) {
+        pageShellSource_ = std::move(source);
+    }
+    std::shared_ptr<Branding::PageShellSource> GetPageShellSource() const {
+        return pageShellSource_;
+    }
+
 private:
     AppType app_;
     DatabaseHelper databaseHelper_;
@@ -169,6 +192,8 @@ private:
     std::shared_ptr<Tenancy::TenantResolver> tenantResolver_;
     std::shared_ptr<Tenancy::TenantResourceRegistry> tenantRegistry_;
     Util::LogThrottle requestSetupLogThrottle_{std::chrono::minutes(1)};
+    Branding::SiteSettingsCache siteSettingsCache_;
+    std::shared_ptr<Branding::PageShellSource> pageShellSource_;
 };
 
 // Base class for registering an individual route.

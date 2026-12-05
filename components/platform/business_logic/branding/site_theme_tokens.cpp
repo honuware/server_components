@@ -209,18 +209,31 @@ bool IsValidThemeTokenValue(ThemeTokenType type, std::string_view value) {
     return false;
 }
 
-KeyValueTable LoadSiteTheme(
-    Secrets::SecretsHelper& secrets, Transaction& transaction) {
+std::vector<std::string_view> SiteThemeTokenKeys() {
+    std::vector<std::string_view> keys;
+    for (const ThemeToken& token : SiteThemeTokens()) {
+        keys.push_back(token.key);
+    }
+    return keys;
+}
+
+KeyValueTable SiteThemeFromStored(const KeyValueTable& stored) {
     KeyValueTable theme;
     for (const ThemeToken& token : SiteThemeTokens()) {
-        std::string stored = secrets.LookupSecret(transaction, token.key);
-        if (!IsValidThemeTokenValue(token.type, stored)) {
+        auto it = stored.find(std::string(token.key));
+        if (it == stored.end() || !IsValidThemeTokenValue(token.type, it->second)) {
             // Unset or junk — leave it out so the stylesheet's default stands.
             continue;
         }
-        theme[std::string(token.cssVariable)] = stored;
+        theme[std::string(token.cssVariable)] = it->second;
     }
     return theme;
+}
+
+KeyValueTable LoadSiteTheme(
+    Secrets::SecretsHelper& secrets, Transaction& transaction) {
+    return SiteThemeFromStored(
+        secrets.LookupSecrets(transaction, SiteThemeTokenKeys()));
 }
 
 }  // namespace Branding

@@ -6,6 +6,7 @@
 #include "sql_util/database_access/database_metadata.h"
 #include "sql_util/table_helpers/photo_support_tables.h"
 #include "util/error_response.h"
+#include "util/secrets/site_settings_generation.h"
 
 namespace Endpoints {
 
@@ -104,6 +105,10 @@ namespace Endpoints {
                 value);
             deleted = true;
             });
+        if (deleted) {
+            // Beta feedback 9.2: site_info may be built from this table.
+            Secrets::NoteSiteSettingsChanged();
+        }
         return deleted;
     }
 

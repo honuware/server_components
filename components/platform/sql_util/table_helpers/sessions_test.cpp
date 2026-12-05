@@ -44,6 +44,28 @@ TEST(SessionsTest, AddSessionBasic) {
     });
 }
 
+// Beta feedback 9.1: the expiry is set on the clock it is checked against,
+// now_us(). A test that pins now_us() to another day gets a session that
+// expires an hour after THAT day's now, not after the wall clock's.
+TEST(SessionsTest, AddSessionExpiresOnTheNowUsClock) {
+    TestDatabaseUtil testDb;
+    testDb.RunInTransaction("AddSessionExpiresOnTheNowUsClock", [&](Transaction& transaction) {
+        constexpr int64_t kPinnedNowUs = 4102444800000000LL;  // 1 Jan 2100, UTC
+        transaction.RunSqlStatement(
+            "CREATE OR REPLACE FUNCTION now_us() RETURNS bigint LANGUAGE sql AS "
+            "$$ SELECT 4102444800000000::bigint $$");
+
+        Sessions sessions(testDb.GetDatabaseHelper());
+        int personId = AddTestPerson(transaction, testDb, "pinned@example.com");
+        int64_t oneHourUs = 60LL * 60LL * 1000000LL;
+        int sessionId = sessions.AddSession(transaction, personId, oneHourUs);
+
+        KeyValueTable row = sessions.LookupSessionById(transaction, sessionId);
+        EXPECT_EQ(std::stoll(row.at(std::string(DbSchema::kSessionsExpiresAt))),
+                  kPinnedNowUs + oneHourUs);
+    });
+}
+
 TEST(SessionsTest, AddSessionUserNotPresent) {
     TestDatabaseUtil testDb;
     testDb.RunInTransaction("AddSessionUserNotPresent", [&](Transaction& transaction) {

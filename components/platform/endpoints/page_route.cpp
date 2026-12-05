@@ -1,0 +1,220 @@
+#include "page_route.h"
+
+#include <cstdint>
+#include <exception>
+#include <optional>
+#include <stdexcept>
+#include <string>
+#include <utility>
+
+#include "endpoint_auth_helper.h"
+#include "site_info.h"
+#include "web_app.h"
+#include "sql_util/database_access/transaction.h"
+#include "util/error_response.h"
+#include "util/secrets/secret_keys.h"
+#include "util/secrets/site_settings_generation.h"
+
+namespace Endpoints {
+
+namespace {
+
+// Each studio's page is its own: a site key picks the tenant, so a shared cache
+// must keep one copy per key.
+constexpr const char* kPageCacheControl = "public, s-maxage=60, stale-if-error=86400";
+
+std::string StringAt(const Json::Value& object, std::string_view key) {
+    const Json::Value* child = nullptr;
+    if (object.HasChild(key, &child) && child->Is<std::string>()) {
+        return child->Get<std::string>();
+    }
+    return std::string();
+}
+
+const Json::Value* ChildAt(const Json::Value& object, std::string_view key) {
+    const Json::Value* child = nullptr;
+    return object.HasChild(key, &child) ? child : nullptr;
+}
+
+void HandlePage(WebApp* webApp, const crow::request& req, crow::response& resp) {
+    // Crow has already set 404 (no route) or 405 (a route, but for another
+    // method). Only an unanswered GET for a page address goes further.
+    if (resp.code != 404 || req.method != crow::HTTPMethod::Get) {
+        return;
+    }
+    const std::string path = PagePathFromUrl(req.url);
+    if (!IsPagePath(path)) {
+        return;
+    }
+    Branding::PageShellSourcePtr source = webApp->GetPageShellSource();
+    if (!source) {
+        return;
+    }
+    try {
+        std::optional<Branding::PageShell> shell = source->Current();
+        if (!shell.has_value()) {
+            // Before the first fetch has succeeded. An error status, so
+            // CloudFront serves its last good copy (stale-if-error) instead.
+            resp.code = 503;
+            resp.set_header("Cache-Control", "no-store");
+            resp.set_header("Retry-After", "10");
+            resp.set_header("Content-Type", "text/plain; charset=utf-8");
+            resp.write("The site is starting. Please try again in a moment.");
+            return;
+        }
+
+        EndpointAuthHelper endpointAuthHelper(*webApp, req, resp);
+        endpointAuthHelper.InitializeTenantOnly();
+        Branding::CachedAnswer page =
+            GetCachedPage(*webApp, endpointAuthHelper, *shell, path);
+
+        resp.set_header("Cache-Control", kPageCacheControl);
+        resp.set_header("Vary", "X-Honuware-Site");
+        resp.set_header("ETag", page.etag);
+        if (Branding::IfNoneMatchMatches(req.get_header_value("If-None-Match"), page.etag)) {
+            resp.code = 304;
+        } else {
+            resp.code = 200;
+            resp.set_header("Content-Type", "text/html; charset=utf-8");
+            resp.write(page.body);
+        }
+    }
+    catch (const std::exception& e) {
+        resp = ErrorResponse::InternalError(e.what());
+    }
+}
+
+class SetupRouting : public RoutingBase {
+public:
+    void AddRoute(WebApp* webApp) override {
+        CROW_CATCHALL_ROUTE(webApp->GetApp())(
+            [=](const crow::request& req, crow::response& resp) {
+                HandlePage(webApp, req, resp);
+            });
+    }
+} g_setupRouting;
+
+}  // namespace
+
+std::string PagePathFromUrl(std::string_view url) {
+    std::string path(url.substr(0, url.find_first_of("?#")));
+    if (path.empty() || path == "/index.html") {
+        return "/";
+    }
+    return path;
+}
+
+bool IsPagePath(std::string_view path) {
+    return !(path == "/api" || path.rfind("/api/", 0) == 0);
+}
+
+Branding::PageHead BuildPageHead(
+    const Json::Value& siteInfo,
+    std::string_view path,
+    const std::optional<Branding::PageTags>& pageTags) {
+    Branding::PageHead head;
+    // website_url is the sign-in page's address; the site is its origin.
+    const std::string websiteUrl = Branding::OriginOf(StringAt(siteInfo, "website_url"));
+    head.siteName = StringAt(siteInfo, "display_name");
+
+    std::string siteTitle;
+    std::string siteDescription;
+    if (const Json::Value* content = ChildAt(siteInfo, "content")) {
+        siteTitle = StringAt(*content, Secrets::kSiteBrowserTitle);
+        // The line under the home page's headline: the studio's own one-line
+        // description of itself.
+        siteDescription = StringAt(*content, Secrets::kSiteHeroSubline);
+    }
+    if (siteTitle.empty()) {
+        siteTitle = head.siteName;
+    }
+    if (const Json::Value* theme = ChildAt(siteInfo, "theme")) {
+        head.themeColour = StringAt(*theme, "--theme-primary");
+    }
+
+    head.title = siteTitle;
+    head.description = siteDescription;
+    head.imageUrl = Branding::AbsoluteUrl(websiteUrl, StringAt(siteInfo, "logo_url"));
+    if (pageTags.has_value()) {
+        if (!pageTags->title.empty()) {
+            head.title = siteTitle.empty() ? pageTags->title : pageTags->title + " | " + siteTitle;
+        }
+        if (!pageTags->description.empty()) {
+            head.description = pageTags->description;
+        }
+        if (!pageTags->imageUrl.empty()) {
+            head.imageUrl = Branding::AbsoluteUrl(websiteUrl, pageTags->imageUrl);
+        }
+    }
+    head.pageUrl = websiteUrl.empty() ? std::string() : Branding::AbsoluteUrl(websiteUrl, path);
+
+    if (const Json::Value* fonts = ChildAt(siteInfo, "fonts")) {
+        if (const Json::Value* preconnects = ChildAt(*fonts, "preconnects")) {
+            if (const Json::JsonArray* list = preconnects->TryGetArray()) {
+                for (const Json::Value& item : *list) {
+                    Branding::FontPreconnect preconnect;
+                    preconnect.href = StringAt(item, "href");
+                    const Json::Value* crossorigin = ChildAt(item, "crossorigin");
+                    preconnect.crossorigin =
+                        crossorigin != nullptr && crossorigin->Is<bool>() && crossorigin->Get<bool>();
+                    if (!preconnect.href.empty()) {
+                        head.preconnects.push_back(preconnect);
+                    }
+                }
+            }
+        }
+        if (const Json::Value* stylesheets = ChildAt(*fonts, "stylesheets")) {
+            if (const Json::JsonArray* list = stylesheets->TryGetArray()) {
+                for (const Json::Value& item : *list) {
+                    if (item.Is<std::string>() && !item.Get<std::string>().empty()) {
+                        head.stylesheets.push_back(item.Get<std::string>());
+                    }
+                }
+            }
+        }
+    }
+    return head;
+}
+
+Branding::CachedAnswer GetCachedPage(
+    WebApp& webApp,
+    EndpointAuthHelper& endpointAuthHelper,
+    const Branding::PageShell& shell,
+    std::string_view path) {
+    const Tenancy::TenantContext& tenant = endpointAuthHelper.GetTenantContext();
+    // The shell's own tag is part of the key: a UI deploy changes the script
+    // names, and a page that named the old ones must not outlive it.
+    const std::string key = "page|" + tenant.siteKey + "|" + tenant.databaseName + "|" +
+        Branding::MakeEtag(shell.html) + "|" + std::string(path);
+    Branding::SiteSettingsCache& cache = webApp.GetSiteSettingsCache();
+    if (std::optional<Branding::CachedAnswer> kept = cache.Find(key)) {
+        return *kept;
+    }
+    // Read BEFORE building, as site_info does.
+    const std::uint64_t generation = Secrets::SiteSettingsGeneration();
+
+    Branding::CachedAnswer siteInfo =
+        GetCachedSiteInfo(webApp, endpointAuthHelper, /*fresh=*/false);
+    std::optional<Branding::PageTags> pageTags;
+    if (const Branding::PageTagsLookup& lookup = Branding::RegisteredPageTagsLookup()) {
+        endpointAuthHelper.GetTransactionProvider()->RunInTransaction(
+            [&](Transaction& transaction) {
+                pageTags = lookup(transaction, endpointAuthHelper.GetDatabaseHelper(), path);
+            });
+    }
+    Branding::PageHead head =
+        BuildPageHead(Json::Value::FromText(siteInfo.body), path, pageTags);
+    std::optional<std::string> filled =
+        Branding::FillSiteHead(shell.html, Branding::RenderPageHead(head));
+    if (!filled.has_value()) {
+        // PageShellSource only keeps a shell with one block, so this is a bug.
+        throw std::runtime_error("the page shell has no single site-head block");
+    }
+    Branding::CachedAnswer page;
+    page.body = std::move(*filled);
+    page.etag = Branding::MakeEtag(page.body);
+    cache.Store(key, generation, page);
+    return page;
+}
+
+}  // namespace Endpoints

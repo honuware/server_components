@@ -26,15 +26,28 @@ const std::vector<ContentSlot>& SiteContentSlots() {
     return slots;
 }
 
-KeyValueTable LoadSiteContent(
-    Secrets::SecretsHelper& secrets, Transaction& transaction) {
+std::vector<std::string_view> SiteContentSlotKeys() {
+    std::vector<std::string_view> keys;
+    for (const ContentSlot& slot : SiteContentSlots()) {
+        keys.push_back(slot.key);
+    }
+    return keys;
+}
+
+KeyValueTable SiteContentFromStored(const KeyValueTable& stored) {
     KeyValueTable content;
     for (const ContentSlot& slot : SiteContentSlots()) {
-        std::string stored = secrets.LookupSecret(transaction, slot.key);
-        content[std::string(slot.key)] =
-            NormalizeSlotValue(slot.type, stored);
+        auto it = stored.find(std::string(slot.key));
+        content[std::string(slot.key)] = NormalizeSlotValue(
+            slot.type, it == stored.end() ? std::string() : it->second);
     }
     return content;
+}
+
+KeyValueTable LoadSiteContent(
+    Secrets::SecretsHelper& secrets, Transaction& transaction) {
+    return SiteContentFromStored(
+        secrets.LookupSecrets(transaction, SiteContentSlotKeys()));
 }
 
 }  // namespace Branding

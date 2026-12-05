@@ -18,9 +18,12 @@ int64_t Sessions::AddSession(
     Transaction& transaction,
     int64_t personId,
     int64_t microsUntilExpires) {
-    // Build SQL expression for expires_at = now_us + offset (microseconds)
-    std::string expiresExpr =
-        "(extract(epoch FROM now()) * 1000000)::bigint + " + StringFromInt(microsUntilExpires);
+    // expires_at = now_us() + offset (microseconds). now_us(), not now(): the
+    // expiry is checked against now_us() (PersonHelper::
+    // LookupPersonIdBySessionToken), so both sides read the same clock. With
+    // now() here, a test that pins now_us() to a later day (Beta feedback 9.1's
+    // speed test) made every new session expire before it was used.
+    std::string expiresExpr = "now_us() + " + StringFromInt(microsUntilExpires);
 
     KeyValueTable kv = {
         { std::string(DbSchema::kSessionsPersonId), StringFromInt(personId) },

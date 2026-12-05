@@ -119,4 +119,44 @@ TEST(EndpointAuthHelperTest, ASuccessfulSetupLogsNothing) {
     Auth::ServerConfig::Shutdown();
 }
 
+// Beta feedback 9.4 — the page route's setup reads no session: it opens no
+// transaction (the dead pool below would be logged if it did) and sends no
+// cookie back, even for a request carrying a session cookie that doesn't exist.
+TEST(EndpointAuthHelperTest, TenantOnlySetupLeavesTheSessionAlone) {
+    Auth::ServerConfig::Shutdown();
+    Auth::ServerConfig::InitializeTestMode();
+
+    TestDatabaseUtil testDb;
+    testDb.RunInTransaction("TenantOnlySetup", [&](Transaction& transaction) {
+        EndpointTestHelper endpointHelper(transaction, testDb);
+        WebApp& app = endpointHelper.GetWebApp();
+        app.SetTenantResourceRegistry(std::make_shared<Tenancy::TenantResourceRegistry>(
+            [](const Tenancy::TenantContext& context) {
+                auto resources = std::make_shared<Tenancy::TenantResources>();
+                resources->context = context;
+                resources->transactionProvider =
+                    std::make_shared<DeadTransactionProvider>();
+                return resources;
+            }));
+
+        crow::request req;
+        req.url = "/classes/1";
+        req.add_header("Cookie", "session_token=not-a-real-session");
+        crow::response resp;
+        std::string captured;
+        {
+            CoutCapture capture;
+            EndpointAuthHelper helper(app, req, resp);
+            EXPECT_NO_THROW(helper.InitializeTenantOnly());
+            EXPECT_FALSE(helper.GetSession().IsLoggedIn());
+            captured = capture.str();
+        }
+        EXPECT_EQ(captured.find("request_setup_failed"), std::string::npos)
+            << "captured: " << captured;
+        EXPECT_EQ(resp.get_header_value("Set-Cookie"), "");
+    });
+
+    Auth::ServerConfig::Shutdown();
+}
+
 } // namespace

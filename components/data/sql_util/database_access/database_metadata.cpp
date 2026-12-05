@@ -1,7 +1,10 @@
 #include "sql_util/database_access/database_metadata.h"
 
 #include <list>
+#include <optional>
 #include <boost/algorithm/string.hpp>
+
+#include "sql_util/database_access/column_list_cache.h"
 
 namespace DbMeta {
 
@@ -175,8 +178,19 @@ ORDER BY ordinal_position
     DatabaseColumnInfoArray ListColumns(
         Transaction& transaction, std::string_view tableName) {
         DatabaseColumnInfoArray databaseColumnInfoArray;
-        KeyValueTableArray keyValueTableArray = transaction.RunSqlStatementReturningKeyValueTableArray(
-            kListColumnsSql, tableName);
+        // Beta feedback 9.5: read once per table per transaction.
+        ColumnListCache* cache = transaction.GetColumnListCache();
+        std::optional<KeyValueTableArray> kept;
+        if (cache != nullptr) {
+            kept = cache->Find(tableName);
+        }
+        KeyValueTableArray keyValueTableArray = kept.has_value()
+            ? std::move(*kept)
+            : transaction.RunSqlStatementReturningKeyValueTableArray(
+                  kListColumnsSql, tableName);
+        if (cache != nullptr && !kept.has_value()) {
+            cache->Store(tableName, keyValueTableArray);
+        }
         for (const auto& keyValueTable : keyValueTableArray) {
             databaseColumnInfoArray.push_back({
                 keyValueTable.at("column_name"),

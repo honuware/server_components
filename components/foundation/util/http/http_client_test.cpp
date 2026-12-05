@@ -1,7 +1,10 @@
 #include "http_client.h"
 
 #include <algorithm>
+#include <chrono>
 #include <cstdint>
+#include <stdexcept>
+#include <thread>
 #include <future>
 #include <string>
 
@@ -45,6 +48,13 @@ TEST(HttpClientTest, RealClientRoundTripsAgainstALiveServer) {
         response.add_header("Set-Cookie", "second=2; Path=/");
         return response;
     });
+    // Beta feedback 9.4 — a request with a time limit gives up on a server that
+    // doesn't answer in time.
+    CROW_ROUTE(app, "/slow")
+    ([] {
+        std::this_thread::sleep_for(std::chrono::milliseconds(1500));
+        return crow::response(200, "late");
+    });
 
     // PORT 0, then read the OS-assigned port back.
     //
@@ -76,6 +86,22 @@ TEST(HttpClientTest, RealClientRoundTripsAgainstALiveServer) {
 
         response = client->Execute(request);
     }
+    bool slowRequestThrew = false;
+    std::chrono::milliseconds slowRequestTook{0};
+    {
+        HttpRequest request;
+        request.url = "http://127.0.0.1:" + std::to_string(port) + "/slow";
+        request.method = "GET";
+        request.timeoutMilliseconds = 200;
+        const auto started = std::chrono::steady_clock::now();
+        try {
+            MakeHttpClient()->Execute(request);
+        } catch (const std::runtime_error&) {
+            slowRequestThrew = true;
+        }
+        slowRequestTook = std::chrono::duration_cast<std::chrono::milliseconds>(
+            std::chrono::steady_clock::now() - started);
+    }
 
     // Stop the server before asserting, so a failed expectation cannot leave the
     // io_context running and hang the suite.
@@ -84,6 +110,8 @@ TEST(HttpClientTest, RealClientRoundTripsAgainstALiveServer) {
 
     EXPECT_EQ(response.statusCode, 200);
     EXPECT_EQ(response.body, "pong");
+    EXPECT_TRUE(slowRequestThrew);
+    EXPECT_LT(slowRequestTook.count(), 1200);
 
     // Response headers must survive the round trip too — the body alone would
     // still pass if header parsing were broken, and headers are what carry auth

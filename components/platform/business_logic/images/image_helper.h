@@ -75,6 +75,13 @@ public:
         std::string_view tableName,
         int64_t tableItemId);
 
+    // Shrinks a requested scaled size, keeping its shape, to fit the largest
+    // the site allows (image_max_public_scaled_width/height, 800 x 800 when
+    // unset), so no caller can ask for unbounded sizes. A size that already
+    // fits is left alone; with no secrets helper nothing is clamped.
+    // get_scaled_photo and public_photo (Beta feedback 9.8) both use it.
+    void ClampToMaxScaledSize(Transaction& transaction, int& width, int& height);
+
     // The source image's size, for management screens that list what an item's
     // photo IS without wanting the bytes. `found` is false when the item has no
     // photo. Phase 6B: the Page Content editor shows this beside each row.

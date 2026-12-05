@@ -23,6 +23,8 @@ target_sources(honuware_platform
     health.cpp
     site_info.h
     site_info.cpp
+    page_route.h
+    page_route.cpp
     site_font_face.h
     site_font_face.cpp
     manage_site_theme.h
@@ -102,6 +104,9 @@ target_sources(honuware_platform
     public_photo_tables.h
     get_scaled_photo.h
     get_scaled_photo.cpp
+    # Beta feedback 9.8: public pictures CloudFront can keep for a year.
+    public_photo.h
+    public_photo.cpp
     # H13: the scheduled jobs every site runs, moved up from the apps, and the
     # handler an app's own job endpoints share with them.
     scheduled_job_handler.h
@@ -141,9 +146,11 @@ target_sources(${HONUWARE_TESTS_TARGET}
     # Finishing website Phase 4.4: the scheduler's ApiClient against a live
     # WebApp (real cookies, CsrfGuard on).
     api_client_end_to_end_test.cpp
+    concurrent_session_requests_test.cpp
     security_headers_test.cpp
     health_test.cpp
     site_info_test.cpp
+    page_route_test.cpp
     site_font_face_test.cpp
     manage_site_theme_test.cpp
     manage_site_fonts_test.cpp
@@ -171,6 +178,7 @@ target_sources(${HONUWARE_TESTS_TARGET}
     image_upload_settings_test.cpp
     # H15: the per-row rule on the public scaled-photo read.
     get_scaled_photo_test.cpp
+    public_photo_test.cpp
     # H13: the scheduled-job endpoints.
     scheduled_job_test_support.h
     scheduled_job_test_support.cpp

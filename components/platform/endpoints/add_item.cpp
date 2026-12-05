@@ -4,6 +4,7 @@
 #include "sql_util/json/database_rest_helper.h"
 #include "sql_util/database_access/database_metadata.h"
 #include "util/error_response.h"
+#include "util/secrets/site_settings_generation.h"
 
 namespace Endpoints {
 
@@ -78,6 +79,10 @@ namespace Endpoints {
 				transaction, endpointAuthHelper.GetDatabaseInfo(), tableName, *valueValue);
             written = true;
             });
+        if (written) {
+            // Beta feedback 9.2: site_info may be built from this table.
+            Secrets::NoteSiteSettingsChanged();
+        }
         return written;
     }
 

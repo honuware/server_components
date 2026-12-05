@@ -193,6 +193,31 @@ EndpointTestHelper::ControlTenants EndpointTestHelper::InstallControlModeTenants
 EndpointTestHelper::~EndpointTestHelper() {
 }
 
+void EndpointTestHelper::UseDatabaseSecrets(Transaction& transaction) {
+    DatabaseHelper databaseHelper = testDatabaseUtil_.GetDatabaseHelper();
+    Secrets::SecretsHelperPtr databaseSecrets =
+        Secrets::MakeSecretsHelper(databaseHelper);
+    secretsHelper_->ForEachSecretTest(
+        [&](const std::string& name, const std::string& value) {
+            databaseSecrets->AddSecret(transaction, name, value);
+        });
+
+    Tenancy::TenantContext context;
+    context.tenantId = 1;
+    context.siteKey = std::string(kDefaultTestSiteKey);
+    context.databaseName = databaseHelper.GetDatabaseName();
+    context.status = std::string(DbSchema::kTenantStatusActive);
+    context.maxConnections = 1;
+    webApp_.SetTenantResourceRegistry(
+        std::make_shared<Tenancy::TenantResourceRegistry>(
+            MakeTestTenantResourceFactory(
+                testTransactionProvider_, databaseHelper, databaseSecrets,
+                mailHelper_)));
+    webApp_.SetTenantResolver(
+        std::make_shared<Tenancy::FixedTenantResolver>(context),
+        Tenancy::TenancyMode::Fixed);
+}
+
 WebApp& EndpointTestHelper::GetWebApp() {
     return webApp_;
 }

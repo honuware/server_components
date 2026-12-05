@@ -33,6 +33,12 @@ public:
     virtual std::string LookupSecretTest(std::string_view name) const = 0;
     virtual void AddSecretTest(
         std::string_view name, std::string_view value) = 0;
+    // Every secret the double holds, defaults included, in name order. Lets a
+    // test copy them into `config_secrets` rows (Beta feedback 9.1,
+    // EndpointTestHelper::UseDatabaseSecrets).
+    virtual void ForEachSecretTest(
+        const std::function<void(const std::string&, const std::string&)>&
+            visit) const = 0;
 
 protected:
     SecretsHelperTest() = default;

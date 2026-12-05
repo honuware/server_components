@@ -2,6 +2,8 @@
 
 #include "sql_util/database_common.h"
 
+class ColumnListCache;
+
 class ExecParamsHelper {
 public:
     ExecParamsHelper() = default;
@@ -111,6 +113,12 @@ public:
         ExecParamsHelper helper = BuildExecParams(std::forward<Args>(args)...);
         RunSqlStatementHelper(sqlStatement, helper);
     }
+
+    // Beta feedback 9.5: where DbMeta::ListColumns keeps each table's columns
+    // for the life of this transaction (column_list_cache.h). Null when this
+    // transaction keeps none, and every lookup then asks the database. A
+    // wrapper around another transaction hands back the wrapped one's.
+    virtual ColumnListCache* GetColumnListCache() { return nullptr; }
 
 protected:
     Transaction() = default;

@@ -128,6 +128,46 @@ TEST(SecretsHelperTest, AtRestRoundTripsThroughLookup) {
     });
 }
 
+// Beta feedback 9.2 — LookupSecrets answers what LookupSecret would, name by
+// name, decrypting on the way out.
+TEST(SecretsHelperTest, LookupSecretsMatchesLookupSecretAndDecrypts) {
+    TestDatabaseUtil testDatabaseUtil;
+    testDatabaseUtil.RunInTransaction(
+        "SecretsHelperTest.LookupSecretsMatchesLookupSecretAndDecrypts",
+        [&](Transaction& transaction) {
+        DatabaseHelper databaseHelper = testDatabaseUtil.GetDatabaseHelper();
+        auto secretsHelper = MakeSecretsHelper(databaseHelper, MakeTestSecretsAtRest());
+        secretsHelper->AddSecret(transaction, "many_a", "first value");
+        secretsHelper->AddSecret(transaction, "many_b", "second value");
+        // A plaintext row from before encryption still reads back.
+        TableHelpers::ConfigSecrets(databaseHelper)
+            .AddSecret(transaction, "many_plain", "legacy");
+
+        KeyValueTable values = secretsHelper->LookupSecrets(
+            transaction, {"many_a", "many_b", "many_plain", "many_missing"});
+        EXPECT_EQ(values.at("many_a"), "first value");
+        EXPECT_EQ(values.at("many_b"), "second value");
+        EXPECT_EQ(values.at("many_plain"), "legacy");
+        EXPECT_EQ(values.at("many_missing"), "");
+        for (const auto& [name, value] : values) {
+            EXPECT_EQ(value, secretsHelper->LookupSecret(transaction, name)) << name;
+        }
+    });
+}
+
+TEST(SecretsHelperTest, LookupSecretsOnTheTestDouble) {
+    TestDatabaseUtil testDatabaseUtil;
+    testDatabaseUtil.RunInTransaction(
+        "SecretsHelperTest.LookupSecretsOnTheTestDouble", [&](Transaction& transaction) {
+        SecretsHelperPtr secretsHelper = Secrets::Test::MakeTestSecretsHelper();
+        secretsHelper->AddSecret(transaction, "double_a", "a");
+        KeyValueTable values =
+            secretsHelper->LookupSecrets(transaction, {"double_a", "double_missing"});
+        EXPECT_EQ(values.at("double_a"), "a");
+        EXPECT_EQ(values.at("double_missing"), "");
+    });
+}
+
 TEST(SecretsHelperTest, AtRestPassthroughForLegacyPlaintext) {
     // Phase 8.1c migration window: rows seeded by
     // PopulateConfigSecrets are plaintext until the migration pass

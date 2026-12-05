@@ -1,8 +1,11 @@
 #pragma once
 
 #include <string>
+#include <string_view>
+#include <vector>
 
-#include "util/mail/mail_helper.h"     // Mail::MailAddress + Secrets fwd-decls
+#include "util/mail/mail_helper.h"
+#include "util/types.h"  // KeyValueTable     // Mail::MailAddress + Secrets fwd-decls
 #include "util/secrets/secret_keys.h"  // Secrets::kMailSenderName/Address keys
 
 class Transaction;
@@ -43,5 +46,10 @@ MailAddress LoadSenderAddress(
 // kMailSenderName today; websiteUrl uses kWebsiteAddressLogin.
 TenantBranding LoadTenantBranding(
     Secrets::SecretsHelper& secrets, Transaction& transaction);
+
+// Beta feedback 9.2 — the same, in two halves, so site_info can read these
+// keys with everything else in one query.
+std::vector<std::string_view> TenantBrandingSecretKeys();
+TenantBranding TenantBrandingFromStored(const KeyValueTable& stored);
 
 }  // namespace Mail

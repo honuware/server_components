@@ -7,7 +7,10 @@
 #include "db_schema/site_fonts.h"
 #include "sql_util/database_access/transaction.h"
 #include "sql_util/table_helpers/site_fonts.h"
+#include "test/src/util/counting_transaction.h"
 #include "test/src/util/database_test_helper.h"
+#include "util/secrets/site_settings_generation.h"
+#include "util/types.h"
 
 namespace Branding {
 namespace {
@@ -273,6 +276,146 @@ TEST(SiteFontInventoryTest, LookupFontStackIsEmptyForAFamilyWithNoRow) {
     testDb.RunInTransaction("FontLookupMiss", [&](Transaction& transaction) {
         EXPECT_EQ(LookupFontStack(
                       testDb.GetDatabaseHelper(), transaction, "Nonexistent"), "");
+    });
+}
+
+// Beta feedback 9.2 — the one-query snapshot answers exactly what the
+// separate reads do, for every kind of row, active or not.
+TEST(SiteFontInventoryTest, SnapshotMatchesTheSeparateReadsInOneQuery) {
+    TestDatabaseUtil testDb;
+    testDb.RunInTransaction("FontSnapshot", [&](Transaction& transaction) {
+        DatabaseHelper databaseHelper = testDb.GetDatabaseHelper();
+        TableHelpers::SiteFonts fonts(databaseHelper);
+
+        int64_t google = fonts.AddSource(
+            transaction, "google", "Google Fonts",
+            "https://fonts.googleapis.com/css2", "display=swap",
+            "https://fonts.googleapis.com|false\nhttps://fonts.gstatic.com|true");
+        int64_t other = fonts.AddSource(
+            transaction, "other", "Other CDN", "https://other.test/css", "",
+            "https://fonts.gstatic.com|true\nhttps://other.test|false");
+        int64_t switchedOff = fonts.AddSource(
+            transaction, "off", "Switched off", "https://off.test/css", "",
+            "https://off.test|true");
+        transaction.RunSqlStatement(
+            "UPDATE site_font_sources SET active = false WHERE site_font_source_id = $1",
+            StringFromInt(switchedOff));
+
+        fonts.AddFont(transaction, "Roboto", "sans-serif",
+                      DbSchema::kSiteFontSourceKindCdn, google,
+                      "family=Roboto:wght@100..900", 20);
+        fonts.AddFont(transaction, "Barlow", "sans-serif",
+                      DbSchema::kSiteFontSourceKindCdn, google,
+                      "family=Barlow:wght@100..900", 10);
+        fonts.AddFont(transaction, "Lora", "serif",
+                      DbSchema::kSiteFontSourceKindCdn, other, "family=Lora", 30);
+        fonts.AddFont(transaction, "Offside", "cursive",
+                      DbSchema::kSiteFontSourceKindCdn, switchedOff, "family=Offside", 40);
+        int64_t resting = fonts.AddFont(
+            transaction, "Resting", "monospace",
+            DbSchema::kSiteFontSourceKindCdn, google, "family=Resting", 5);
+        fonts.AddFont(transaction, "Georgia", "serif",
+                      DbSchema::kSiteFontSourceKindSystem, 0, "", 50);
+        int64_t studio = fonts.AddFont(
+            transaction, "Studio Sans", "sans-serif",
+            DbSchema::kSiteFontSourceKindUploaded, 0, "", 60);
+        fonts.AddFace(transaction, studio, 700, "normal", "woff2", "wOF2bold");
+        fonts.AddFace(transaction, studio, 400, "italic", "woff2", "wOF2italic");
+        fonts.AddFace(transaction, studio, 400, "normal", "woff", "wOFFregular");
+        int64_t retired = fonts.AddFont(
+            transaction, "Retired Sans", "sans-serif",
+            DbSchema::kSiteFontSourceKindUploaded, 0, "", 70);
+        fonts.AddFace(transaction, retired, 400, "normal", "woff2", "wOF2old");
+        for (int64_t id : {resting, retired}) {
+            transaction.RunSqlStatement(
+                "UPDATE site_fonts SET active = false WHERE site_font_id = $1",
+                StringFromInt(id));
+        }
+
+        SiteFontInventory separate = LoadSiteFontInventory(
+            databaseHelper, transaction, "/api/site_font_face/");
+        CountingTransaction counting(transaction);
+        SiteFontSnapshot snapshot = LoadSiteFontSnapshot(
+            databaseHelper, counting, "/api/site_font_face/");
+        // The separate reads take three statements plus one per role lookup.
+        EXPECT_EQ(counting.GetStatementCount(), 1);
+
+        const SiteFontInventory& joined = snapshot.inventory;
+        EXPECT_EQ(joined.stylesheets, separate.stylesheets);
+        ASSERT_EQ(joined.preconnects.size(), separate.preconnects.size());
+        for (std::size_t i = 0; i < joined.preconnects.size(); ++i) {
+            EXPECT_EQ(joined.preconnects[i].href, separate.preconnects[i].href);
+            EXPECT_EQ(joined.preconnects[i].crossorigin, separate.preconnects[i].crossorigin);
+        }
+        ASSERT_EQ(joined.faces.size(), separate.faces.size());
+        for (std::size_t i = 0; i < joined.faces.size(); ++i) {
+            EXPECT_EQ(joined.faces[i].family, separate.faces[i].family);
+            EXPECT_EQ(joined.faces[i].weight, separate.faces[i].weight);
+            EXPECT_EQ(joined.faces[i].style, separate.faces[i].style);
+            EXPECT_EQ(joined.faces[i].format, separate.faces[i].format);
+            EXPECT_EQ(joined.faces[i].url, separate.faces[i].url);
+        }
+        // What the rows should give, so "equal" is not "equally empty".
+        EXPECT_EQ(separate.stylesheets.size(), 2u);
+        EXPECT_EQ(separate.faces.size(), 3u);
+        EXPECT_EQ(separate.preconnects.size(), 3u);
+
+        for (const char* family : {"Barlow", "Roboto", "Lora", "Offside", "Resting",
+                                   "Georgia", "Studio Sans", "Retired Sans",
+                                   "Nonexistent", "bad;name"}) {
+            EXPECT_EQ(snapshot.StackFor(family),
+                      LookupFontStack(databaseHelper, transaction, family))
+                << family;
+        }
+        // An inactive family still resolves a role (D13).
+        EXPECT_EQ(snapshot.StackFor("Resting"), "'Resting', monospace");
+    });
+}
+
+TEST(SiteFontInventoryTest, SnapshotOfNoFontsIsEmpty) {
+    TestDatabaseUtil testDb;
+    testDb.RunInTransaction("FontSnapshotEmpty", [&](Transaction& transaction) {
+        SiteFontSnapshot snapshot = LoadSiteFontSnapshot(
+            testDb.GetDatabaseHelper(), transaction, "/api/site_font_face/");
+        EXPECT_TRUE(snapshot.inventory.stylesheets.empty());
+        EXPECT_TRUE(snapshot.inventory.preconnects.empty());
+        EXPECT_TRUE(snapshot.inventory.faces.empty());
+        EXPECT_TRUE(snapshot.fallbackByFamily.empty());
+        EXPECT_EQ(snapshot.StackFor("Barlow"), "");
+    });
+}
+
+// Every write to the font tables counts as a site settings change.
+TEST(SiteFontInventoryTest, FontWritesCountAsSiteSettingsChanges) {
+    TestDatabaseUtil testDb;
+    testDb.RunInTransaction("FontGeneration", [&](Transaction& transaction) {
+        TableHelpers::SiteFonts fonts(testDb.GetDatabaseHelper());
+        std::uint64_t last = Secrets::SiteSettingsGeneration();
+        auto changed = [&]() {
+            std::uint64_t now = Secrets::SiteSettingsGeneration();
+            bool moved = now > last;
+            last = now;
+            return moved;
+        };
+        int64_t source = fonts.AddSource(
+            transaction, "g", "G", "https://g.test/css", "", "");
+        EXPECT_TRUE(changed());
+        fonts.UpdateSource(transaction, source, "g", "G2", "https://g.test/css", "", "");
+        EXPECT_TRUE(changed());
+        int64_t font = fonts.AddFont(transaction, "Probe", "serif",
+                                     DbSchema::kSiteFontSourceKindUploaded, 0, "", 1);
+        EXPECT_TRUE(changed());
+        fonts.UpdateFont(transaction, font, "Probe", "sans-serif",
+                         DbSchema::kSiteFontSourceKindUploaded, 0, "", 1);
+        EXPECT_TRUE(changed());
+        int64_t face = fonts.AddFace(transaction, font, 400, "normal", "woff2", "wOF2x");
+        EXPECT_TRUE(changed());
+        fonts.DeleteFace(transaction, face);
+        EXPECT_TRUE(changed());
+        fonts.DeleteFont(transaction, font);
+        EXPECT_TRUE(changed());
+        fonts.DeleteSource(transaction, source);
+        EXPECT_TRUE(changed());
     });
 }
 

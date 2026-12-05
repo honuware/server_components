@@ -16,20 +16,31 @@ MailAddress LoadSenderAddress(
         secrets.LookupSecret(transaction, Secrets::kMailSenderAddress)};
 }
 
-TenantBranding LoadTenantBranding(
-    Secrets::SecretsHelper& secrets, Transaction& transaction) {
-    std::string senderName =
-        secrets.LookupSecret(transaction, Secrets::kMailSenderName);
+std::vector<std::string_view> TenantBrandingSecretKeys() {
+    return {Secrets::kMailSenderName, Secrets::kMailSenderAddress,
+            Secrets::kWebsiteAddressLogin};
+}
+
+TenantBranding TenantBrandingFromStored(const KeyValueTable& stored) {
+    auto value = [&](std::string_view key) {
+        auto it = stored.find(std::string(key));
+        return it == stored.end() ? std::string() : it->second;
+    };
+    std::string senderName = value(Secrets::kMailSenderName);
     TenantBranding branding;
     // The studio name doubles as the From-header display name today; the
     // tenancy project can diverge them per-tenant.
     branding.studioName = senderName;
     branding.senderName = senderName;
-    branding.senderAddress =
-        secrets.LookupSecret(transaction, Secrets::kMailSenderAddress);
-    branding.websiteUrl =
-        secrets.LookupSecret(transaction, Secrets::kWebsiteAddressLogin);
+    branding.senderAddress = value(Secrets::kMailSenderAddress);
+    branding.websiteUrl = value(Secrets::kWebsiteAddressLogin);
     return branding;
+}
+
+TenantBranding LoadTenantBranding(
+    Secrets::SecretsHelper& secrets, Transaction& transaction) {
+    return TenantBrandingFromStored(
+        secrets.LookupSecrets(transaction, TenantBrandingSecretKeys()));
 }
 
 }  // namespace Mail

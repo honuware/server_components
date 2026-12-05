@@ -3,8 +3,10 @@
 #include <string>
 #include <string_view>
 #include <memory>
+#include <vector>
 
 #include "sql_util/database_access/database_helper.h"
+#include "util/types.h"  // KeyValueTable
 
 namespace Secrets {
 
@@ -21,9 +23,23 @@ public:
     virtual std::string LookupSecret(
         Transaction& transaction, std::string_view name) const = 0;
     virtual void AddSecret(
-        Transaction& transaction, 
-        std::string_view name, 
+        Transaction& transaction,
+        std::string_view name,
         std::string_view value) = 0;
+
+    // Beta feedback 9.2 — every named value at once: name → value, with an
+    // empty string for a name that has none (as LookupSecret answers). The
+    // database implementation reads them all in ONE query; this default asks
+    // one name at a time, for implementations with nothing better to do.
+    virtual KeyValueTable LookupSecrets(
+        Transaction& transaction,
+        const std::vector<std::string_view>& names) const {
+        KeyValueTable values;
+        for (std::string_view name : names) {
+            values[std::string(name)] = LookupSecret(transaction, name);
+        }
+        return values;
+    }
 
 protected:
     SecretsHelper() = default;

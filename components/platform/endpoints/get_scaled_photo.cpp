@@ -136,31 +136,9 @@ void GetScaledPhoto(
             return;
         }
 
-        // Clamp dimensions to max public scaled size
-        if (secretsHelper) {
-            std::string maxWidthStr = secretsHelper->LookupSecret(
-                transaction, Secrets::kImageMaxPublicScaledWidth);
-            std::string maxHeightStr = secretsHelper->LookupSecret(
-                transaction, Secrets::kImageMaxPublicScaledHeight);
-            int maxWidth = 800;
-            int maxHeight = 800;
-            if (!maxWidthStr.empty()) {
-                maxWidth = std::stoi(maxWidthStr);
-            }
-            if (!maxHeightStr.empty()) {
-                maxHeight = std::stoi(maxHeightStr);
-            }
-            if (width > maxWidth || height > maxHeight) {
-                BoundingRect::Rect inputRect{width, height};
-                BoundingRect::Rect boundingRect{maxWidth, maxHeight};
-                BoundingRect::Rect clipped =
-                    BoundingRect::GetClippedRect(inputRect, boundingRect);
-                width = clipped.width;
-                height = clipped.height;
-            }
-        }
-
         Images::ImageHelper imageHelper(databaseHelper, secretsHelper);
+        // Clamp dimensions to max public scaled size
+        imageHelper.ClampToMaxScaledSize(transaction, width, height);
         auto scaledResult = imageHelper.GetScaledPhotoForItem(
             transaction, tableName, tableItemId, width, height);
 

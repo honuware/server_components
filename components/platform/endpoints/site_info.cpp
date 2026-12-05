@@ -1,7 +1,10 @@
 #include "site_info.h"
 
+#include <cstdint>
+#include <optional>
 #include <stdexcept>
 #include <string>
+#include <vector>
 
 #include "endpoint_auth_helper.h"
 #include "web_app.h"
@@ -14,36 +17,50 @@
 #include "util/mail/tenant_branding.h"
 #include "util/secrets/secret_keys.h"
 #include "util/secrets/secrets_helper.h"
+#include "util/secrets/site_settings_generation.h"
+#include "util/types.h"
 
 namespace Endpoints {
 
 namespace {
 
+// True when the request asks for a fresh answer (`Cache-Control: no-cache`, as
+// the SPA sends right after a manage page saves a setting).
+bool WantsFreshAnswer(const crow::request& req) {
+    std::string cacheControl = StringToLower(req.get_header_value("Cache-Control"));
+    return cacheControl.find("no-cache") != std::string::npos ||
+        cacheControl.find("max-age=0") != std::string::npos;
+}
+
 void HandleGet(WebApp* webApp, const crow::request& req, crow::response& resp) {
     try {
         EndpointAuthHelper endpointAuthHelper(*webApp, req, resp);
         endpointAuthHelper.Initialize();
-        Json::Value result = GetSiteInfo(endpointAuthHelper);
-        resp.code = 200;
-        // Public but REVALIDATED, not held for five minutes.
+        Branding::CachedAnswer answer = GetCachedSiteInfo(
+            *webApp, endpointAuthHelper, WantsFreshAnswer(req));
+
+        // Beta feedback 9.2 — held for a minute, then revalidated.
         //
-        // This response decides how the whole site looks, so a stale copy is not
-        // a minor staleness — it is the tenant's branding silently not applying.
-        // With `max-age=300` an admin could save a colour, reload, see no change,
-        // and reasonably conclude the feature was broken (reported 8/14/2026;
-        // the value was in the database and in this payload the whole time).
-        //
-        // `no-cache` still allows storing — it requires revalidation before
-        // reuse — so a shared cache keeps working and the cost of being correct
-        // is one conditional request per boot on a ~1.5 KB body. Branding is
-        // read once per page load, not per request; this is not a hot path.
-        resp.set_header("Cache-Control", "no-cache");
+        // History: `max-age=300` once hid an admin's own colour change for five
+        // minutes (8/14/2026), so this went to `no-cache`. A minute is the
+        // compromise 9.2 settled on: the SPA remembers the answer between
+        // visits and asks with `no-cache` right after a manage page saves, so
+        // the person who made the change sees it at once, and a visitor sees
+        // it within a minute. The ETag makes the revalidation a 304.
+        resp.set_header("Cache-Control", "public, max-age=60");
         // This body is tenant-specific and control mode picks the tenant from a
         // request header, which is NOT part of a shared cache's key by default.
         // Without this, one studio's branding could be served to another.
         resp.set_header("Vary", "X-Honuware-Site");
-        resp.set_header("Content-Type", "application/json");
-        resp.write(result.ToString());
+        resp.set_header("ETag", answer.etag);
+        if (Branding::IfNoneMatchMatches(
+                req.get_header_value("If-None-Match"), answer.etag)) {
+            resp.code = 304;
+        } else {
+            resp.code = 200;
+            resp.set_header("Content-Type", "application/json");
+            resp.write(answer.body);
+        }
     }
     catch (std::exception& e) {
         resp = ErrorResponse::InternalError(e.what());
@@ -132,16 +149,30 @@ Json::Value GetSiteInfo(EndpointAuthHelper& endpointAuthHelper) {
         [&](Transaction& transaction) {
             Secrets::SecretsHelperPtr secrets =
                 endpointAuthHelper.GetSecretsHelper();
-            Mail::TenantBranding branding =
-                Mail::LoadTenantBranding(*secrets, transaction);
+
+            // Beta feedback 9.2 — every setting this answer uses, in ONE read.
+            std::vector<std::string_view> keys = Mail::TenantBrandingSecretKeys();
+            keys.push_back(Secrets::kSiteLogoUrl);
+            for (std::string_view key : Branding::SiteContentSlotKeys()) {
+                keys.push_back(key);
+            }
+            for (std::string_view key : Branding::SiteThemeTokenKeys()) {
+                keys.push_back(key);
+            }
+            KeyValueTable stored = secrets->LookupSecrets(transaction, keys);
+
+            Mail::TenantBranding branding = Mail::TenantBrandingFromStored(stored);
             displayName = branding.studioName;
             websiteUrl = branding.websiteUrl;
-            logoUrl = secrets->LookupSecret(transaction, Secrets::kSiteLogoUrl);
-            content = Branding::LoadSiteContent(*secrets, transaction);
-            theme = Branding::LoadSiteTheme(*secrets, transaction);
-            fonts = Branding::LoadSiteFontInventory(
+            logoUrl = stored[std::string(Secrets::kSiteLogoUrl)];
+            content = Branding::SiteContentFromStored(stored);
+            theme = Branding::SiteThemeFromStored(stored);
+
+            // And every font row, in one more.
+            Branding::SiteFontSnapshot fontSnapshot = Branding::LoadSiteFontSnapshot(
                 endpointAuthHelper.GetDatabaseHelper(), transaction,
                 "/api/site_font_face/");
+            fonts = std::move(fontSnapshot.inventory);
 
             // D13: a --font-* role names a FAMILY; the stack it resolves to is
             // composed from that family's row, so the fallback is defined in
@@ -153,9 +184,7 @@ Json::Value GetSiteInfo(EndpointAuthHelper& endpointAuthHelper) {
                 if (it == theme.end()) {
                     continue;
                 }
-                std::string stack = Branding::LookupFontStack(
-                    endpointAuthHelper.GetDatabaseHelper(), transaction,
-                    it->second);
+                std::string stack = fontSnapshot.StackFor(it->second);
                 if (stack.empty()) {
                     theme.erase(it);
                 } else {
@@ -178,6 +207,27 @@ Json::Value GetSiteInfo(EndpointAuthHelper& endpointAuthHelper) {
     }
     return BuildSiteInfoResponse(
         displayName, websiteUrl, logoUrl, content, theme, fonts, appBlocks);
+}
+
+Branding::CachedAnswer GetCachedSiteInfo(
+    WebApp& webApp, EndpointAuthHelper& endpointAuthHelper, bool fresh) {
+    const Tenancy::TenantContext& tenant = endpointAuthHelper.GetTenantContext();
+    const std::string key =
+        "site_info|" + tenant.siteKey + "|" + tenant.databaseName;
+    Branding::SiteSettingsCache& cache = webApp.GetSiteSettingsCache();
+    if (!fresh) {
+        if (std::optional<Branding::CachedAnswer> kept = cache.Find(key)) {
+            return *kept;
+        }
+    }
+    // Read BEFORE building: a write that lands mid-build leaves this entry
+    // already stale rather than marking an old answer fresh.
+    const std::uint64_t generation = Secrets::SiteSettingsGeneration();
+    Branding::CachedAnswer answer;
+    answer.body = GetSiteInfo(endpointAuthHelper).ToString();
+    answer.etag = Branding::MakeEtag(answer.body);
+    cache.Store(key, generation, answer);
+    return answer;
 }
 
 }  // namespace Endpoints

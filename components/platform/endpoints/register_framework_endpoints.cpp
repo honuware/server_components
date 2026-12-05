@@ -18,6 +18,7 @@
 #include "endpoints/health.h"
 #include "endpoints/resolve_fk_display.h"
 #include "endpoints/site_info.h"
+#include "endpoints/page_route.h"
 #include "endpoints/site_font_face.h"
 #include "endpoints/site_asset.h"
 #include "endpoints/manage_site_theme.h"
@@ -45,6 +46,7 @@
 // Phase 0.2b (H8): register + get_scaled_photo (with framework seams).
 #include "endpoints/register.h"
 #include "endpoints/get_scaled_photo.h"
+#include "endpoints/public_photo.h"
 // H13: the scheduled jobs every site runs.
 #include "endpoints/admin_cleanup_expired_tokens.h"
 #include "endpoints/admin_cleanup_login_attempts.h"
@@ -100,6 +102,8 @@ void RegisterFrameworkEndpoints() {
     // GetHealth is overloaded; this function lives in the same TU (health.cpp).
     anchor = reinterpret_cast<AnchorFunc>(&CollectHealthProbeTargets);
     anchor = reinterpret_cast<AnchorFunc>(&GetSiteInfo);
+    // Beta feedback 9.4 — the page route (Crow's catch-all).
+    anchor = reinterpret_cast<AnchorFunc>(&PagePathFromUrl);
     anchor = reinterpret_cast<AnchorFunc>(&GetSiteFontFace);
     anchor = reinterpret_cast<AnchorFunc>(&GetManageSiteTheme);
     anchor = reinterpret_cast<AnchorFunc>(&PutManageSiteTheme);
@@ -140,6 +144,8 @@ void RegisterFrameworkEndpoints() {
     // Phase 0.2b (H8): register + get_scaled_photo.
     anchor = reinterpret_cast<AnchorFunc>(&Register);
     anchor = reinterpret_cast<AnchorFunc>(&GetScaledPhoto);
+    // Beta feedback 9.8 — public pictures with a stamp in the address.
+    anchor = reinterpret_cast<AnchorFunc>(&GetPublicPhoto);
 
     // H13: the scheduled jobs every site runs.
     anchor = reinterpret_cast<AnchorFunc>(&PostAdminCleanupExpiredTokens);

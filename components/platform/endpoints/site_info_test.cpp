@@ -1,6 +1,8 @@
 #include "site_info.h"
 
 #include <string>
+#include <utility>
+#include <vector>
 
 #include <gtest/gtest.h>
 #include <crow.h>
@@ -10,7 +12,11 @@
 #include "web_app.h"
 #include "business_logic/auth/server_config.h"
 #include "business_logic/branding/site_content_slots.h"
+#include "business_logic/branding/site_info_app_blocks.h"
+#include "business_logic/branding/site_settings_cache.h"
 #include "business_logic/tenancy/tenant_context.h"
+#include "business_logic/tenancy/tenant_header.h"
+#include "test/src/util/counting_transaction.h"
 #include "db_schema/site_fonts.h"
 #include "sql_util/table_helpers/site_fonts.h"
 #include "sql_util/database_access/transaction.h"
@@ -18,6 +24,7 @@
 #include "util/json_value.h"
 #include "util/secrets/secret_keys.h"
 #include "util/secrets/secrets_helper.h"
+#include "util/secrets/secrets_helper_test_util.h"
 
 namespace Endpoints {
 namespace {
@@ -311,10 +318,11 @@ TEST(SiteInfoTest, HttpEndpointReturnsBrandingUnauthenticated) {
 
         EXPECT_EQ(resp.code, 200);
         EXPECT_EQ(resp.get_header_value("Content-Type"), "application/json");
-        // Must REVALIDATE rather than be held: a stale copy of this response is
-        // the tenant's branding silently not applying, which is exactly how a
-        // saved colour appeared not to work at all.
-        EXPECT_EQ(resp.get_header_value("Cache-Control"), "no-cache");
+        // Beta feedback 9.2: held a minute, then revalidated against the ETag.
+        // The SPA asks with no-cache after a save, so an admin still sees
+        // their own change at once.
+        EXPECT_EQ(resp.get_header_value("Cache-Control"), "public, max-age=60");
+        EXPECT_EQ(resp.get_header_value("ETag"), Branding::MakeEtag(resp.body));
         // Tenant is chosen by request header in control mode, so a shared cache
         // must key on it or one studio gets another's branding.
         EXPECT_EQ(resp.get_header_value("Vary"), "X-Honuware-Site");
@@ -326,6 +334,189 @@ TEST(SiteInfoTest, HttpEndpointReturnsBrandingUnauthenticated) {
         EXPECT_TRUE(body.HasChild("content", nullptr));
         EXPECT_TRUE(body.HasChild("theme", nullptr));
         EXPECT_TRUE(body["content"].HasChild("site_about_markdown", nullptr));
+    });
+
+    Auth::ServerConfig::Shutdown();
+}
+
+// --- Beta feedback 9.2: few queries, kept a minute, revalidated by ETag ---
+
+crow::response GetSiteInfoOverHttp(
+    EndpointTestHelper& endpointHelper,
+    const std::vector<std::pair<std::string, std::string>>& headers = {}) {
+    crow::request req;
+    req.method = crow::HTTPMethod::Get;
+    req.url = "/api/site_info";
+    for (const auto& [name, value] : headers) {
+        req.add_header(name, value);
+    }
+    crow::response resp;
+    endpointHelper.GetWebApp().GetApp().handle_full(req, resp);
+    return resp;
+}
+
+TEST(SiteInfoTest, AnswersInOneSecretsReadOneFontsReadAndOneReadPerAppBlock) {
+    Auth::ServerConfig::Shutdown();
+    Auth::ServerConfig::InitializeTestMode();
+
+    TestDatabaseUtil testDb;
+    testDb.RunInTransaction("SiteInfoQueryCount", [&](Transaction& transaction) {
+        CountingTransaction counting(transaction);
+        EndpointTestHelper endpointHelper(counting, testDb);
+        // The real config_secrets rows, so every lookup is a real query.
+        endpointHelper.UseDatabaseSecrets(counting);
+        TableHelpers::SiteFonts(testDb.GetDatabaseHelper())
+            .AddFont(transaction, "Barlow", "sans-serif",
+                     DbSchema::kSiteFontSourceKindSystem, 0, "", 10);
+        Secrets::MakeSecretsHelper(testDb.GetDatabaseHelper())
+            ->AddSecret(transaction, "site_theme_font_heading", "Barlow");
+
+        counting.ResetStatementCount();
+        crow::response first = GetSiteInfoOverHttp(endpointHelper);
+        ASSERT_EQ(first.code, 200);
+        // Each app block (knottyyoga registers two) reads once: 4 in the app.
+        EXPECT_LE(counting.GetStatementCount(),
+                  2 + static_cast<int64_t>(Branding::SiteInfoBlocks().size()))
+            << [&] {
+                   std::string all;
+                   for (const std::string& statement : counting.GetStatements()) {
+                       all += statement + "\n";
+                   }
+                   return all;
+               }();
+        EXPECT_EQ(Json::Value::FromText(first.body)["theme"]["--font-heading"]
+                      .Get<std::string>(),
+                  "'Barlow', sans-serif");
+
+        // The next visitor in the minute is answered without the database.
+        counting.ResetStatementCount();
+        crow::response second = GetSiteInfoOverHttp(endpointHelper);
+        EXPECT_EQ(second.code, 200);
+        EXPECT_EQ(second.body, first.body);
+        EXPECT_EQ(counting.GetStatementCount(), 0);
+    });
+
+    Auth::ServerConfig::Shutdown();
+}
+
+TEST(SiteInfoTest, AMatchingETagIsAnsweredNotModified) {
+    Auth::ServerConfig::Shutdown();
+    Auth::ServerConfig::InitializeTestMode();
+
+    TestDatabaseUtil testDb;
+    testDb.RunInTransaction("SiteInfo304", [&](Transaction& transaction) {
+        EndpointTestHelper endpointHelper(transaction, testDb);
+        crow::response first = GetSiteInfoOverHttp(endpointHelper);
+        ASSERT_EQ(first.code, 200);
+        const std::string etag = first.get_header_value("ETag");
+        ASSERT_FALSE(etag.empty());
+
+        crow::response again =
+            GetSiteInfoOverHttp(endpointHelper, {{"If-None-Match", etag}});
+        EXPECT_EQ(again.code, 304);
+        EXPECT_TRUE(again.body.empty());
+        EXPECT_EQ(again.get_header_value("ETag"), etag);
+        EXPECT_EQ(again.get_header_value("Cache-Control"), "public, max-age=60");
+        EXPECT_EQ(again.get_header_value("Vary"), "X-Honuware-Site");
+
+        crow::response stale = GetSiteInfoOverHttp(
+            endpointHelper, {{"If-None-Match", "\"0000000000000000\""}});
+        EXPECT_EQ(stale.code, 200);
+        EXPECT_EQ(stale.body, first.body);
+    });
+
+    Auth::ServerConfig::Shutdown();
+}
+
+TEST(SiteInfoTest, ASavedSettingShowsOnTheNextCall) {
+    Auth::ServerConfig::Shutdown();
+    Auth::ServerConfig::InitializeTestMode();
+
+    TestDatabaseUtil testDb;
+    testDb.RunInTransaction("SiteInfoSetSecret", [&](Transaction& transaction) {
+        EndpointTestHelper endpointHelper(transaction, testDb);
+        endpointHelper.UseDatabaseSecrets(transaction);
+        Secrets::SecretsHelperPtr secrets =
+            Secrets::MakeSecretsHelper(testDb.GetDatabaseHelper());
+        secrets->AddSecret(transaction, Secrets::kSiteHeroHeadline, "Before");
+
+        crow::response first = GetSiteInfoOverHttp(endpointHelper);
+        EXPECT_EQ(Json::Value::FromText(first.body)["content"]["site_hero_headline"]
+                      .Get<std::string>(), "Before");
+
+        // What set_secret and the Site Theme page do.
+        secrets->AddSecret(transaction, Secrets::kSiteHeroHeadline, "After");
+        crow::response second = GetSiteInfoOverHttp(endpointHelper);
+        EXPECT_EQ(Json::Value::FromText(second.body)["content"]["site_hero_headline"]
+                      .Get<std::string>(), "After");
+        EXPECT_NE(second.get_header_value("ETag"), first.get_header_value("ETag"));
+    });
+
+    Auth::ServerConfig::Shutdown();
+}
+
+TEST(SiteInfoTest, NoCacheRebuildsWhatAnotherProcessChanged) {
+    // A row changed behind this process's back (another server, a hand edit)
+    // is served from the kept answer for up to a minute — unless the request
+    // says no-cache, as the SPA does right after a save.
+    Auth::ServerConfig::Shutdown();
+    Auth::ServerConfig::InitializeTestMode();
+
+    TestDatabaseUtil testDb;
+    testDb.RunInTransaction("SiteInfoNoCache", [&](Transaction& transaction) {
+        EndpointTestHelper endpointHelper(transaction, testDb);
+        endpointHelper.UseDatabaseSecrets(transaction);
+        Secrets::MakeSecretsHelper(testDb.GetDatabaseHelper())
+            ->AddSecret(transaction, Secrets::kSiteHeroHeadline, "Kept");
+        GetSiteInfoOverHttp(endpointHelper);
+
+        transaction.RunSqlStatement(
+            "UPDATE config_secrets SET value = 'Elsewhere' WHERE name = $1",
+            std::string(Secrets::kSiteHeroHeadline));
+
+        crow::response kept = GetSiteInfoOverHttp(endpointHelper);
+        EXPECT_EQ(Json::Value::FromText(kept.body)["content"]["site_hero_headline"]
+                      .Get<std::string>(), "Kept");
+        crow::response fresh = GetSiteInfoOverHttp(
+            endpointHelper, {{"Cache-Control", "no-cache"}});
+        EXPECT_EQ(Json::Value::FromText(fresh.body)["content"]["site_hero_headline"]
+                      .Get<std::string>(), "Elsewhere");
+        // And the rebuilt answer is the one kept from then on.
+        crow::response after = GetSiteInfoOverHttp(endpointHelper);
+        EXPECT_EQ(after.body, fresh.body);
+    });
+
+    Auth::ServerConfig::Shutdown();
+}
+
+TEST(SiteInfoTest, EachSiteKeepsItsOwnAnswer) {
+    Auth::ServerConfig::Shutdown();
+    Auth::ServerConfig::InitializeTestMode();
+
+    TestDatabaseUtil testDb;
+    testDb.RunInTransaction("SiteInfoTwoSites", [&](Transaction& transaction) {
+        EndpointTestHelper endpointHelper(transaction, testDb);
+        EndpointTestHelper::ControlTenants tenants =
+            endpointHelper.InstallControlModeTenants(
+                transaction, "cache-site-a", "cache-site-b");
+        // A blank studio name makes display_name the tenant's own name, which
+        // is what tells the two answers apart here.
+        endpointHelper.GetSecretsHelper()->AddSecretTest(Secrets::kMailSenderName, "");
+
+        const std::string header(Tenancy::kSiteHeaderName);
+        crow::response a = GetSiteInfoOverHttp(endpointHelper, {{header, "cache-site-a"}});
+        crow::response b = GetSiteInfoOverHttp(endpointHelper, {{header, "cache-site-b"}});
+        crow::response aAgain =
+            GetSiteInfoOverHttp(endpointHelper, {{header, "cache-site-a"}});
+        ASSERT_EQ(a.code, 200);
+        ASSERT_EQ(b.code, 200);
+        EXPECT_EQ(Json::Value::FromText(a.body)["display_name"].Get<std::string>(),
+                  tenants.a.displayName);
+        EXPECT_EQ(Json::Value::FromText(b.body)["display_name"].Get<std::string>(),
+                  tenants.b.displayName);
+        EXPECT_NE(a.get_header_value("ETag"), b.get_header_value("ETag"));
+        EXPECT_EQ(aAgain.body, a.body);
+        EXPECT_EQ(endpointHelper.GetWebApp().GetSiteSettingsCache().Size(), 2u);
     });
 
     Auth::ServerConfig::Shutdown();

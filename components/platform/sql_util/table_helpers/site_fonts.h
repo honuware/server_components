@@ -102,6 +102,13 @@ public:
     // Every uploaded face for the tenant, joined to its family — what the
     // site_info payload needs to emit @font-face descriptors in one query.
     KeyValueTableArray GetAllActiveFaces(Transaction& transaction) const;
+    // Beta feedback 9.2 — what site_info needs, in ONE query: every family
+    // (active or not), its source's columns when that source is active
+    // (`active_source_id`, `base_url`, `query_suffix`, `preconnect_lines`,
+    // empty otherwise), and one row per uploaded face of an active family
+    // (`site_font_face_id`, `weight`, `style`, `format`; empty for a family
+    // with none). `font_active` is the family's own flag.
+    KeyValueTableArray GetFontsForSiteInfo(Transaction& transaction) const;
     void DeleteFace(Transaction& transaction, int64_t id);
 
 private:

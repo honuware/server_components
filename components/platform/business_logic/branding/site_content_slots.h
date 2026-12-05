@@ -50,4 +50,11 @@ const std::vector<ContentSlot>& SiteContentSlots();
 KeyValueTable LoadSiteContent(
     Secrets::SecretsHelper& secrets, Transaction& transaction);
 
+// Beta feedback 9.2 — the same, in two halves, so site_info can read these
+// keys together with everything else in one query: the keys to read, and the
+// content built from what was read (`stored`: key -> stored value; a missing
+// key reads as unset).
+std::vector<std::string_view> SiteContentSlotKeys();
+KeyValueTable SiteContentFromStored(const KeyValueTable& stored);
+
 }  // namespace Branding

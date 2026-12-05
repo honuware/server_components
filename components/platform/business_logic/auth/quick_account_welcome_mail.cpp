@@ -15,13 +15,10 @@ R"HTML(<!DOCTYPE html>
     <meta name="viewport" content="width=device-width, initial-scale=1.0">
     <title>Welcome to {studio_name}</title>
     <style>
-        body { font-family: Arial, sans-serif; line-height: 1.6; color: #333; max-width: 600px; margin: 0 auto; padding: 20px; }
-        .header { background-color: #4a5568; color: white; padding: 20px; text-align: center; }
-        .content { padding: 20px; background-color: #f7fafc; }
-        .details { background-color: #edf2f7; padding: 15px; margin: 15px 0; border-radius: 4px; }
-        .password { font-family: monospace; font-size: 18px; font-weight: bold; color: #2d3748; }
+{mail_base_styles}
+        .details { background-color: {mail_surface_tint}; padding: 15px; margin: 15px 0; border-radius: 4px; }
+        .password { letter-spacing: 1px; font-size: 18px; font-weight: bold; color: {mail_ink}; }
         .warning { color: #c53030; font-weight: bold; }
-        .footer { text-align: center; padding: 20px; color: #718096; font-size: 12px; }
     </style>
 </head>
 <body>
@@ -50,12 +47,15 @@ R"HTML(<!DOCTYPE html>
 
 std::string GenerateQuickAccountWelcomeBody(
     const QuickAccountWelcomeData& data,
-    const ::Mail::TenantBranding& branding) {
+    const ::Mail::MailBranding& branding) {
     KeyValueTable params;
     params["first_name"] = data.firstName;
     params["email"] = data.email;
     params["temporary_password"] = data.temporaryPassword;
     params["studio_name"] = branding.studioName;
+    // Beta feedback 9.2: the studio's body font and theme colours, as every
+    // app email has them since 5.11.
+    ::Mail::AddMailLookParams(branding.look, params);
 
     return NormalizeCrLf(FormatString(kWelcomeMailTemplate, params));
 }

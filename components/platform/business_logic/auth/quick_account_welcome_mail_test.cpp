@@ -112,6 +112,39 @@ TEST(QuickAccountWelcomeMailTest, NoHardcodedBrandLiteral) {
     EXPECT_THAT(body, testing::Not(testing::HasSubstr("knottyyoga")));
 }
 
+// Beta feedback 9.2 — the studio's body font first, then Arial, and the
+// theme's colours, as in every app email.
+TEST(QuickAccountWelcomeMailTest, UsesTheStudiosLook) {
+    QuickAccountWelcomeData data;
+    data.firstName = "Jane";
+    data.email = "jane@example.com";
+    data.temporaryPassword = "TempPass123!";
+
+    ::Mail::MailLook look;
+    look.fontFamily = ::Mail::MailFontStack("Barlow");
+    look.surfaceTint = "#0a0b0c";
+    look.ink = "#0d0e0f";
+    look.headerBackground = "#123456";
+    std::string body = GenerateQuickAccountWelcomeBody(
+        data, ::Mail::MailBranding(MakeBranding(), look));
+
+    EXPECT_THAT(body, testing::HasSubstr("font-family: Barlow, Arial, sans-serif;"));
+    EXPECT_THAT(body, testing::HasSubstr(".details { background-color: #0a0b0c;"));
+    EXPECT_THAT(body, testing::HasSubstr("font-weight: bold; color: #0d0e0f;"));
+    EXPECT_THAT(body, testing::HasSubstr(".header { background-color: #123456;"));
+    EXPECT_THAT(body, testing::Not(testing::HasSubstr("{mail_")));
+}
+
+// A plain TenantBranding is the neutral look: Arial and the old greys.
+TEST(QuickAccountWelcomeMailTest, APlainBrandingKeepsTheNeutralLook) {
+    QuickAccountWelcomeData data;
+    data.firstName = "Jane";
+    std::string body = GenerateQuickAccountWelcomeBody(data, MakeBranding());
+    EXPECT_THAT(body, testing::HasSubstr("font-family: Arial, sans-serif;"));
+    EXPECT_THAT(body, testing::HasSubstr(".details { background-color: #edf2f7;"));
+    EXPECT_THAT(body, testing::HasSubstr(".header { background-color: #4a5568;"));
+}
+
 }  // namespace
 }  // namespace Mail
 }  // namespace Auth
