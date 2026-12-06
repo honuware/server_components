@@ -248,6 +248,9 @@ void PopulateFrameworkTables(
         AddRedaction(DbSchema::kPeopleTable, DbSchema::kPeoplePasswordHash);
         AddRedaction(
             DbSchema::kDeviceTokensTable, DbSchema::kDeviceTokensSecretHash);
+        // Beta feedback 11.3: the rotated-away hash, still good for 30 s.
+        AddRedaction(
+            DbSchema::kDeviceTokensTable, DbSchema::kDeviceTokensPreviousSecretHash);
         AddRedaction(DbSchema::kEmailVerificationsTable,
             DbSchema::kEmailVerificationsTokenHash);
         AddRedaction(DbSchema::kPasswordResetTokensTable,

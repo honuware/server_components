@@ -167,8 +167,12 @@ bool DeviceTokens::ConsumeAndRotate(
     // exec_params can only bind values, not column expressions.
     // microsUntilExpires is an int64 produced server-side, not user
     // input, so concatenating it is safe.
+    // previous_secret_hash = secret_hash reads the row's value before this
+    // UPDATE (Postgres evaluates every SET against the old row).
     std::string sql =
         "UPDATE device_tokens SET "
+        "  previous_secret_hash = secret_hash, "
+        "  previous_valid_until = now_us() + " + StringFromInt(kDeviceTokenRotationGraceMicros) + ", "
         "  secret_hash = $3, "
         "  uuid = gen_random_uuid(), "
         "  last_used_at = now_us(), "
@@ -194,6 +198,25 @@ bool DeviceTokens::ConsumeAndRotate(
     const KeyValueTable& row = rows[0];
     outPersonId = std::stoll(row.at(std::string(DbSchema::kDeviceTokensPersonId)));
     outNewUuid = row.at(std::string(DbSchema::kDeviceTokensUuid));
+    return true;
+}
+
+bool DeviceTokens::AcceptRecentlyRotated(
+    Transaction& transaction,
+    std::string_view oldSecretHash,
+    int64_t& outPersonId) const {
+    KeyValueTableArray rows = transaction.RunSqlStatementReturningKeyValueTableArray(
+        "SELECT person_id FROM device_tokens "
+        "WHERE previous_secret_hash = $1 "
+        "  AND now_us() < previous_valid_until "
+        "  AND NOT revoked "
+        "  AND now_us() < expires_at",
+        std::string(oldSecretHash));
+    if (rows.empty()) {
+        outPersonId = 0;
+        return false;
+    }
+    outPersonId = std::stoll(rows[0].at(std::string(DbSchema::kDeviceTokensPersonId)));
     return true;
 }
 

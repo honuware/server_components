@@ -576,6 +576,20 @@ bool PersonHelper::TryLoginWithDeviceToken(
     std::string_view base64EncodedSecret,
     std::string& outTokenId,
     std::string& outBase64EncodedSecret) {
+    int64_t personId = 0;
+    return TryLoginWithDeviceToken(
+        transaction, secrets, tokenId, base64EncodedSecret,
+        outTokenId, outBase64EncodedSecret, personId);
+}
+
+bool PersonHelper::TryLoginWithDeviceToken(
+    Transaction& transaction,
+    Secrets::SecretsHelperPtr secrets,
+    std::string_view tokenId,
+    std::string_view base64EncodedSecret,
+    std::string& outTokenId,
+    std::string& outBase64EncodedSecret,
+    int64_t& outPersonId) {
     // Phase 2.4 of the security review: this used to be a sequence of
     // SELECT, UUID-compare, IsValid, then UPDATE — three round-trips
     // with a TOCTOU race in between. ConsumeAndRotate collapses the
@@ -585,6 +599,7 @@ bool PersonHelper::TryLoginWithDeviceToken(
 
     outTokenId.clear();
     outBase64EncodedSecret.clear();
+    outPersonId = 0;
 
     try {
         // Decode and hash the secret the client presented.
@@ -611,16 +626,26 @@ bool PersonHelper::TryLoginWithDeviceToken(
                 newExpiresUs,
                 personId,
                 outTokenId)) {
-            // Rotation failed — bad secret hash, bad uuid, revoked, or
-            // expired. Don't expose which.
             outBase64EncodedSecret.clear();
-            return false;
+            outTokenId.clear();
+            // Beta feedback 11.3: two tabs sent the same token at once and the
+            // other one rotated it a moment ago. Accept it within the grace
+            // period, without rotating: the browser already holds the newer
+            // token. Otherwise rotation failed — bad secret hash, bad uuid,
+            // revoked, or expired. Don't expose which.
+            if (!deviceTokens.AcceptRecentlyRotated(transaction, oldSecretHash, personId)) {
+                return false;
+            }
+            outPersonId = personId;
+            return true;
         }
+        outPersonId = personId;
         return true;
     }
     catch (...) {
         outTokenId.clear();
         outBase64EncodedSecret.clear();
+        outPersonId = 0;
         return false;
     }
 }

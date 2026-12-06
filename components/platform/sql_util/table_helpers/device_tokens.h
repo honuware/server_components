@@ -8,6 +8,11 @@
 
 namespace TableHelpers {
 
+// Beta feedback 11.3 — how long a rotated-away remember-me token is still
+// accepted: two tabs restoring a sign-in at the same moment both present the
+// same cookie, and only the first can rotate it.
+inline constexpr int64_t kDeviceTokenRotationGraceMicros = 30'000'000;
+
 class DeviceTokens
 {
 public:
@@ -54,6 +59,10 @@ public:
     // mismatched secret hash, mismatched uuid, revoked, expired, or
     // (defensively) a row that would otherwise be valid but didn't
     // match the WHERE clause.
+    //
+    // Beta feedback 11.3: the rotation also keeps the old secret hash,
+    // accepted by AcceptRecentlyRotated until kDeviceTokenRotationGraceMicros
+    // from now.
     bool ConsumeAndRotate(
         Transaction& transaction,
         std::string_view oldSecretHash,
@@ -62,6 +71,17 @@ public:
         int64_t microsUntilExpires,
         int64_t& outPersonId,
         std::string& outNewUuid);
+
+    // Beta feedback 11.3: the token a rotation just replaced, presented again
+    // within the grace period (a second tab's request sent at the same moment).
+    // True, with the row's person, while the row is neither revoked nor
+    // expired. It rotates nothing: the browser already holds the new token.
+    // Outside the window, or once the row is revoked or removed (sign out
+    // everywhere), it's refused like any other stale token.
+    bool AcceptRecentlyRotated(
+        Transaction& transaction,
+        std::string_view oldSecretHash,
+        int64_t& outPersonId) const;
 
     void RemoveDeviceTokenById(Transaction& transaction, int64_t id);
     void RemoveDeviceTokensForUser(Transaction& transaction, int64_t personId);

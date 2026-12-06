@@ -877,6 +877,85 @@ TEST(PersonHelperTest, TryLoginWithDeviceTokenRevoked) {
     });
 }
 
+// Beta feedback 11.3 — a token another tab rotated a moment ago still signs in
+// for 30 seconds, says whose it is, and hands back no new token to set.
+TEST(PersonHelperTest, TryLoginWithDeviceTokenAcceptsTheJustRotatedTokenForThirtySeconds) {
+    TestDatabaseUtil testDb;
+    testDb.RunInTransaction("TryLoginWithDeviceTokenGrace", [&](Transaction& transaction) {
+        auto secrets = Secrets::Test::MakeTestSecretsHelper();
+        secrets->AddSecret(
+            transaction,
+            Secrets::kAuthDeviceTokenMaxDurationInMicros,
+            std::to_string(20LL * 60LL * 1000000LL));
+
+        PersonHelper helper = MakePersonHelper(transaction, testDb.GetDatabaseHelper());
+        PersonInfo info{ "devgrace@example.com", "Dev", "Grace" };
+        helper.CreateFullyValidatedUser(transaction, info, "Password!");
+        PersonInfo stored;
+        int64_t storedId = 0;
+        ASSERT_TRUE(helper.LookupPerson(transaction, info.email, stored, storedId));
+
+        std::string tokenId;
+        std::string base64Secret;
+        ASSERT_TRUE(helper.CreateDeviceToken(transaction, secrets, info.email, tokenId, base64Secret));
+
+        // The faster tab: rotated, with the new token to set.
+        std::string rotatedId, rotatedSecret;
+        int64_t personId = 0;
+        ASSERT_TRUE(helper.TryLoginWithDeviceToken(
+            transaction, secrets, tokenId, base64Secret, rotatedId, rotatedSecret, personId));
+        EXPECT_EQ(personId, storedId);
+        EXPECT_FALSE(rotatedId.empty());
+
+        // The slower tab, with the old token: signed in, nothing to set.
+        std::string graceId = "x", graceSecret = "x";
+        personId = 0;
+        EXPECT_TRUE(helper.TryLoginWithDeviceToken(
+            transaction, secrets, tokenId, base64Secret, graceId, graceSecret, personId));
+        EXPECT_EQ(personId, storedId);
+        EXPECT_TRUE(graceId.empty());
+        EXPECT_TRUE(graceSecret.empty());
+
+        // The faster tab's new token is untouched and still rotates.
+        std::string nextId, nextSecret;
+        EXPECT_TRUE(helper.TryLoginWithDeviceToken(
+            transaction, secrets, rotatedId, rotatedSecret, nextId, nextSecret));
+        EXPECT_FALSE(nextId.empty());
+    });
+}
+
+TEST(PersonHelperTest, TryLoginWithDeviceTokenRefusesTheRotatedTokenAfterThirtySeconds) {
+    TestDatabaseUtil testDb;
+    testDb.RunInTransaction("TryLoginWithDeviceTokenGraceOver", [&](Transaction& transaction) {
+        auto secrets = Secrets::Test::MakeTestSecretsHelper();
+        secrets->AddSecret(
+            transaction,
+            Secrets::kAuthDeviceTokenMaxDurationInMicros,
+            std::to_string(20LL * 60LL * 1000000LL));
+
+        PersonHelper helper = MakePersonHelper(transaction, testDb.GetDatabaseHelper());
+        PersonInfo info{ "devgraceover@example.com", "Dev", "Late" };
+        helper.CreateFullyValidatedUser(transaction, info, "Password!");
+
+        std::string tokenId;
+        std::string base64Secret;
+        ASSERT_TRUE(helper.CreateDeviceToken(transaction, secrets, info.email, tokenId, base64Secret));
+        std::string rotatedId, rotatedSecret;
+        ASSERT_TRUE(helper.TryLoginWithDeviceToken(
+            transaction, secrets, tokenId, base64Secret, rotatedId, rotatedSecret));
+
+        transaction.RunSqlStatement(
+            "UPDATE device_tokens SET previous_valid_until = now_us() WHERE uuid = $1", rotatedId);
+
+        std::string outId, outSecret;
+        int64_t personId = 7;
+        EXPECT_FALSE(helper.TryLoginWithDeviceToken(
+            transaction, secrets, tokenId, base64Secret, outId, outSecret, personId));
+        EXPECT_EQ(personId, 0);
+        EXPECT_TRUE(outId.empty());
+    });
+}
+
 TEST(PersonHelperTest, LookupPersonIdBySessionTokenExpired) {
     TestDatabaseUtil testDb;
     testDb.RunInTransaction("LookupPersonIdBySessionTokenExpired", [&](Transaction& transaction) {

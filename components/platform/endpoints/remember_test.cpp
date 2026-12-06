@@ -118,6 +118,81 @@ TEST(RememberTest, RememberBasic) {
     Auth::ServerConfig::Shutdown();
 }
 
+// Beta feedback 11.3 — two tabs restore the sign-in at the same moment with
+// the same cookie. The first rotates it; the second, holding the old one,
+// still signs in within 30 seconds, and doesn't rotate it again (its browser
+// already has the first tab's new token). After 30 seconds the old token is
+// refused, as any stale token is.
+TEST(RememberTest, RememberTheSlowerTabSignsInWithinThirtySeconds) {
+    Auth::ServerConfig::Shutdown();
+    Auth::ServerConfig::InitializeTestMode();
+
+    TestDatabaseUtil testDb;
+    testDb.RunInTransaction("RememberSlowerTab", [&](Transaction& transaction) {
+        EndpointTestHelper endpointHelper(transaction, testDb);
+        auto secrets = endpointHelper.GetSecretsHelper();
+        secrets->AddSecret(transaction, Secrets::kAuthSessionMaxDuractioninMicros,
+            std::to_string(15LL * 60LL * 1000000LL));
+        secrets->AddSecret(transaction, Secrets::kAuthDeviceTokenMaxDurationInMicros,
+            std::to_string(7LL * 24LL * 60LL * 60LL * 1000000LL));
+
+        Auth::PersonHelper personHelper(testDb.GetDatabaseHelper());
+        Auth::PersonInfo info{ "remember_two_tabs@example.com", "First", "Last" };
+        personHelper.CreateFullyValidatedUser(transaction, info, "Password!");
+        std::string deviceUuid;
+        std::string deviceSecretBase64;
+        ASSERT_TRUE(personHelper.CreateDeviceToken(
+            transaction, secrets, info.email, deviceUuid, deviceSecretBase64));
+        const std::string oldCookie = deviceUuid + "." + deviceSecretBase64;
+
+        auto cookieMgr = endpointHelper.GetCookieManagerTest();
+        Auth::CookieProperties cp;
+        cp.path = "/";
+        cp.sameSite = Auth::CookieSameSitePolicy::None;
+        auto rememberWithTheOldCookie = [&]() {
+            cookieMgr->SetCookie("device_token", oldCookie, cp);
+            crow::request req;
+            req.method = crow::HTTPMethod::POST;
+            req.url = "/api/remember";
+            crow::response resp;
+            endpointHelper.GetWebApp().GetApp().handle_full(req, resp);
+            ThreadPool::GetInstance().Shutdown();
+            return resp.code;
+        };
+
+        // The faster tab rotates the token.
+        ASSERT_EQ(rememberWithTheOldCookie(), 200);
+        const std::string fasterSession = cookieMgr->GetCookies().at("session_token");
+        const std::string rotatedCookie = cookieMgr->GetCookies().at("device_token");
+        ASSERT_NE(rotatedCookie, oldCookie);
+        const std::string rotatedUuid = std::string(SplitString(rotatedCookie, ".").first);
+
+        // The slower tab, still sending the old cookie, signs in too.
+        EXPECT_EQ(rememberWithTheOldCookie(), 200);
+        auto cookies = cookieMgr->GetCookies();
+        EXPECT_NE(cookies.at("session_token"), fasterSession);
+        // No device cookie was sent back: the jar still has what we put in.
+        EXPECT_EQ(cookies.at("device_token"), oldCookie);
+        // And the token wasn't rotated a second time: the faster tab's new one still works.
+        KeyValueTable deviceRow = transaction.RunSqlStatementReturningOneRow(
+            "SELECT person_id FROM device_tokens WHERE uuid = $1", rotatedUuid);
+        ASSERT_FALSE(deviceRow.empty());
+        TableHelpers::People people(testDb.GetDatabaseHelper());
+        const std::string personId = people.LookupPersonByEmail(transaction, info.email)
+            .at(std::string(DbSchema::kPeopleId));
+        TableHelpers::Sessions sessions(testDb.GetDatabaseHelper());
+        EXPECT_EQ(sessions.LookupSessionByUuid(transaction, cookies.at("session_token"))
+                      .at(std::string(DbSchema::kSessionsPersonId)), personId);
+
+        // Thirty seconds on, the old cookie is refused.
+        transaction.RunSqlStatement(
+            "UPDATE device_tokens SET previous_valid_until = now_us() WHERE uuid = $1", rotatedUuid);
+        EXPECT_EQ(rememberWithTheOldCookie(), 401);
+    });
+
+    Auth::ServerConfig::Shutdown();
+}
+
 TEST(RememberTest, RememberInvalid) {
     Auth::ServerConfig::Shutdown();
     Auth::ServerConfig::InitializeTestMode();

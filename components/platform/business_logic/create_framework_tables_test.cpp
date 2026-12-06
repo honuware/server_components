@@ -9,6 +9,7 @@
 #include <gtest/gtest.h>
 
 #include "db_schema/admin_column_data_info.h"
+#include "db_schema/device_tokens.h"
 #include "db_schema/make_framework_tables.h"
 #include "db_schema/password_reset_tokens.h"
 #include "db_schema/people.h"
@@ -20,6 +21,7 @@
 #include "db_schema/roles.h"
 #include "sql_util/schema/database_info.h"
 #include "sql_util/table_helpers/admin_column_data_info.h"
+#include "sql_util/table_helpers/admin_column_redactions.h"
 #include "sql_util/table_helpers/permissions.h"
 #include "sql_util/table_helpers/roles.h"
 #include "test/src/util/database_test_helper.h"
@@ -150,11 +152,12 @@ TEST(CreateFrameworkTablesTest, PopulateFrameworkTablesSeedsBaseline) {
                     std::string(DbSchema::kPeopleTable)),
                 "1");
 
-            // Security redactions present (people.password_hash + the other 4).
+            // Security redactions present (people.password_hash + the other 5;
+            // device_tokens.previous_secret_hash joined in Beta feedback 11.3).
             EXPECT_EQ(
                 transaction.RunSqlStatementReturningOneValue(
                     "SELECT count(*) FROM admin_column_redactions"),
-                "5");
+                "6");
             EXPECT_EQ(
                 transaction.RunSqlStatementReturningOneValue(
                     "SELECT count(*) FROM admin_column_redactions "
@@ -251,6 +254,23 @@ TEST(CreateFrameworkTablesTest, PasswordResetTokensIsBuiltAndKeptOutOfTheAdminLi
                     table,
                     std::string(DbSchema::kPasswordResetTokensTokenHash)),
                 "1");
+        });
+}
+
+// Beta feedback 11.3: a remember-me token's rotated-away hash is redacted like
+// its current one.
+TEST(CreateFrameworkTablesTest, PopulateFrameworkTablesRedactsBothDeviceTokenHashes) {
+    TestDatabaseUtil testDb;
+    testDb.RunInTransaction(
+        "RedactsBothDeviceTokenHashes", [&](Transaction& transaction) {
+            DbSchema::DatabaseInfo info("framework_test");
+            PopulateFrameworkTables(transaction, testDb.GetDatabaseHelper(), info);
+
+            TableHelpers::AdminColumnRedactions redactions(testDb.GetDatabaseHelper());
+            EXPECT_TRUE(redactions.IsRedacted(
+                transaction, DbSchema::kDeviceTokensTable, DbSchema::kDeviceTokensSecretHash));
+            EXPECT_TRUE(redactions.IsRedacted(
+                transaction, DbSchema::kDeviceTokensTable, DbSchema::kDeviceTokensPreviousSecretHash));
         });
 }
 

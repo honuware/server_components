@@ -442,6 +442,10 @@ TEST(PasswordResetHelperTest, SuccessEndsEverySessionAndDeviceToken) {
         std::string rotatedSecret;
         EXPECT_FALSE(personHelper.TryLoginWithDeviceToken(
             tx, secrets, heldId, heldSecret, rotatedId, rotatedSecret));
+        // Beta feedback 11.3: nor the token rotated a moment before the reset,
+        // which a second tab could otherwise still use for 30 seconds.
+        EXPECT_FALSE(personHelper.TryLoginWithDeviceToken(
+            tx, secrets, deviceTokenId, deviceSecret, rotatedId, rotatedSecret));
     });
 }
 

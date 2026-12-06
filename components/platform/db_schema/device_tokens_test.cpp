@@ -36,5 +36,22 @@ TEST(DeviceTokensSchemaTest, GenerateCreateTableSqlIncludesUuidUnique) {
         << "expected UNIQUE (uuid) in DDL, got: " << sql;
 }
 
+// Beta feedback 11.3 — the rotated-away token's hash and its grace deadline,
+// both empty until the first rotation.
+TEST(DeviceTokensSchemaTest, GenerateCreateTableSqlIncludesTheGraceColumns) {
+    DatabaseInfo info("knotty_yoga_test");
+    MakePeopleTable(info);
+    MakeDeviceTokensTable(info);
+
+    bool wasIfNotExists = DbOps::IsIfNotExistsMode();
+    DbOps::SetIfNotExistsMode(false);
+    std::string sql = DbOps::GenerateCreateTableSql(info, kDeviceTokensTable);
+    DbOps::SetIfNotExistsMode(wasIfNotExists);
+
+    EXPECT_NE(sql.find("previous_secret_hash VARCHAR"), std::string::npos) << sql;
+    EXPECT_NE(sql.find("previous_valid_until BIGINT"), std::string::npos) << sql;
+    EXPECT_EQ(sql.find("previous_secret_hash VARCHAR NOT NULL"), std::string::npos) << sql;
+}
+
 }  // namespace
 }  // namespace DbSchema

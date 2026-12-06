@@ -5,6 +5,8 @@
 #include <utility>
 
 #include "db_schema/admin_column_data_info.h"
+#include "db_schema/admin_column_redactions.h"
+#include "db_schema/device_tokens.h"
 #include "db_schema/make_framework_tables.h"
 #include "db_schema/password_reset_tokens.h"
 #include "db_schema/people.h"
@@ -139,6 +141,36 @@ std::vector<Migration> BuildFrameworkMigrations() {
                     "UPDATE " + std::string(DbSchema::kPeopleTable)
                     + " SET " + email + " = lower(" + email + "::text)"
                     + " WHERE " + email + "::text <> lower(" + email + "::text)");
+            },
+        },
+        // Beta feedback 11.3: a remember-me token rotated by one tab stays
+        // good for a few seconds for the tab that sent it at the same moment
+        // (DeviceTokens::ConsumeAndRotate, AcceptRecentlyRotated). A fresh
+        // database gets the two columns from MakeDeviceTokensTable; IF NOT
+        // EXISTS makes this a no-op there and on a second run. The old hash is
+        // credential material, so it joins secret_hash on the redact list
+        // (PopulateFrameworkTables seeds both on a new database).
+        Migration{
+            NamespacedMigrationId(kFrameworkMigrationNamespace,
+                                  "0005_device_token_grace"),
+            [](Transaction& transaction) {
+                transaction.RunSqlStatement(
+                    "ALTER TABLE " + std::string(DbSchema::kDeviceTokensTable)
+                    + " ADD COLUMN IF NOT EXISTS "
+                    + std::string(DbSchema::kDeviceTokensPreviousSecretHash) + " VARCHAR,"
+                    + " ADD COLUMN IF NOT EXISTS "
+                    + std::string(DbSchema::kDeviceTokensPreviousValidUntil) + " BIGINT");
+                // NOT EXISTS keeps a second run (and a freshly seeded
+                // database) from adding it twice.
+                const std::string redactions(DbSchema::kAdminColumnRedactionsTable);
+                const std::string tableName(DbSchema::kAdminColumnRedactionsTableName);
+                const std::string columnName(DbSchema::kAdminColumnRedactionsColumnName);
+                transaction.RunSqlStatement(
+                    "INSERT INTO " + redactions + " (" + tableName + ", " + columnName + ")"
+                    + " SELECT $1::varchar, $2::varchar WHERE NOT EXISTS (SELECT 1 FROM " + redactions
+                    + " WHERE " + tableName + " = $1 AND " + columnName + " = $2)",
+                    std::string(DbSchema::kDeviceTokensTable),
+                    std::string(DbSchema::kDeviceTokensPreviousSecretHash));
             },
         },
     };

@@ -657,5 +657,145 @@ TEST(DeviceTokensTest, ConsumeAndRotateContentionOnlyOneWins) {
         });
 }
 
+// --- Beta feedback 11.3: the rotated-away token's grace period ---
+
+namespace {
+
+// A token rotated once from "<name>-old" to "<name>-new" (secret_hash is
+// unique, so each token gets its own).
+struct RotatedToken {
+    TokenRow row;
+    std::string oldHash;
+    std::string newHash;
+};
+
+RotatedToken AddRotatedToken(Transaction& transaction, TestDatabaseUtil& testDb,
+                             DeviceTokens& deviceTokens, std::string_view name) {
+    RotatedToken token;
+    token.oldHash = std::string(name) + "-old";
+    token.newHash = std::string(name) + "-new";
+    int personId = AddTestPerson(transaction, testDb, std::string(name) + "@example.com");
+    token.row = AddTokenAndFetchUuid(
+        transaction, deviceTokens, personId, token.oldHash, 60LL * 60LL * 1000000LL);
+    int64_t outPersonId = 0;
+    std::string outNewUuid;
+    EXPECT_TRUE(deviceTokens.ConsumeAndRotate(
+        transaction, token.oldHash, token.row.uuid, token.newHash,
+        60LL * 60LL * 1000000LL, outPersonId, outNewUuid));
+    token.row.uuid = outNewUuid;
+    return token;
+}
+
+void SetColumn(Transaction& transaction, TestDatabaseUtil& testDb, int64_t id,
+               std::string_view column, std::string value) {
+    DbCrud::UpdateRow(
+        transaction, testDb.GetDatabaseHelper(), DbSchema::kDeviceTokensTable,
+        DbSchema::kDeviceTokensId, std::to_string(id),
+        KeyValueTable{ { std::string(column), std::move(value) } });
+}
+
+} // namespace
+
+TEST(DeviceTokensTest, ConsumeAndRotateKeepsTheOldHashForThirtySeconds) {
+    TestDatabaseUtil testDb;
+    testDb.RunInTransaction("ConsumeAndRotateKeepsTheOldHash", [&](Transaction& transaction) {
+        DeviceTokens deviceTokens(testDb.GetDatabaseHelper());
+        // now_us() reads the wall clock, not the transaction's start, so the
+        // window's end falls between "before" and "after" plus 30 s.
+        auto nowUs = [&]() {
+            return std::stoll(transaction.RunSqlStatementReturningOneValue("SELECT now_us()"));
+        };
+        const int64_t before = nowUs();
+        RotatedToken token = AddRotatedToken(transaction, testDb, deviceTokens, "grace-kept");
+        const int64_t after = nowUs();
+
+        KeyValueTable stored = deviceTokens.LookupDeviceTokenById(transaction, token.row.id);
+        EXPECT_EQ(stored.at(std::string(DbSchema::kDeviceTokensPreviousSecretHash)), token.oldHash);
+        const int64_t validUntil =
+            std::stoll(stored.at(std::string(DbSchema::kDeviceTokensPreviousValidUntil)));
+        EXPECT_GE(validUntil, before + kDeviceTokenRotationGraceMicros);
+        EXPECT_LE(validUntil, after + kDeviceTokenRotationGraceMicros);
+        EXPECT_EQ(kDeviceTokenRotationGraceMicros, 30LL * 1000000LL);
+    });
+}
+
+TEST(DeviceTokensTest, AcceptRecentlyRotatedAcceptsTheOldTokenWithoutRotating) {
+    TestDatabaseUtil testDb;
+    testDb.RunInTransaction("AcceptRecentlyRotatedAccepts", [&](Transaction& transaction) {
+        DeviceTokens deviceTokens(testDb.GetDatabaseHelper());
+        RotatedToken token = AddRotatedToken(transaction, testDb, deviceTokens, "grace-accept");
+
+        int64_t personId = 0;
+        EXPECT_TRUE(deviceTokens.AcceptRecentlyRotated(transaction, token.oldHash, personId));
+        EXPECT_EQ(personId, std::stoll(deviceTokens.LookupDeviceTokenById(transaction, token.row.id)
+                                           .at(std::string(DbSchema::kDeviceTokensPersonId))));
+        // Nothing rotated: the new token is still the one to hold.
+        KeyValueTable stored = deviceTokens.LookupDeviceTokenById(transaction, token.row.id);
+        EXPECT_EQ(stored.at(std::string(DbSchema::kDeviceTokensSecretHash)), token.newHash);
+        EXPECT_EQ(stored.at(std::string(DbSchema::kDeviceTokensUuid)), token.row.uuid);
+
+        // Only the rotated-away hash: the current one, or one never issued, isn't a grace match.
+        EXPECT_FALSE(deviceTokens.AcceptRecentlyRotated(transaction, token.newHash, personId));
+        EXPECT_FALSE(deviceTokens.AcceptRecentlyRotated(transaction, "never-issued", personId));
+        EXPECT_EQ(personId, 0);
+    });
+}
+
+TEST(DeviceTokensTest, AcceptRecentlyRotatedRefusesTheOldTokenAfterThirtySeconds) {
+    TestDatabaseUtil testDb;
+    testDb.RunInTransaction("AcceptRecentlyRotatedAfterWindow", [&](Transaction& transaction) {
+        DeviceTokens deviceTokens(testDb.GetDatabaseHelper());
+        RotatedToken token = AddRotatedToken(transaction, testDb, deviceTokens, "grace-late");
+        int64_t nowUs = std::stoll(transaction.RunSqlStatementReturningOneValue("SELECT now_us()"));
+
+        int64_t personId = 0;
+        SetColumn(transaction, testDb, token.row.id, DbSchema::kDeviceTokensPreviousValidUntil,
+                  StringFromInt(nowUs + 1000000));
+        EXPECT_TRUE(deviceTokens.AcceptRecentlyRotated(transaction, token.oldHash, personId));
+        SetColumn(transaction, testDb, token.row.id, DbSchema::kDeviceTokensPreviousValidUntil,
+                  StringFromInt(nowUs));
+        EXPECT_FALSE(deviceTokens.AcceptRecentlyRotated(transaction, token.oldHash, personId));
+        EXPECT_EQ(personId, 0);
+    });
+}
+
+TEST(DeviceTokensTest, AcceptRecentlyRotatedRefusesARevokedOrExpiredToken) {
+    TestDatabaseUtil testDb;
+    testDb.RunInTransaction("AcceptRecentlyRotatedRevokedExpired", [&](Transaction& transaction) {
+        DeviceTokens deviceTokens(testDb.GetDatabaseHelper());
+        RotatedToken revoked = AddRotatedToken(transaction, testDb, deviceTokens, "grace-revoked");
+        deviceTokens.Revoke(transaction, revoked.row.id);
+        int64_t personId = 0;
+        EXPECT_FALSE(deviceTokens.AcceptRecentlyRotated(transaction, revoked.oldHash, personId));
+
+        // Signing out everywhere removes the row, and the grace with it.
+        RotatedToken removed = AddRotatedToken(transaction, testDb, deviceTokens, "grace-removed");
+        ASSERT_TRUE(deviceTokens.AcceptRecentlyRotated(transaction, removed.oldHash, personId));
+        deviceTokens.RemoveDeviceTokenById(transaction, removed.row.id);
+        EXPECT_FALSE(deviceTokens.AcceptRecentlyRotated(transaction, removed.oldHash, personId));
+
+        RotatedToken expired = AddRotatedToken(transaction, testDb, deviceTokens, "grace-expired");
+        SetColumn(transaction, testDb, expired.row.id, DbSchema::kDeviceTokensExpiresAt, "1");
+        EXPECT_FALSE(deviceTokens.AcceptRecentlyRotated(transaction, expired.oldHash, personId));
+    });
+}
+
+TEST(DeviceTokensTest, ASecondRotationEndsTheFirstTokensGrace) {
+    TestDatabaseUtil testDb;
+    testDb.RunInTransaction("SecondRotationEndsGrace", [&](Transaction& transaction) {
+        DeviceTokens deviceTokens(testDb.GetDatabaseHelper());
+        RotatedToken token = AddRotatedToken(transaction, testDb, deviceTokens, "grace-twice");
+        int64_t outPersonId = 0;
+        std::string outNewUuid;
+        ASSERT_TRUE(deviceTokens.ConsumeAndRotate(
+            transaction, token.newHash, token.row.uuid, "grace-twice-newest",
+            60LL * 60LL * 1000000LL, outPersonId, outNewUuid));
+
+        int64_t personId = 0;
+        EXPECT_FALSE(deviceTokens.AcceptRecentlyRotated(transaction, token.oldHash, personId));
+        EXPECT_TRUE(deviceTokens.AcceptRecentlyRotated(transaction, token.newHash, personId));
+    });
+}
+
 } // namespace
 } // namespace TableHelpers

@@ -155,6 +155,19 @@ public:
         std::string_view base64EncodedSecret,
         std::string& outTokenId,
         std::string& outBase64EncodedSecret);
+    // Beta feedback 11.3: as above, and also says whose token it was. A token
+    // another request rotated within the last 30 seconds (a second tab) is
+    // accepted too, without rotating again: then outTokenId and
+    // outBase64EncodedSecret come back EMPTY, since the browser already holds
+    // the newer token and must keep it.
+    bool TryLoginWithDeviceToken(
+        Transaction& transaction,
+        Secrets::SecretsHelperPtr secrets,
+        std::string_view tokenId,
+        std::string_view base64EncodedSecret,
+        std::string& outTokenId,
+        std::string& outBase64EncodedSecret,
+        int64_t& outPersonId);
     // Leave strings empty that aren't being updated
     bool UpdateInfo(
         Transaction& transaction,

@@ -10,6 +10,7 @@
 
 #include "business_logic/create_framework_tables.h"
 #include "db_schema/admin_column_data_info.h"
+#include "db_schema/device_tokens.h"
 #include "db_schema/password_reset_tokens.h"
 #include "db_schema/people.h"
 #include "db_schema/role_assignments.h"
@@ -20,6 +21,8 @@
 #include "sql_util/database_access/db_and_table_operations.h"
 #include "sql_util/schema/database_info.h"
 #include "sql_util/table_helpers/admin_column_data_info.h"
+#include "sql_util/table_helpers/admin_column_redactions.h"
+#include "sql_util/table_helpers/device_tokens.h"
 #include "sql_util/table_helpers/password_reset_tokens.h"
 #include "sql_util/table_helpers/people.h"
 #include "sql_util/table_helpers/site_assets.h"
@@ -219,6 +222,61 @@ TEST(FrameworkMigrationsTest, LowerCaseEmailsMigrationLowerCasesStoredAddresses)
         EXPECT_NO_THROW(lowerCase->apply(transaction));
         EXPECT_EQ(people.GetPersonById(transaction, mixedId)
                       .at(std::string(DbSchema::kPeopleEmail)), "kit.lee@example.com");
+    });
+}
+
+// Beta feedback 11.3: a database installed before the remember-me grace gets
+// its two columns, and they work as the table helper uses them.
+TEST(FrameworkMigrationsTest, DeviceTokenGraceMigrationAddsTheColumns) {
+    TestDatabaseUtil testDb;
+    testDb.RunInTransaction("DeviceTokenGraceMigration", [&](Transaction& transaction) {
+        // As installed before 11.3.
+        transaction.RunSqlStatement(
+            "ALTER TABLE device_tokens DROP COLUMN previous_secret_hash, DROP COLUMN previous_valid_until");
+        TableHelpers::AdminColumnRedactions redactions(testDb.GetDatabaseHelper());
+        redactions.DeleteAdminColumnRedaction(
+            transaction, DbSchema::kDeviceTokensTable, DbSchema::kDeviceTokensPreviousSecretHash);
+        auto previousHashRedactions = [&]() {
+            return transaction.RunSqlStatementReturningOneValue(
+                "SELECT count(*) FROM admin_column_redactions WHERE table_name = $1 AND column_name = $2",
+                std::string(DbSchema::kDeviceTokensTable),
+                std::string(DbSchema::kDeviceTokensPreviousSecretHash));
+        };
+        ASSERT_EQ(previousHashRedactions(), "0");
+
+        const std::vector<Migration> migrations = BuildFrameworkMigrations();
+        const Migration* grace = nullptr;
+        for (const Migration& migration : migrations) {
+            if (migration.id == NamespacedMigrationId(
+                    kFrameworkMigrationNamespace, "0005_device_token_grace")) {
+                grace = &migration;
+            }
+        }
+        ASSERT_NE(grace, nullptr) << "the device_token_grace migration is missing from the chain";
+
+        grace->apply(transaction);
+
+        TableHelpers::People people(testDb.GetDatabaseHelper());
+        int64_t personId = people.AddPerson(transaction, "grace@example.com", "Grace", "Lee", "hash");
+        TableHelpers::DeviceTokens deviceTokens(testDb.GetDatabaseHelper());
+        deviceTokens.AddDeviceToken(transaction, personId, "old_hash", 60'000'000);
+        const std::string uuid = deviceTokens.LookupDeviceTokensByPerson(transaction, personId)[0]
+            .at(std::string(DbSchema::kDeviceTokensUuid));
+        int64_t rotatedFor = 0;
+        std::string newUuid;
+        ASSERT_TRUE(deviceTokens.ConsumeAndRotate(
+            transaction, "old_hash", uuid, "new_hash", 60'000'000, rotatedFor, newUuid));
+        int64_t acceptedFor = 0;
+        EXPECT_TRUE(deviceTokens.AcceptRecentlyRotated(transaction, "old_hash", acceptedFor));
+        EXPECT_EQ(acceptedFor, personId);
+        // The old hash is kept out of every generic read, as secret_hash is.
+        EXPECT_TRUE(redactions.IsRedacted(
+            transaction, DbSchema::kDeviceTokensTable, DbSchema::kDeviceTokensPreviousSecretHash));
+
+        // And a second run (the next deploy) changes nothing.
+        EXPECT_NO_THROW(grace->apply(transaction));
+        EXPECT_TRUE(deviceTokens.AcceptRecentlyRotated(transaction, "old_hash", acceptedFor));
+        EXPECT_EQ(previousHashRedactions(), "1");
     });
 }
 

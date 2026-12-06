@@ -141,6 +141,7 @@ bool Session::InitializeFromDeviceToken(
 
     std::string outTokenId;
     std::string outBase64EncodedSecret;
+    int64_t personId = 0;
 
     Auth::PersonHelper personHelper(databaseHelper_);
     if (!personHelper.TryLoginWithDeviceToken(
@@ -149,23 +150,8 @@ bool Session::InitializeFromDeviceToken(
         tokenId,
         base64EncodedSecret,
         outTokenId,
-        outBase64EncodedSecret)) {
-        return false;
-    }
-
-    // Lookup person id associated with device token
-    TableHelpers::DeviceTokens deviceTokens(databaseHelper_);
-    KeyValueTable row = deviceTokens.LookupDeviceTokenByUuid(transaction, outTokenId);
-    if (row.empty()) {
-        return false;
-    }
-
-    const std::string& personIdStr = row.at(std::string(DbSchema::kDeviceTokensPersonId));
-    int64_t personId = -1;
-    try {
-        personId = std::stoll(personIdStr);
-    }
-    catch (...) {
+        outBase64EncodedSecret,
+        personId)) {
         return false;
     }
 
@@ -185,8 +171,13 @@ bool Session::InitializeFromDeviceToken(
     InitializeFromLogin(
         transaction, secrets, token, cookieManager, personInfo.email, false);
 
-    SetDeviceTokenCookie(
-        transaction, secrets, outTokenId, outBase64EncodedSecret, cookieManager);
+    // Beta feedback 11.3: accepted in the grace period after another tab
+    // rotated it, there is no new token to send; the browser keeps the one
+    // that tab received. Sending the old one back would undo that rotation.
+    if (!outTokenId.empty()) {
+        SetDeviceTokenCookie(
+            transaction, secrets, outTokenId, outBase64EncodedSecret, cookieManager);
+    }
     return true;
 }
 

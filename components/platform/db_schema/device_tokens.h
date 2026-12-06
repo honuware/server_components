@@ -13,6 +13,11 @@ namespace DbSchema {
     inline constexpr std::string_view kDeviceTokensLastUsedAt = "last_used_at";
     inline constexpr std::string_view kDeviceTokensExpiresAt = "expires_at";
     inline constexpr std::string_view kDeviceTokensRevoked = "revoked";
+    // Beta feedback 11.3 — two tabs restoring a sign-in at once: the slower
+    // one presents the token the faster one just rotated. The hash it had and
+    // until when it's still accepted (honuware migration 0005).
+    inline constexpr std::string_view kDeviceTokensPreviousSecretHash = "previous_secret_hash";
+    inline constexpr std::string_view kDeviceTokensPreviousValidUntil = "previous_valid_until";
 
     void MakeDeviceTokensTable(DatabaseInfo databaseInfo);
 
