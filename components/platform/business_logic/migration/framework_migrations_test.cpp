@@ -1,6 +1,7 @@
 #include "framework_migrations.h"
 
 #include <set>
+#include <stdexcept>
 #include <string>
 #include <string_view>
 #include <utility>
@@ -13,8 +14,10 @@
 #include "db_schema/device_tokens.h"
 #include "db_schema/password_reset_tokens.h"
 #include "db_schema/people.h"
+#include "db_schema/permissions.h"
 #include "db_schema/role_assignments.h"
 #include "db_schema/role_permissions.h"
+#include "db_schema/roles.h"
 #include "db_schema/site_assets.h"
 #include "migration_namespace.h"
 #include "migration_runner.h"
@@ -25,6 +28,8 @@
 #include "sql_util/table_helpers/device_tokens.h"
 #include "sql_util/table_helpers/password_reset_tokens.h"
 #include "sql_util/table_helpers/people.h"
+#include "sql_util/table_helpers/role_assignments.h"
+#include "sql_util/table_helpers/roles.h"
 #include "sql_util/table_helpers/site_assets.h"
 #include "test/src/util/database_test_helper.h"
 #include "util/types.h"
@@ -277,6 +282,131 @@ TEST(FrameworkMigrationsTest, DeviceTokenGraceMigrationAddsTheColumns) {
         EXPECT_NO_THROW(grace->apply(transaction));
         EXPECT_TRUE(deviceTokens.AcceptRecentlyRotated(transaction, "old_hash", acceptedFor));
         EXPECT_EQ(previousHashRedactions(), "1");
+    });
+}
+
+const Migration& ManageDataMigration(const std::vector<Migration>& migrations) {
+    for (const Migration& migration : migrations) {
+        if (migration.id == NamespacedMigrationId(
+                kFrameworkMigrationNamespace, "0006_manage_data_permission")) {
+            return migration;
+        }
+    }
+    throw std::runtime_error("the manage_data_permission migration is missing from the chain");
+}
+
+// Beta feedback 12.1: who holds the role, read by name.
+bool HoldsRole(Transaction& transaction, int64_t personId, std::string_view roleName) {
+    return transaction.RunSqlStatementReturningOneValue(
+        "SELECT count(*) FROM role_assignments a JOIN roles r ON r.id = a.role_id"
+        " WHERE a.person_id = $1 AND r.name = $2",
+        StringFromInt(personId), std::string(roleName)) != "0";
+}
+
+int64_t AddPersonWithRoles(Transaction& transaction, DatabaseHelper databaseHelper,
+                           std::string_view email, std::vector<std::string_view> roleNames) {
+    TableHelpers::People people(databaseHelper);
+    const int64_t personId = people.AddPerson(transaction, email, "Test", "Person", "hash");
+    TableHelpers::RoleAssignments assignments(databaseHelper);
+    TableHelpers::Roles roles(databaseHelper);
+    for (std::string_view roleName : roleNames) {
+        assignments.AddRoleAssignment(transaction, personId,
+            std::stoll(roles.GetRole(transaction, roleName).at(std::string(DbSchema::kRolesId))));
+    }
+    return personId;
+}
+
+void EnsureRole(Transaction& transaction, DatabaseHelper databaseHelper, std::string_view name) {
+    TableHelpers::Roles roles(databaseHelper);
+    try {
+        roles.GetRole(transaction, name);
+    } catch (const std::exception&) {
+        roles.AddRole(transaction, std::string(name), "test role");
+    }
+}
+
+// A database from before 12.1 has no Developer role. The migration adds the
+// role and its permission, and gives the role to every admin (and nobody
+// else), so the admins keep Manage Data. Run again, it changes nothing.
+TEST(FrameworkMigrationsTest, ManageDataMigrationGivesDeveloperToEveryAdmin) {
+    TestDatabaseUtil testDb;
+    testDb.RunInTransaction("ManageDataMigration", [&](Transaction& transaction) {
+        DatabaseHelper databaseHelper = testDb.GetDatabaseHelper();
+        // As installed before 12.1.
+        transaction.RunSqlStatement(
+            "DELETE FROM role_assignments WHERE role_id IN (SELECT id FROM roles WHERE name = $1)",
+            std::string(DbSchema::kRoleNameDeveloper));
+        transaction.RunSqlStatement(
+            "DELETE FROM role_permissions WHERE role_id IN (SELECT id FROM roles WHERE name = $1)"
+            " OR permission_id IN (SELECT id FROM permissions WHERE name = $2)",
+            std::string(DbSchema::kRoleNameDeveloper), std::string(DbSchema::kPermissionManageData));
+        transaction.RunSqlStatement("DELETE FROM roles WHERE name = $1",
+            std::string(DbSchema::kRoleNameDeveloper));
+        transaction.RunSqlStatement("DELETE FROM permissions WHERE name = $1",
+            std::string(DbSchema::kPermissionManageData));
+        EnsureRole(transaction, databaseHelper, DbSchema::kRoleNameAdmin);
+        EnsureRole(transaction, databaseHelper, DbSchema::kRoleNameInstructor);
+
+        const int64_t admin = AddPersonWithRoles(
+            transaction, databaseHelper, "admin@example.com", { DbSchema::kRoleNameAdmin });
+        const int64_t adminWhoTeaches = AddPersonWithRoles(transaction, databaseHelper,
+            "teaching.admin@example.com", { DbSchema::kRoleNameAdmin, DbSchema::kRoleNameInstructor });
+        const int64_t instructor = AddPersonWithRoles(
+            transaction, databaseHelper, "instructor@example.com", { DbSchema::kRoleNameInstructor });
+        const int64_t member = AddPersonWithRoles(transaction, databaseHelper, "member@example.com", {});
+
+        const std::vector<Migration> migrations = BuildFrameworkMigrations();
+        const Migration& manageData = ManageDataMigration(migrations);
+        manageData.apply(transaction);
+
+        EXPECT_TRUE(HoldsRole(transaction, admin, DbSchema::kRoleNameDeveloper));
+        EXPECT_TRUE(HoldsRole(transaction, adminWhoTeaches, DbSchema::kRoleNameDeveloper));
+        EXPECT_FALSE(HoldsRole(transaction, instructor, DbSchema::kRoleNameDeveloper));
+        EXPECT_FALSE(HoldsRole(transaction, member, DbSchema::kRoleNameDeveloper));
+        // The role holds manage_data, read the way the endpoints read it.
+        auto developerHoldsManageData = [&]() {
+            return transaction.RunSqlStatementReturningOneValue(
+                "SELECT count(*) FROM role_permissions rp JOIN roles r ON r.id = rp.role_id"
+                " JOIN permissions p ON p.id = rp.permission_id WHERE r.name = $1 AND p.name = $2",
+                std::string(DbSchema::kRoleNameDeveloper), std::string(DbSchema::kPermissionManageData));
+        };
+        EXPECT_EQ(developerHoldsManageData(), "1");
+
+        // A second run (the next deploy) changes nothing.
+        auto count = [&](std::string_view table) {
+            return transaction.RunSqlStatementReturningOneValue(
+                "SELECT count(*) FROM " + std::string(table));
+        };
+        const std::string roleRows = count("roles");
+        const std::string permissionRows = count("permissions");
+        const std::string assignmentRows = count("role_assignments");
+        EXPECT_NO_THROW(manageData.apply(transaction));
+        EXPECT_EQ(count("roles"), roleRows);
+        EXPECT_EQ(count("permissions"), permissionRows);
+        EXPECT_EQ(count("role_assignments"), assignmentRows);
+        EXPECT_EQ(developerHoldsManageData(), "1");
+    });
+}
+
+// A freshly seeded database already has the role, and its app seed decided
+// who holds it. Its first --migrate (schema_migrations starts empty) must not
+// hand the role to every admin, or a seed that gives it to one developer
+// would be undone.
+TEST(FrameworkMigrationsTest, ManageDataMigrationLeavesASeededDatabasesDevelopersAlone) {
+    TestDatabaseUtil testDb;
+    testDb.RunInTransaction("ManageDataMigrationSeeded", [&](Transaction& transaction) {
+        DatabaseHelper databaseHelper = testDb.GetDatabaseHelper();
+        EnsureRole(transaction, databaseHelper, DbSchema::kRoleNameAdmin);
+        EnsureRole(transaction, databaseHelper, DbSchema::kRoleNameDeveloper);
+        const int64_t developer = AddPersonWithRoles(transaction, databaseHelper,
+            "developer@example.com", { DbSchema::kRoleNameAdmin, DbSchema::kRoleNameDeveloper });
+        const int64_t admin = AddPersonWithRoles(
+            transaction, databaseHelper, "admin@example.com", { DbSchema::kRoleNameAdmin });
+
+        ManageDataMigration(BuildFrameworkMigrations()).apply(transaction);
+
+        EXPECT_TRUE(HoldsRole(transaction, developer, DbSchema::kRoleNameDeveloper));
+        EXPECT_FALSE(HoldsRole(transaction, admin, DbSchema::kRoleNameDeveloper));
     });
 }
 

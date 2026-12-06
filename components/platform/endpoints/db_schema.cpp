@@ -1,6 +1,7 @@
 #include "db_schema.h"
 
 #include "endpoint_auth_helper.h"
+#include "db_schema/permissions.h"
 #include "util/error_response.h"
 #include "util/secrets/secret_keys.h"
 #include "sql_util/json/database_rest_helper.h"
@@ -23,6 +24,19 @@ namespace Endpoints {
             try {
                 EndpointAuthHelper endpointAuthHelper(*webApp, req, resp);
                 endpointAuthHelper.Initialize();
+                // Beta feedback 12.1: the whole schema is Manage Data's, so it
+                // takes manage_data (the Developer role). An admin without the
+                // role gets 403, and signed out 401.
+                bool allowed = false;
+                endpointAuthHelper.GetTransactionProvider()->RunInTransaction(
+                    [&](Transaction& transaction) {
+                        allowed = endpointAuthHelper.RequirePermission(
+                            transaction, DbSchema::kPermissionManageData, resp);
+                    });
+                if (!allowed) {
+                    resp.end();
+                    return;
+                }
                 Json::Value result = GetDbSchema(endpointAuthHelper);
                 resp.code = 200;
                 resp.set_header("Content-Type", "application/json");

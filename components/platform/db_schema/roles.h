@@ -15,6 +15,11 @@ namespace DbSchema {
     constexpr std::string_view kRoleNameUser = "user";
     constexpr std::string_view kRoleNameTeachers = "teachers";
     constexpr std::string_view kRoleNameInstructor = "instructor";
+    // Beta feedback 12.1 — holds manage_data (the raw table editor). Seeded by
+    // the framework with that one permission; given to people by the app.
+    constexpr std::string_view kRoleNameDeveloper = "Developer";
+    constexpr std::string_view kRoleDeveloperDescription =
+        "Develops the site: may open Manage Data, the raw table editor.";
 
     // Creates the roles table
     void MakeRolesTable(DatabaseInfo databaseInfo);

@@ -7,11 +7,16 @@ target_sources(honuware_testing
     PRIVATE
     endpoint_test_helper.h
     endpoint_test_helper.cpp
+    route_census.h
+    route_census.cpp
 )
 
 # PUBLIC, like every *_test.cpp in the bag: the source compiles into each test
 # executable that links honuware_tests, so the linker can't drop its TESTs.
+# route_census_test.cpp also carries the framework's public-route list, which
+# must be in the same executable as the app's.
 target_sources(${HONUWARE_TESTS_TARGET}
     PUBLIC
     endpoint_test_helper_test.cpp
+    route_census_test.cpp
 )

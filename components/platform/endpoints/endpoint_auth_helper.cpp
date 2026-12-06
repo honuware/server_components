@@ -7,6 +7,7 @@
 #include "business_logic/tenancy/tenant_header.h"
 #include "business_logic/tenancy/tenant_resolver.h"
 #include "util/error_response.h"
+#include "util/json_value.h"
 #include "sql_util/table_helpers/admin_table_permissions.h"
 #include "sql_util/table_helpers/admin_top_level_tables.h"
 #include "sql_util/table_helpers/admin_nested_tables.h"
@@ -325,6 +326,32 @@ bool EndpointAuthHelper::RequireTableWriteAccess(
         return false;
     }
     resp = ErrorResponse::NotAuthorized("Not authorized to modify this table");
+    return false;
+}
+
+bool EndpointAuthHelper::RequirePermissionsTableRule(
+    Transaction& transaction,
+    std::string_view tableName,
+    TableWrite write,
+    const Json::Value* rowValues,
+    crow::response& resp) {
+    if (tableName != DbSchema::kPermissionsTable) {
+        return true;
+    }
+    const Json::Value* nameValue = nullptr;
+    if (write == TableWrite::Update && rowValues != nullptr
+        && !rowValues->HasChild(DbSchema::kPermissionsName, &nameValue)) {
+        return true;
+    }
+    try {
+        if (session_->IsLoggedIn() && session_->IsAdmin(transaction)) {
+            return true;
+        }
+    } catch (const std::exception&) {
+        // Fail closed, as RequireTableWriteAccess does.
+    }
+    resp = ErrorResponse::NotAuthorized(
+        "Only an administrator adds, removes or renames a permission");
     return false;
 }
 

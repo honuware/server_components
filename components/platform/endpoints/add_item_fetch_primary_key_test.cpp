@@ -205,6 +205,8 @@ namespace Endpoints {
                 EndpointTestHelper endpointTestHelper(transaction, testDatabaseUtil);
 
                 endpointTestHelper.AddAllowedTable(transaction, DbSchema::kPeopleTable);
+                // Signed in, so the body's checks are reached (signed out is 401 first).
+                endpointTestHelper.SignInAsNewPerson(transaction, "validator@example.com");
 
                 crow::request req;
                 req.url = "/api/add_item_fetch_primary_key";
@@ -228,6 +230,8 @@ namespace Endpoints {
                 EndpointTestHelper endpointTestHelper(transaction, testDatabaseUtil);
 
                 endpointTestHelper.AddAllowedTable(transaction, DbSchema::kPeopleTable);
+                // Signed in, so the body's checks are reached (signed out is 401 first).
+                endpointTestHelper.SignInAsNewPerson(transaction, "validator@example.com");
 
 				Json::Value person1 = JsonPerson(
                     "email1", "first1", "last1", "hash1");
@@ -258,6 +262,8 @@ namespace Endpoints {
                 EndpointTestHelper endpointTestHelper(transaction, testDatabaseUtil);
 
                 endpointTestHelper.AddAllowedTable(transaction, DbSchema::kPeopleTable);
+                // Signed in, so the body's checks are reached (signed out is 401 first).
+                endpointTestHelper.SignInAsNewPerson(transaction, "validator@example.com");
 
 				Json::JsonObject addItem1;
 				addItem1["table_name"] = std::string(DbSchema::kPeopleTable);

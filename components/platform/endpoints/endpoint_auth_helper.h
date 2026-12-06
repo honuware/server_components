@@ -17,6 +17,10 @@ namespace Auth {
 
 }
 
+namespace Json {
+    struct Value;
+}
+
 // Thrown by EndpointAuthHelper::RequireTableAllowed when a signed-out caller
 // asks for a table that signing in might open. An endpoint catches it ahead of
 // its std::exception handler and answers ErrorResponse::NotAuthenticated (401),
@@ -123,6 +127,21 @@ public:
     bool RequireTableWriteAccess(
         Transaction& transaction,
         std::string_view tableName,
+        crow::response& resp);
+
+    // Beta feedback 12.2: every permission check finds its permission by
+    // NAME. A non-admin granted the permissions table (an app may grant it so
+    // a page can mark tiers "offered for pricing") could otherwise rename their
+    // own permission to "admin_portal", or delete a permission and add it back
+    // as theirs. So on that table only an admin adds, removes or renames; a
+    // grantee may still change the other columns. True for every other table.
+    // The generic writes call it after RequireTableWriteAccess.
+    enum class TableWrite { Add, Update, Delete };
+    bool RequirePermissionsTableRule(
+        Transaction& transaction,
+        std::string_view tableName,
+        TableWrite write,
+        const Json::Value* rowValues,
         crow::response& resp);
 
 private:

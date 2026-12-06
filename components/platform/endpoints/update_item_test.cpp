@@ -230,6 +230,8 @@ namespace Endpoints {
                 EndpointTestHelper endpointTestHelper(transaction, testDatabaseUtil);
 
                 endpointTestHelper.AddAllowedTable(transaction, DbSchema::kPeopleTable);
+                // Signed in, so the body's checks are reached (signed out is 401 first).
+                endpointTestHelper.SignInAsNewPerson(transaction, "validator@example.com");
 
                 crow::request req;
                 req.url = "/api/update_item";
@@ -251,6 +253,8 @@ namespace Endpoints {
                 EndpointTestHelper endpointTestHelper(transaction, testDatabaseUtil);
 
                 endpointTestHelper.AddAllowedTable(transaction, DbSchema::kPeopleTable);
+                // Signed in, so the body's checks are reached (signed out is 401 first).
+                endpointTestHelper.SignInAsNewPerson(transaction, "validator@example.com");
 
 				Json::Value person3 = JsonPerson(
                     "email3", "first3", "last3", "hash3");
@@ -280,6 +284,8 @@ namespace Endpoints {
                 EndpointTestHelper endpointTestHelper(transaction, testDatabaseUtil);
 
                 endpointTestHelper.AddAllowedTable(transaction, DbSchema::kPeopleTable);
+                // Signed in, so the body's checks are reached (signed out is 401 first).
+                endpointTestHelper.SignInAsNewPerson(transaction, "validator@example.com");
 
 				Json::JsonObject updateItem;
 				updateItem["table_name"] = std::string(DbSchema::kPeopleTable);
@@ -307,6 +313,8 @@ namespace Endpoints {
                 EndpointTestHelper endpointTestHelper(transaction, testDatabaseUtil);
 
                 endpointTestHelper.AddAllowedTable(transaction, DbSchema::kPeopleTable);
+                // Signed in, so the body's checks are reached (signed out is 401 first).
+                endpointTestHelper.SignInAsNewPerson(transaction, "validator@example.com");
 
 				Json::Value person3 = JsonPerson(
                     "email3", "first3", "last3", "hash3");
@@ -336,6 +344,8 @@ namespace Endpoints {
                 EndpointTestHelper endpointTestHelper(transaction, testDatabaseUtil);
 
                 endpointTestHelper.AddAllowedTable(transaction, DbSchema::kPeopleTable);
+                // Signed in, so the body's checks are reached (signed out is 401 first).
+                endpointTestHelper.SignInAsNewPerson(transaction, "validator@example.com");
 
 				Json::Value person3 = JsonPerson(
                     "email3", "first3", "last3", "hash3");
@@ -459,6 +469,101 @@ namespace Endpoints {
 
                 EXPECT_EQ(resp.code, 200) << resp.body;
                 EXPECT_EQ(FirstNameOf(transaction, databaseHelper, "target@example.com"), "Changed");
+                });
+            Auth::ServerConfig::Shutdown();
+        }
+
+        // ---- Beta feedback 12.2: renaming a permission takes an admin ----
+
+        std::string PermissionUpdateBody(
+            int64_t permissionId, std::string_view column, std::string_view value) {
+            Json::JsonObject values;
+            values[std::string(column)] = std::string(value);
+            Json::JsonObject updateItem;
+            updateItem["table_name"] = std::string(DbSchema::kPermissionsTable);
+            updateItem["column_name"] = std::string(DbSchema::kPermissionsId);
+            updateItem["column_value"] = std::to_string(permissionId);
+            updateItem["value"] = Json::Value(std::move(values));
+            return Json::Value(std::move(updateItem)).ToString();
+        }
+
+        int PostUpdate(EndpointTestHelper& endpointTestHelper, const std::string& body) {
+            crow::request req;
+            req.url = "/api/update_item";
+            req.method = crow::HTTPMethod::Post;
+            req.body = body;
+            crow::response resp;
+            endpointTestHelper.GetWebApp().GetApp().handle_full(req, resp);
+            return resp.code;
+        }
+
+        // A grantee of the permissions table renaming their own permission to
+        // a privileged one would pass every check of that name.
+        TEST(UpdateItemTest, PermissionsGranteeCannotRenameAPermission) {
+            Auth::ServerConfig::Shutdown();
+            Auth::ServerConfig::InitializeTestMode();
+            TestDatabaseUtil testDatabaseUtil;
+            testDatabaseUtil.RunInTransaction("PermissionsGranteeCannotRename", [&](Transaction& transaction) {
+                EndpointTestHelper endpointTestHelper(transaction, testDatabaseUtil);
+                int64_t personId = 0;
+                SignIn(transaction, testDatabaseUtil, endpointTestHelper, false, personId);
+                GrantTable(transaction, testDatabaseUtil, endpointTestHelper,
+                    personId, DbSchema::kPermissionsTable);
+                TableHelpers::Permissions permissions(testDatabaseUtil.GetDatabaseHelper());
+                const int64_t ownId = std::stoll(permissions.GetPermission(
+                    transaction, "author_things").at(std::string(DbSchema::kPermissionsId)));
+
+                EXPECT_EQ(PostUpdate(endpointTestHelper,
+                    PermissionUpdateBody(ownId, DbSchema::kPermissionsName, "admin_portal")), 403);
+
+                EXPECT_FALSE(permissions.GetPermission(transaction, "author_things").empty());
+                EXPECT_EQ(transaction.RunSqlStatementReturningOneValue(
+                    "SELECT COUNT(*) FROM permissions WHERE name = 'admin_portal'"), "0");
+                });
+            Auth::ServerConfig::Shutdown();
+        }
+
+        // The grant still lets them change a permission's other columns.
+        TEST(UpdateItemTest, PermissionsGranteeChangesOtherColumns) {
+            Auth::ServerConfig::Shutdown();
+            Auth::ServerConfig::InitializeTestMode();
+            TestDatabaseUtil testDatabaseUtil;
+            testDatabaseUtil.RunInTransaction("PermissionsGranteeChangesOtherColumns", [&](Transaction& transaction) {
+                EndpointTestHelper endpointTestHelper(transaction, testDatabaseUtil);
+                int64_t personId = 0;
+                SignIn(transaction, testDatabaseUtil, endpointTestHelper, false, personId);
+                GrantTable(transaction, testDatabaseUtil, endpointTestHelper,
+                    personId, DbSchema::kPermissionsTable);
+                TableHelpers::Permissions permissions(testDatabaseUtil.GetDatabaseHelper());
+                const int64_t ownId = std::stoll(permissions.GetPermission(
+                    transaction, "author_things").at(std::string(DbSchema::kPermissionsId)));
+
+                EXPECT_EQ(PostUpdate(endpointTestHelper, PermissionUpdateBody(
+                    ownId, DbSchema::kPermissionsDescription, "Writes things")), 200);
+
+                EXPECT_EQ(permissions.GetPermission(transaction, "author_things")
+                    .at(std::string(DbSchema::kPermissionsDescription)), "Writes things");
+                });
+            Auth::ServerConfig::Shutdown();
+        }
+
+        TEST(UpdateItemTest, AdminRenamesAPermission) {
+            Auth::ServerConfig::Shutdown();
+            Auth::ServerConfig::InitializeTestMode();
+            TestDatabaseUtil testDatabaseUtil;
+            testDatabaseUtil.RunInTransaction("AdminRenamesAPermission", [&](Transaction& transaction) {
+                EndpointTestHelper endpointTestHelper(transaction, testDatabaseUtil);
+                endpointTestHelper.AddAdminTopLevelTable(transaction, DbSchema::kPermissionsTable);
+                int64_t personId = 0;
+                SignIn(transaction, testDatabaseUtil, endpointTestHelper, true, personId);
+                TableHelpers::Permissions permissions(testDatabaseUtil.GetDatabaseHelper());
+                const int64_t id = permissions.AddPermission(
+                    transaction, "old_name", "A permission");
+
+                EXPECT_EQ(PostUpdate(endpointTestHelper,
+                    PermissionUpdateBody(id, DbSchema::kPermissionsName, "new_name")), 200);
+
+                EXPECT_FALSE(permissions.GetPermission(transaction, "new_name").empty());
                 });
             Auth::ServerConfig::Shutdown();
         }

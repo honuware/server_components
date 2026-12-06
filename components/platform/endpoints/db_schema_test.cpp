@@ -18,10 +18,83 @@
 #include "sql_util/table_helpers/admin_table_display_template.h"
 #include "util/secrets/secret_keys.h"
 #include "util/secrets/secrets_helper_test_util.h"
+#include "db_schema/permissions.h"
+#include "db_schema/roles.h"
+#include "sql_util/table_helpers/permissions.h"
+#include "sql_util/table_helpers/role_assignments.h"
+#include "sql_util/table_helpers/roles.h"
 
 namespace Endpoints {
     namespace
     {
+        // Beta feedback 12.1: the schema is Manage Data's, so these tests ask
+        // as someone holding manage_data (and no admin role, so the tables
+        // they see are the app's base list plus any grants).
+        int64_t SignInAsDeveloper(Transaction& transaction, EndpointTestHelper& helper) {
+            const int64_t personId = helper.SignInAsNewPerson(transaction, "developer@example.com");
+            helper.GrantPermissionToPerson(
+                transaction, personId, DbSchema::kPermissionManageData);
+            return personId;
+        }
+
+        crow::response GetSchema(EndpointTestHelper& helper) {
+            crow::request req;
+            req.url = "/api/get_db_schema";
+            crow::response resp;
+            helper.GetWebApp().GetApp().handle_full(req, resp);
+            return resp;
+        }
+
+        TEST(DbSchemaTest, SignedOutIsNotAuthenticated) {
+            TestDatabaseUtil testDatabaseUtil;
+            testDatabaseUtil.RunInTransaction("DbSchemaSignedOut", [&](Transaction& transaction) {
+                EndpointTestHelper endpointTestHelper(transaction, testDatabaseUtil);
+                endpointTestHelper.AddAllowedTable(transaction, "people");
+                crow::response resp = GetSchema(endpointTestHelper);
+                EXPECT_EQ(resp.code, 401);
+                EXPECT_EQ(resp.body.find("\"tables\""), std::string::npos);
+            });
+        }
+
+        // An admin without the Developer role doesn't get the schema.
+        TEST(DbSchemaTest, AdminWithoutManageDataIsForbidden) {
+            TestDatabaseUtil testDatabaseUtil;
+            testDatabaseUtil.RunInTransaction("DbSchemaAdminForbidden", [&](Transaction& transaction) {
+                EndpointTestHelper endpointTestHelper(transaction, testDatabaseUtil);
+                const int64_t personId =
+                    endpointTestHelper.SignInAsNewPerson(transaction, "admin@example.com");
+                endpointTestHelper.GrantPermissionToPerson(transaction, personId, "admin_portal");
+                TableHelpers::Roles roles(testDatabaseUtil.GetDatabaseHelper());
+                TableHelpers::RoleAssignments assignments(testDatabaseUtil.GetDatabaseHelper());
+                assignments.AddRoleAssignment(transaction, personId, std::stoll(
+                    roles.GetRole(transaction, DbSchema::kRoleNameAdmin).at(std::string(DbSchema::kRolesId))));
+                // The manage_data permission exists (as the seed makes it);
+                // this admin just doesn't hold it.
+                TableHelpers::Permissions permissions(testDatabaseUtil.GetDatabaseHelper());
+                try {
+                    permissions.GetPermission(transaction, DbSchema::kPermissionManageData);
+                } catch (const std::exception&) {
+                    permissions.AddPermission(transaction, DbSchema::kPermissionManageData, "test");
+                }
+
+                crow::response resp = GetSchema(endpointTestHelper);
+                EXPECT_EQ(resp.code, 403);
+                EXPECT_EQ(resp.body.find("\"tables\""), std::string::npos);
+            });
+        }
+
+        TEST(DbSchemaTest, DeveloperGetsTheSchema) {
+            TestDatabaseUtil testDatabaseUtil;
+            testDatabaseUtil.RunInTransaction("DbSchemaDeveloper", [&](Transaction& transaction) {
+                EndpointTestHelper endpointTestHelper(transaction, testDatabaseUtil);
+                endpointTestHelper.AddAllowedTable(transaction, "people");
+                SignInAsDeveloper(transaction, endpointTestHelper);
+                crow::response resp = GetSchema(endpointTestHelper);
+                ASSERT_EQ(resp.code, 200);
+                EXPECT_TRUE(Json::Value::FromText(resp.body).HasChild("tables"));
+            });
+        }
+
         constexpr std::string_view kTestDatabaseSchema = R"JSON(
 {
   "display_templates": {},
@@ -187,6 +260,7 @@ namespace Endpoints {
                 adminColumnDataInfo.AddAdminColumnDataInfo(
                     transaction, kOrders, "parent_person_id", "label2b", "hint2b", "placeHolder2b", "regex2b", "htmlInputType2b", "false", "8", "default2", "6");
 
+                SignInAsDeveloper(transaction, endpointTestHelper);
                 crow::request req;
                 req.url = "/api/get_db_schema";
                 crow::response resp;
@@ -337,6 +411,7 @@ namespace Endpoints {
                     kOrders,
                     "parent_person_id");
 
+                SignInAsDeveloper(transaction, endpointTestHelper);
                 crow::request req;
                 req.url = "/api/get_db_schema";
                 crow::response resp;
@@ -376,6 +451,7 @@ namespace Endpoints {
                 secrets->AddSecret(transaction,
                     Secrets::kFkPickerPreloadThreshold, "75");
 
+                SignInAsDeveloper(transaction, endpointTestHelper);
                 crow::request req;
                 req.url = "/api/get_db_schema";
                 crow::response resp;
@@ -395,8 +471,9 @@ namespace Endpoints {
         }
 
         // A display template names a table's columns, so it is filtered to the
-        // caller's allowed tables like the column data is. Signed out here, so
-        // only the app's base list applies: "people" is on it, "roles" isn't.
+        // caller's allowed tables like the column data is. The developer here
+        // isn't an admin and has no grants, so only the app's base list
+        // applies: "people" is on it, "roles" isn't.
         TEST(DbSchemaTest, GetDbSchemaDisplayTemplatesOnlyForAllowedTables) {
             TestDatabaseUtil testDatabaseUtil(TestDatabaseUtil::SchemaMode::Empty);
             testDatabaseUtil.RunInTransaction("GetDbSchemaDisplayTemplatesAllowed",
@@ -413,6 +490,7 @@ namespace Endpoints {
                 displayTemplateHelper.SetDisplayTemplate(
                     transaction, "roles", "{name}");
 
+                SignInAsDeveloper(transaction, endpointTestHelper);
                 crow::request req;
                 req.url = "/api/get_db_schema";
                 crow::response resp;

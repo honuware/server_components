@@ -15,6 +15,13 @@ namespace Endpoints {
             try {
                 EndpointAuthHelper endpointAuthHelper(*webApp, req, resp);
                 endpointAuthHelper.Initialize();
+                // Sign-in comes before anything about the body, so a
+                // signed-out caller learns nothing (Beta feedback 12.2).
+                if (!endpointAuthHelper.GetSession().IsLoggedIn()) {
+                    resp = ErrorResponse::NotAuthenticated();
+                    resp.end();
+                    return;
+                }
 				if (req.body.empty()) {
 					resp = ErrorResponse::BadRequest("No message body.");
 					return;
@@ -79,6 +86,11 @@ namespace Endpoints {
             // never confers the right to change it.
             if (!endpointAuthHelper.RequireTableWriteAccess(
                     transaction, tableName, endpointAuthHelper.Response())) {
+                return;
+            }
+            if (!endpointAuthHelper.RequirePermissionsTableRule(
+                    transaction, tableName, EndpointAuthHelper::TableWrite::Update,
+                    valueValue, endpointAuthHelper.Response())) {
                 return;
             }
             // Then the table must be one the caller can reach at all, so an

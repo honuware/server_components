@@ -51,6 +51,17 @@ namespace DbSchema {
     // framework seed creates it and grants it to Administrator.
     constexpr std::string_view kPermissionAdminPortal = "admin_portal";
 
+    // Beta feedback 12.1 — the raw table editor (Manage Data) and the full
+    // schema behind it (/api/get_db_schema). A developer's tool, so it is NOT
+    // granted to Administrator: it comes through the Developer role
+    // (kRoleNameDeveloper), which the framework seed creates and an app's seed
+    // gives to whoever develops the site. Migration honuware/0006 gives it to
+    // every admin of a database that predates it, so nobody loses the page.
+    constexpr std::string_view kPermissionManageData = "manage_data";
+    constexpr std::string_view kPermissionManageDataDescription =
+        "Open Manage Data, the raw table editor. It edits the data directly, "
+        "with no undo.";
+
     // Creates the permissions table
     void MakePermissionsTable(DatabaseInfo databaseInfo);
 

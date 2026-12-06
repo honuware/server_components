@@ -182,6 +182,8 @@ namespace Endpoints {
                 EndpointTestHelper endpointTestHelper(transaction, testDatabaseUtil);
 
                 endpointTestHelper.AddAllowedTable(transaction, DbSchema::kPeopleTable);
+                // Signed in, so the body's checks are reached (signed out is 401 first).
+                endpointTestHelper.SignInAsNewPerson(transaction, "validator@example.com");
 
                 crow::request req;
                 req.url = "/api/add_item";
@@ -203,6 +205,8 @@ namespace Endpoints {
                 EndpointTestHelper endpointTestHelper(transaction, testDatabaseUtil);
 
                 endpointTestHelper.AddAllowedTable(transaction, DbSchema::kPeopleTable);
+                // Signed in, so the body's checks are reached (signed out is 401 first).
+                endpointTestHelper.SignInAsNewPerson(transaction, "validator@example.com");
 
 				Json::Value person1 = JsonPerson(
                     "email1", "first1", "last1", "hash1");
@@ -230,6 +234,8 @@ namespace Endpoints {
                 EndpointTestHelper endpointTestHelper(transaction, testDatabaseUtil);
 
                 endpointTestHelper.AddAllowedTable(transaction, DbSchema::kPeopleTable);
+                // Signed in, so the body's checks are reached (signed out is 401 first).
+                endpointTestHelper.SignInAsNewPerson(transaction, "validator@example.com");
 
 				Json::JsonObject addItem1;
 				addItem1["table_name"] = std::string(DbSchema::kPeopleTable);
@@ -381,6 +387,41 @@ namespace Endpoints {
 
                 EXPECT_EQ(resp.code, 403);
                 EXPECT_TRUE(PeopleOtherThanCaller(transaction, databaseHelper).empty());
+                });
+            Auth::ServerConfig::Shutdown();
+        }
+
+        // Beta feedback 12.2: a grant on the permissions table doesn't reach
+        // adding a permission, or a grantee could delete-and-re-add a
+        // privileged name (with the delete refused too) or claim a new one.
+        TEST(AddItemTest, PermissionsGranteeCannotAddAPermission) {
+            Auth::ServerConfig::Shutdown();
+            Auth::ServerConfig::InitializeTestMode();
+            TestDatabaseUtil testDatabaseUtil;
+            testDatabaseUtil.RunInTransaction("AddItemPermissionsGrantee", [&](Transaction& transaction) {
+                EndpointTestHelper endpointTestHelper(transaction, testDatabaseUtil);
+                int64_t personId = 0;
+                SignIn(transaction, testDatabaseUtil, endpointTestHelper, false, personId);
+                GrantTable(transaction, testDatabaseUtil, endpointTestHelper,
+                    personId, DbSchema::kPermissionsTable);
+
+                Json::JsonObject value;
+                value[std::string(DbSchema::kPermissionsName)] = std::string("admin_portal");
+                value[std::string(DbSchema::kPermissionsDescription)] = std::string("Mine now");
+                Json::JsonObject addItem;
+                addItem["table_name"] = std::string(DbSchema::kPermissionsTable);
+                addItem["value"] = Json::Value(std::move(value));
+
+                crow::request req;
+                req.url = "/api/add_item";
+                req.method = crow::HTTPMethod::Post;
+                req.body = Json::Value(std::move(addItem)).ToString();
+                crow::response resp;
+                endpointTestHelper.GetWebApp().GetApp().handle_full(req, resp);
+
+                EXPECT_EQ(resp.code, 403);
+                EXPECT_EQ(transaction.RunSqlStatementReturningOneValue(
+                    "SELECT COUNT(*) FROM permissions WHERE name = 'admin_portal'"), "0");
                 });
             Auth::ServerConfig::Shutdown();
         }

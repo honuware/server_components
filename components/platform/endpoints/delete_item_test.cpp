@@ -247,6 +247,35 @@ namespace Endpoints {
             Auth::ServerConfig::Shutdown();
         }
 
+        // Beta feedback 12.2: deleting a permission and adding it back as one's
+        // own would pass every check of that name, so a grant on the
+        // permissions table doesn't reach deleting a row of it.
+        TEST(DeleteItemTest, PermissionsGranteeCannotDeleteAPermission) {
+            Auth::ServerConfig::Shutdown();
+            Auth::ServerConfig::InitializeTestMode();
+            TestDatabaseUtil testDatabaseUtil;
+            testDatabaseUtil.RunInTransaction("DeleteItemPermissionsGrantee", [&](Transaction& transaction) {
+                EndpointTestHelper endpointTestHelper(transaction, testDatabaseUtil);
+                int64_t callerId = 0;
+                SignIn(transaction, testDatabaseUtil, endpointTestHelper, /*admin=*/false, callerId);
+                GrantTable(transaction, testDatabaseUtil, endpointTestHelper, callerId,
+                           DbSchema::kPermissionsTable);
+                TableHelpers::Permissions permissions(testDatabaseUtil.GetDatabaseHelper());
+                const int64_t id = permissions.AddPermission(
+                    transaction, "admin_portal", "Admin portal");
+
+                crow::request req;
+                req.method = crow::HTTPMethod::Post;
+                req.url = "/api/delete_item/permissions/id/" + std::to_string(id);
+                crow::response resp;
+                endpointTestHelper.GetWebApp().GetApp().handle_full(req, resp);
+
+                EXPECT_EQ(resp.code, 403);
+                EXPECT_FALSE(permissions.GetPermission(transaction, "admin_portal").empty());
+                });
+            Auth::ServerConfig::Shutdown();
+        }
+
         // Beta feedback 1.2: the route is POST only. As a GET it skipped the CSRF
         // guard, so a link on another site could delete a row with an admin's
         // cookie. A GET now never reaches the handler, even an admin's.

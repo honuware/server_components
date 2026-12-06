@@ -137,6 +137,30 @@ TEST(CreateFrameworkTablesTest, PopulateFrameworkTablesSeedsBaseline) {
                     std::string(DbSchema::kPermissionRunScheduledJobs)),
                 "f");
 
+            // Beta feedback 12.1: the Developer role holds manage_data and
+            // nothing else; Administrator does NOT hold it (the three above),
+            // and nobody is given the role here.
+            const std::string developerRoleId =
+                roles.GetRole(transaction, DbSchema::kRoleNameDeveloper)
+                    .at(std::string(DbSchema::kRolesId));
+            EXPECT_EQ(
+                transaction.RunSqlStatementReturningOneValue(
+                    "SELECT string_agg(p.name, ',') FROM role_permissions rp "
+                    "JOIN permissions p ON p.id = rp.permission_id "
+                    "WHERE rp.role_id = $1",
+                    developerRoleId),
+                std::string(DbSchema::kPermissionManageData));
+            EXPECT_EQ(
+                transaction.RunSqlStatementReturningOneValue(
+                    "SELECT count(*) FROM role_assignments WHERE role_id = $1",
+                    developerRoleId),
+                "0");
+            EXPECT_EQ(
+                transaction.RunSqlStatementReturningOneValue(
+                    "SELECT is_pricing_eligible FROM permissions WHERE name = $1",
+                    std::string(DbSchema::kPermissionManageData)),
+                "f");
+
             // permission_implications is on the allow-list.
             EXPECT_EQ(
                 transaction.RunSqlStatementReturningOneValue(

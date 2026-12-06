@@ -20,6 +20,13 @@ void HandlePost(WebApp* webApp, const crow::request& req, crow::response& resp) 
         EndpointAuthHelper endpointAuthHelper(*webApp, req, resp);
         endpointAuthHelper.Initialize();
 
+        // Sign-in comes before anything about the body (Beta feedback 12.2).
+        if (!endpointAuthHelper.GetSession().IsLoggedIn()) {
+            resp = ErrorResponse::NotAuthenticated();
+            resp.end();
+            return;
+        }
+
         if (req.body.empty()) {
             resp = ErrorResponse::BadRequest("No message body.");
             resp.end();

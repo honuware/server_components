@@ -165,6 +165,8 @@ void PopulateFrameworkTables(
             "Administrator role with full permissions.");
         AddRole(DbSchema::kRoleNameUser,
             "Standard user role with limited permissions.");
+        // Beta feedback 12.1. Nobody holds it here; the app's seed gives it.
+        AddRole(DbSchema::kRoleNameDeveloper, DbSchema::kRoleDeveloperDescription);
     }
 
     // --- Base framework permissions ------------------------------------------
@@ -189,6 +191,10 @@ void PopulateFrameworkTables(
         AddPermission(DbSchema::kPermissionRunScheduledJobs,
             "Permission to run the scheduled jobs: the cleanups, the "
             "admin-alerts digest, and any job the site adds.");
+        // Beta feedback 12.1: Manage Data. Developer holds it, not
+        // Administrator (below).
+        AddPermission(DbSchema::kPermissionManageData,
+            DbSchema::kPermissionManageDataDescription);
     }
 
     // --- Administrator role -> framework permission grants -------------------
@@ -218,6 +224,12 @@ void PopulateFrameworkTables(
             adminRoleId, PermissionId(DbSchema::kPermissionStaffAccess));
         AddRolePermission(
             adminRoleId, PermissionId(DbSchema::kPermissionRunScheduledJobs));
+        // Beta feedback 12.1: Developer -> manage_data, and nothing else.
+        const int64_t developerRoleId = std::stoll(
+            rolesHelper.GetRole(transaction, DbSchema::kRoleNameDeveloper)
+                .at(std::string(DbSchema::kRolesId)));
+        AddRolePermission(
+            developerRoleId, PermissionId(DbSchema::kPermissionManageData));
     }
 
     // --- Allowed tables (framework) ------------------------------------------

@@ -10,8 +10,10 @@
 #include "db_schema/make_framework_tables.h"
 #include "db_schema/password_reset_tokens.h"
 #include "db_schema/people.h"
+#include "db_schema/permissions.h"
 #include "db_schema/role_assignments.h"
 #include "db_schema/role_permissions.h"
+#include "db_schema/roles.h"
 #include "db_schema/site_assets.h"
 #include "migration_namespace.h"
 #include "sql_util/database_access/database_metadata.h"
@@ -171,6 +173,79 @@ std::vector<Migration> BuildFrameworkMigrations() {
                     + " WHERE " + tableName + " = $1 AND " + columnName + " = $2)",
                     std::string(DbSchema::kDeviceTokensTable),
                     std::string(DbSchema::kDeviceTokensPreviousSecretHash));
+            },
+        },
+        // Beta feedback 12.1 (OQ-20): Manage Data becomes a developer's tool.
+        // Adds the manage_data permission and the Developer role that holds
+        // it, as PopulateFrameworkTables seeds them on a new database.
+        //
+        // Every admin of a database that predates them gets the role, so
+        // nobody loses the page they had. That happens only when THIS run
+        // creates the role: a freshly seeded database already has it (and an
+        // empty schema_migrations), and there the app's seed decided who holds
+        // it, so the first --migrate must not hand it to every admin. A second
+        // run finds the role and changes nothing either.
+        Migration{
+            NamespacedMigrationId(kFrameworkMigrationNamespace,
+                                  "0006_manage_data_permission"),
+            [](Transaction& transaction) {
+                const std::string roles(DbSchema::kRolesTable);
+                const std::string rolesName(DbSchema::kRolesName);
+                const std::string rolesId(DbSchema::kRolesId);
+                const std::string permissions(DbSchema::kPermissionsTable);
+                const std::string permissionsName(DbSchema::kPermissionsName);
+                const std::string permissionsId(DbSchema::kPermissionsId);
+                const std::string rolePermissions(DbSchema::kRolePermissionsTable);
+                const std::string rolePermissionsRoleId(DbSchema::kRolePermissionsRoleId);
+                const std::string rolePermissionsPermissionId(
+                    DbSchema::kRolePermissionsPermissionId);
+                const std::string assignments(DbSchema::kRoleAssignmentsTable);
+                const std::string assignmentsPersonId(DbSchema::kRoleAssignmentsPersonId);
+                const std::string assignmentsRoleId(DbSchema::kRoleAssignmentsRoleId);
+                const std::string developer(DbSchema::kRoleNameDeveloper);
+                const std::string manageData(DbSchema::kPermissionManageData);
+
+                const bool roleExisted = !transaction.RunSqlStatementReturningKeyValueTableArray(
+                    "SELECT " + rolesId + " FROM " + roles + " WHERE " + rolesName + " = $1",
+                    developer).empty();
+
+                transaction.RunSqlStatement(
+                    "INSERT INTO " + permissions + " (" + permissionsName + ", "
+                    + std::string(DbSchema::kPermissionsDescription) + ", "
+                    + std::string(DbSchema::kPermissionsIsPricingEligible) + ")"
+                    + " SELECT $1::varchar, $2::varchar, false WHERE NOT EXISTS (SELECT 1 FROM "
+                    + permissions + " WHERE " + permissionsName + " = $1)",
+                    manageData, std::string(DbSchema::kPermissionManageDataDescription));
+
+                if (!roleExisted) {
+                    transaction.RunSqlStatement(
+                        "INSERT INTO " + roles + " (" + rolesName + ", "
+                        + std::string(DbSchema::kRolesDescription) + ") VALUES ($1, $2)",
+                        developer, std::string(DbSchema::kRoleDeveloperDescription));
+                }
+
+                transaction.RunSqlStatement(
+                    "INSERT INTO " + rolePermissions + " (" + rolePermissionsRoleId + ", "
+                    + rolePermissionsPermissionId + ")"
+                    + " SELECT r." + rolesId + ", p." + permissionsId
+                    + " FROM " + roles + " r, " + permissions + " p"
+                    + " WHERE r." + rolesName + " = $1 AND p." + permissionsName + " = $2"
+                    + " AND NOT EXISTS (SELECT 1 FROM " + rolePermissions + " rp WHERE rp."
+                    + rolePermissionsRoleId + " = r." + rolesId + " AND rp."
+                    + rolePermissionsPermissionId + " = p." + permissionsId + ")",
+                    developer, manageData);
+
+                if (!roleExisted) {
+                    transaction.RunSqlStatement(
+                        "INSERT INTO " + assignments + " (" + assignmentsPersonId + ", "
+                        + assignmentsRoleId + ")"
+                        + " SELECT DISTINCT a." + assignmentsPersonId + ", dev." + rolesId
+                        + " FROM " + assignments + " a"
+                        + " JOIN " + roles + " adm ON adm." + rolesId + " = a." + assignmentsRoleId
+                        + " CROSS JOIN " + roles + " dev"
+                        + " WHERE adm." + rolesName + " = $1 AND dev." + rolesName + " = $2",
+                        std::string(DbSchema::kRoleNameAdmin), developer);
+                }
             },
         },
     };
