@@ -8,3 +8,10 @@ target_sources(honuware_testing
     endpoint_test_helper.h
     endpoint_test_helper.cpp
 )
+
+# PUBLIC, like every *_test.cpp in the bag: the source compiles into each test
+# executable that links honuware_tests, so the linker can't drop its TESTs.
+target_sources(${HONUWARE_TESTS_TARGET}
+    PUBLIC
+    endpoint_test_helper_test.cpp
+)

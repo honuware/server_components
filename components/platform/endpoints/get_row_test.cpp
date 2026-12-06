@@ -128,12 +128,36 @@ TEST(GetRowEndpointTest, GetRowBasic) {
         });
 }
 
+// Beta feedback 11.11: signed out, a table that isn't public is a sign-in
+// problem (401), so the SPA restores a session that ran out.
+TEST(GetRowEndpointTest, GetRowNotAllowedSignedOutIsNotAuthenticated) {
+    TestDatabaseUtil testDatabaseUtil;
+    testDatabaseUtil.RunInTransaction("GetRowNotAllowedSignedOut", [&](Transaction& transaction) {
+        auto databaseHelper = testDatabaseUtil.GetDatabaseHelper();
+        MakeTestPeopleTable(testDatabaseUtil, transaction);
+        EndpointTestHelper endpointTestHelper(transaction, testDatabaseUtil);
+
+        int64_t id1 = AddPerson(transaction, databaseHelper,
+            "person1@hotmail.com", "first1", "last1", "hash1");
+
+        crow::request req;
+        crow::response resp;
+
+        req.url = "/api/get_row/test_people/person_id/" + StringFromInt(id1);
+        endpointTestHelper.GetWebApp().GetApp().handle_full(req, resp);
+        ASSERT_EQ(resp.code, 401);
+        Json::Value body = Json::Value::FromText(resp.body);
+        EXPECT_EQ(body["type"].Get<std::string>(), ErrorCodes::kNotAuthenticated);
+        });
+}
+
 TEST(GetRowEndpointTest, GetRowNotAllowed) {
     TestDatabaseUtil testDatabaseUtil;
     testDatabaseUtil.RunInTransaction("GetRowNotAllowed", [&](Transaction& transaction) {
         auto databaseHelper = testDatabaseUtil.GetDatabaseHelper();
         MakeTestPeopleTable(testDatabaseUtil, transaction);
         EndpointTestHelper endpointTestHelper(transaction, testDatabaseUtil);
+        endpointTestHelper.SignInAsNewPerson(transaction, "member@example.com");
 
         int64_t id1 = AddPerson(transaction, databaseHelper,
             "person1@hotmail.com", "first1", "last1", "hash1");
@@ -166,11 +190,11 @@ TEST(GetRowEndpointTest, GetRowConfigSecretsAnonymousForbidden) {
         req.url = "/api/get_row/config_secrets/id/1";
         endpointTestHelper.GetWebApp().GetApp().handle_full(req, resp);
 
-        ASSERT_EQ(resp.code, 400);
+        // Beta feedback 11.11: refused as signed out (401); still no rows.
+        ASSERT_EQ(resp.code, 401);
         Json::Value body = Json::Value::FromText(resp.body);
-        EXPECT_EQ(body["type"].Get<std::string>(), ErrorCodes::kValidationError);
-        EXPECT_EQ(body["detail"].Get<std::string>(),
-            "Table(config_secrets) is not an allowed table.");
+        EXPECT_EQ(body["type"].Get<std::string>(), ErrorCodes::kNotAuthenticated);
+        EXPECT_FALSE(body.HasChild("dataTable", nullptr));
         });
 }
 

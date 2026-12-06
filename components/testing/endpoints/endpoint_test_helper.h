@@ -105,6 +105,13 @@ public:
         int64_t personId,
         std::string_view permissionName);
 
+    // Beta feedback 11.11: signs the test's requests in as a new, fully
+    // validated person with no roles, and returns their id. The admin role is
+    // created if missing (as a real database has it), so Session::IsAdmin
+    // answers "no" rather than throwing. Give the person more with
+    // GrantPermissionToPerson.
+    int64_t SignInAsNewPerson(Transaction& transaction, std::string_view email);
+
     Secrets::Test::SecretsHelperTestPtr GetSecretsHelper() const;
     Mail::Test::TestMailHelperPtr GetMailHelper() const;
     Auth::Test::CookieManagerTestPtr GetCookieManagerTest() const;

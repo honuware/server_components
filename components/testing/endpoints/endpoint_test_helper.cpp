@@ -3,7 +3,12 @@
 #include <optional>
 
 #include "endpoints/web_app.h"
+#include "business_logic/auth/person.h"
+#include "db_schema/people.h"
 #include "db_schema/permissions.h"
+#include "db_schema/roles.h"
+#include "sql_util/table_helpers/people.h"
+#include "util/secrets/secret_keys.h"
 #include "sql_util/table_helpers/admin_column_redactions.h"
 #include "sql_util/table_helpers/allowed_tables.h"
 #include "sql_util/table_helpers/admin_top_level_tables.h"
@@ -278,6 +283,38 @@ void EndpointTestHelper::GrantPermissionToPerson(
 
     TableHelpers::RoleAssignments roleAssignments(db);
     roleAssignments.AddRoleAssignment(transaction, personId, roleId);
+}
+
+int64_t EndpointTestHelper::SignInAsNewPerson(
+    Transaction& transaction, std::string_view email) {
+    auto db = testDatabaseUtil_.GetDatabaseHelper();
+    secretsHelper_->AddSecret(transaction, Secrets::kAuthSessionMaxDuractioninMicros,
+        std::to_string(15LL * 60LL * 1000000LL));
+
+    Auth::PersonHelper personHelper(db);
+    Auth::PersonInfo info{ std::string(email), "Signed", "In" };
+    personHelper.CreateFullyValidatedUser(transaction, info, "Password123!");
+    std::string sessionToken;
+    if (!personHelper.CreateSessionToken(
+            transaction, secretsHelper_, info.email, sessionToken)) {
+        throw std::runtime_error("SignInAsNewPerson: no session for " + info.email);
+    }
+
+    TableHelpers::Roles roles(db);
+    try {
+        roles.GetRole(transaction, DbSchema::kRoleNameAdmin);
+    } catch (const std::exception&) {
+        roles.AddRole(transaction, std::string(DbSchema::kRoleNameAdmin), "Administrator");
+    }
+
+    Auth::CookieProperties cookieProperties;
+    cookieProperties.path = "/";
+    cookieProperties.sameSite = Auth::CookieSameSitePolicy::None;
+    cookieManagerTest_->SetCookie("session_token", sessionToken, cookieProperties);
+
+    TableHelpers::People people(db);
+    KeyValueTable person = people.LookupPersonByEmail(transaction, info.email);
+    return std::stoll(person.at(std::string(DbSchema::kPeopleId)));
 }
 
 Secrets::Test::SecretsHelperTestPtr EndpointTestHelper::GetSecretsHelper() const {

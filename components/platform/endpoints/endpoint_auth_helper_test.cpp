@@ -11,6 +11,8 @@
 #include "endpoints/endpoint_test_helper.h"
 #include "business_logic/auth/server_config.h"
 #include "business_logic/tenancy/tenant_resources.h"
+#include "db_schema/permissions.h"
+#include "sql_util/table_helpers/permissions.h"
 #include "sql_util/database_access/transaction_provider.h"
 #include "test/src/util/database_test_helper.h"
 
@@ -154,6 +156,93 @@ TEST(EndpointAuthHelperTest, TenantOnlySetupLeavesTheSessionAlone) {
         EXPECT_EQ(captured.find("request_setup_failed"), std::string::npos)
             << "captured: " << captured;
         EXPECT_EQ(resp.get_header_value("Set-Cookie"), "");
+    });
+
+    Auth::ServerConfig::Shutdown();
+}
+
+// Beta feedback 11.11: a table the caller can't read is a sign-in problem when
+// nobody is signed in (LoginRequiredError, answered 401, so the SPA restores a
+// session that ran out), and a bad request when someone is (400, as before).
+TEST(EndpointAuthHelperTest, RequireTableAllowedSignedOut) {
+    Auth::ServerConfig::Shutdown();
+    Auth::ServerConfig::InitializeTestMode();
+
+    TestDatabaseUtil testDb;
+    testDb.RunInTransaction("RequireTableAllowedSignedOut", [&](Transaction& transaction) {
+        EndpointTestHelper endpointHelper(transaction, testDb);
+        endpointHelper.AddAllowedTable(transaction, "roles");
+
+        crow::request req;
+        crow::response resp;
+        EndpointAuthHelper helper(endpointHelper.GetWebApp(), req, resp);
+        helper.Initialize();
+        ASSERT_FALSE(helper.GetSession().IsLoggedIn());
+
+        // A public table is still readable signed out.
+        EXPECT_NO_THROW(helper.RequireTableAllowed(transaction, "roles"));
+        EXPECT_THROW(helper.RequireTableAllowed(transaction, "people"), LoginRequiredError);
+        try {
+            helper.RequireTableAllowed(transaction, "people");
+        } catch (const LoginRequiredError& e) {
+            EXPECT_STREQ(e.what(), "Login required");
+        }
+    });
+
+    Auth::ServerConfig::Shutdown();
+}
+
+TEST(EndpointAuthHelperTest, RequireTableAllowedSignedInWithoutAccess) {
+    Auth::ServerConfig::Shutdown();
+    Auth::ServerConfig::InitializeTestMode();
+
+    TestDatabaseUtil testDb;
+    testDb.RunInTransaction("RequireTableAllowedSignedIn", [&](Transaction& transaction) {
+        EndpointTestHelper endpointHelper(transaction, testDb);
+        endpointHelper.AddAllowedTable(transaction, "roles");
+        endpointHelper.SignInAsNewPerson(transaction, "no.access@example.com");
+
+        crow::request req;
+        crow::response resp;
+        EndpointAuthHelper helper(endpointHelper.GetWebApp(), req, resp);
+        helper.Initialize();
+        ASSERT_TRUE(helper.GetSession().IsLoggedIn());
+
+        EXPECT_NO_THROW(helper.RequireTableAllowed(transaction, "roles"));
+        try {
+            helper.RequireTableAllowed(transaction, "people");
+            ADD_FAILURE() << "expected std::invalid_argument";
+        } catch (const LoginRequiredError&) {
+            ADD_FAILURE() << "a signed-in caller must not be asked to sign in";
+        } catch (const std::invalid_argument& e) {
+            EXPECT_STREQ(e.what(), "Table(people) is not an allowed table.");
+        }
+    });
+
+    Auth::ServerConfig::Shutdown();
+}
+
+TEST(EndpointAuthHelperTest, RequireTableAllowedThroughAGrant) {
+    Auth::ServerConfig::Shutdown();
+    Auth::ServerConfig::InitializeTestMode();
+
+    TestDatabaseUtil testDb;
+    testDb.RunInTransaction("RequireTableAllowedGrant", [&](Transaction& transaction) {
+        EndpointTestHelper endpointHelper(transaction, testDb);
+        int64_t personId =
+            endpointHelper.SignInAsNewPerson(transaction, "granted@example.com");
+        endpointHelper.GrantPermissionToPerson(transaction, personId, "see_people");
+        TableHelpers::Permissions permissions(testDb.GetDatabaseHelper());
+        endpointHelper.AddAdminTablePermission(
+            transaction, "people",
+            std::stoll(permissions.GetPermission(transaction, "see_people")
+                           .at(std::string(DbSchema::kPermissionsId))));
+
+        crow::request req;
+        crow::response resp;
+        EndpointAuthHelper helper(endpointHelper.GetWebApp(), req, resp);
+        helper.Initialize();
+        EXPECT_NO_THROW(helper.RequireTableAllowed(transaction, "people"));
     });
 
     Auth::ServerConfig::Shutdown();

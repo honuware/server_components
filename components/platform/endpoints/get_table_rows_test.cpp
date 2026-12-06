@@ -141,11 +141,30 @@ namespace Endpoints {
                 });
         }
 
+        // Beta feedback 11.11: signed out, a table that isn't public is a
+        // sign-in problem (401), so the SPA restores a session that ran out.
+        TEST(GetTableRowsTest, GetTableRowsTableNotAllowedSignedOut) {
+            TestDatabaseUtil testDatabaseUtil;
+            testDatabaseUtil.RunInTransaction("GetTableRowsNotAllowedSignedOut", [&](Transaction& transaction) {
+                EndpointTestHelper endpointTestHelper(transaction, testDatabaseUtil);
+
+                crow::request req;
+                req.url = "/api/get_table_rows/people";
+                crow::response resp;
+                endpointTestHelper.GetWebApp().GetApp().handle_full(req, resp);
+
+                ASSERT_EQ(resp.code, 401);
+                Json::Value body = Json::Value::FromText(resp.body);
+                EXPECT_EQ(body["type"].Get<std::string>(), ErrorCodes::kNotAuthenticated);
+                });
+        }
+
         TEST(GetTableRowsTest, GetTableRowsTableNotAllowed) {
             TestDatabaseUtil testDatabaseUtil;
             testDatabaseUtil.RunInTransaction("GetTableRowsTableNotAllowed", [&](Transaction& transaction) {
                 DatabaseHelper databaseHelper = testDatabaseUtil.GetDatabaseHelper();
                 EndpointTestHelper endpointTestHelper(transaction, testDatabaseUtil);
+                endpointTestHelper.SignInAsNewPerson(transaction, "member@example.com");
 
 				Json::Value person1 = JsonPerson(
                     "person1@hotmail.com", "first1", "last1", "hash1");

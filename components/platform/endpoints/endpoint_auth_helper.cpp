@@ -260,6 +260,18 @@ bool EndpointAuthHelper::IsTableAllowed(
     return tableSet.find(std::string(tableName)) != tableSet.end();
 }
 
+void EndpointAuthHelper::RequireTableAllowed(
+    Transaction& transaction, std::string_view tableName) {
+    if (IsTableAllowed(transaction, tableName)) {
+        return;
+    }
+    if (!session_->IsLoggedIn()) {
+        throw LoginRequiredError("Login required");
+    }
+    throw std::invalid_argument(
+        "Table(" + std::string(tableName) + ") is not an allowed table.");
+}
+
 bool EndpointAuthHelper::RequirePermission(
     Transaction& transaction,
     std::string_view permissionName,

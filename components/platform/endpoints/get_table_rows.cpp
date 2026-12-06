@@ -22,6 +22,9 @@ namespace Endpoints {
                 resp.set_header("Content-Type", "application/json");
 				resp.write(result.ToString());
             }
+            catch (const LoginRequiredError& e) {
+                resp = ErrorResponse::NotAuthenticated(e.what());
+            }
             catch (std::exception& e) {
                 resp = ErrorResponse::ValidationError(e.what());
             }
@@ -48,11 +51,7 @@ namespace Endpoints {
         const std::string& tableName) {
         Json::Value result;
         endpointAuthHelper.GetTransactionProvider()->RunInTransaction([&](Transaction& transaction) {
-            if (!endpointAuthHelper.IsTableAllowed(transaction, tableName)) {
-                std::stringstream ss;
-                ss << "Table(" << tableName << ") is not an allowed table.";
-                throw std::invalid_argument(ss.str());
-            }
+            endpointAuthHelper.RequireTableAllowed(transaction, tableName);
             // Phase 3.8: pass the column-redaction set so credential
             // material is stripped at the JSON boundary.
             DatabaseRESTHelper restHelper(

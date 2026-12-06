@@ -1,6 +1,7 @@
 #pragma once
 
 #include <optional>
+#include <stdexcept>
 #include <string_view>
 
 #include <crow.h>
@@ -15,6 +16,15 @@ namespace Auth {
     using CookieManagerPtr = std::shared_ptr<CookieManager>;
 
 }
+
+// Thrown by EndpointAuthHelper::RequireTableAllowed when a signed-out caller
+// asks for a table that signing in might open. An endpoint catches it ahead of
+// its std::exception handler and answers ErrorResponse::NotAuthenticated (401),
+// which is what lets the SPA restore a session that ran out mid-visit.
+class LoginRequiredError : public std::runtime_error {
+public:
+    using std::runtime_error::runtime_error;
+};
 
 // Helper class for endpoint authentication related utilities.
 // (Initial implementation minimal; can be expanded later.)
@@ -76,6 +86,15 @@ public:
     const std::string& GetDatabaseName() const;
     StringArray GetAllowedTables(Transaction& transaction);
     bool IsTableAllowed(
+        Transaction& transaction, std::string_view tableName);
+
+    // Beta feedback 11.11: the generic read endpoints' gate. Returns when the
+    // caller may read the table. Otherwise throws LoginRequiredError (→ 401)
+    // when nobody is signed in, so a session that ran out is restored rather
+    // than reported as a bad request; and std::invalid_argument
+    // "Table(<name>) is not an allowed table." (→ 400) when the signed-in
+    // caller simply has no access to it.
+    void RequireTableAllowed(
         Transaction& transaction, std::string_view tableName);
 
     // Phase 3.6 of the security review: convenience gate for endpoints

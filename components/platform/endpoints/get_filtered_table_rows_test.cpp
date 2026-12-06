@@ -312,12 +312,34 @@ namespace Endpoints {
                 });
         }
 
-        TEST(GetFilteredTableRowsTest, NotAllowed) {
+        // Beta feedback 11.11: signed out, a table that isn't public is a
+        // sign-in problem (401), so the SPA restores a session that ran out.
+        TEST(GetFilteredTableRowsTest, NotAllowedSignedOutIsNotAuthenticated) {
             TestDatabaseUtil testDatabaseUtil;
-            testDatabaseUtil.RunInTransaction("NotAllowed", [&](Transaction& transaction) {
+            testDatabaseUtil.RunInTransaction("NotAllowedSignedOut", [&](Transaction& transaction) {
                 EndpointTestHelper endpointTestHelper(transaction, testDatabaseUtil);
 
                 // Do NOT add table to allowed tables
+
+                crow::request req;
+                req.method = crow::HTTPMethod::POST;
+                req.url = "/api/get_filtered_table_rows";
+                req.body = MakeRequestBody("people", "id", true, 2, 0);
+                crow::response resp;
+                endpointTestHelper.GetWebApp().GetApp().handle_full(req, resp);
+
+                ASSERT_EQ(resp.code, 401);
+                Json::Value body = Json::Value::FromText(resp.body);
+                EXPECT_EQ(body["type"].Get<std::string>(), ErrorCodes::kNotAuthenticated);
+                });
+        }
+
+        // Signed in without access, it stays a bad request.
+        TEST(GetFilteredTableRowsTest, NotAllowedSignedInIsBadRequest) {
+            TestDatabaseUtil testDatabaseUtil;
+            testDatabaseUtil.RunInTransaction("NotAllowedSignedIn", [&](Transaction& transaction) {
+                EndpointTestHelper endpointTestHelper(transaction, testDatabaseUtil);
+                endpointTestHelper.SignInAsNewPerson(transaction, "member@example.com");
 
                 crow::request req;
                 req.method = crow::HTTPMethod::POST;
@@ -331,6 +353,24 @@ namespace Endpoints {
                 EXPECT_EQ(body["type"].Get<std::string>(), ErrorCodes::kValidationError);
                 EXPECT_EQ(body["detail"].Get<std::string>(),
                     "Table(people) is not an allowed table.");
+                });
+        }
+
+        // A public table is still readable signed out.
+        TEST(GetFilteredTableRowsTest, PublicTableSignedOut) {
+            TestDatabaseUtil testDatabaseUtil;
+            testDatabaseUtil.RunInTransaction("PublicTableSignedOut", [&](Transaction& transaction) {
+                EndpointTestHelper endpointTestHelper(transaction, testDatabaseUtil);
+                endpointTestHelper.AddAllowedTable(transaction, DbSchema::kPeopleTable);
+
+                crow::request req;
+                req.method = crow::HTTPMethod::POST;
+                req.url = "/api/get_filtered_table_rows";
+                req.body = MakeRequestBody("people", "id", true, 2, 0);
+                crow::response resp;
+                endpointTestHelper.GetWebApp().GetApp().handle_full(req, resp);
+
+                EXPECT_EQ(resp.code, 200);
                 });
         }
 

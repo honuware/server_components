@@ -98,11 +98,34 @@ namespace Endpoints {
             });
         }
 
+        // Beta feedback 11.11: signed out, a table that isn't public is a
+        // sign-in problem (401), so the SPA restores a session that ran out.
+        TEST(ResolveFkDisplayTest, TableNotAllowedSignedOutIsNotAuthenticated) {
+            TestDatabaseUtil testDb;
+            testDb.RunInTransaction("TableNotAllowedSignedOut",
+                [&](Transaction& transaction) {
+                EndpointTestHelper endpointHelper(transaction, testDb);
+
+                crow::request req;
+                req.method = crow::HTTPMethod::POST;
+                req.url = "/api/resolve_fk_display";
+                req.body = R"({"parent_table_name": "people", "values": ["1"]})";
+                crow::response resp;
+                endpointHelper.GetWebApp().GetApp().handle_full(req, resp);
+
+                EXPECT_EQ(resp.code, 401);
+                Json::Value body = Json::Value::FromText(resp.body);
+                EXPECT_EQ(body["type"].Get<std::string>(),
+                    ErrorCodes::kNotAuthenticated);
+            });
+        }
+
         TEST(ResolveFkDisplayTest, TableNotAllowedReturnsError) {
             TestDatabaseUtil testDb;
             testDb.RunInTransaction("TableNotAllowedReturnsError",
                 [&](Transaction& transaction) {
                 EndpointTestHelper endpointHelper(transaction, testDb);
+                endpointHelper.SignInAsNewPerson(transaction, "member@example.com");
 
                 // Do NOT add people to allowed tables
 

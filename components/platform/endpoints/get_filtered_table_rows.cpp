@@ -22,6 +22,9 @@ namespace Endpoints {
                 resp.set_header("Content-Type", "application/json");
                 resp.write(result.ToString());
             }
+            catch (const LoginRequiredError& e) {
+                resp = ErrorResponse::NotAuthenticated(e.what());
+            }
             catch (std::exception& e) {
                 resp = ErrorResponse::ValidationError(e.what());
             }
@@ -85,11 +88,7 @@ namespace Endpoints {
             int pageSize = static_cast<int>(pageSizeValue->Get<int64_t>());
             int page = static_cast<int>(pageValue->Get<int64_t>());
 
-            if (!endpointAuthHelper.IsTableAllowed(transaction, tableName)) {
-                std::stringstream ss;
-                ss << "Table(" << tableName << ") is not an allowed table.";
-                throw std::invalid_argument(ss.str());
-            }
+            endpointAuthHelper.RequireTableAllowed(transaction, tableName);
 
             KeyValueTable lookupValues;
             const Json::Value* filterPairsValue = nullptr;
