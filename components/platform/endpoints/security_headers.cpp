@@ -1,5 +1,6 @@
 #include "security_headers.h"
 
+#include <cctype>
 #include <string_view>
 
 #include "business_logic/auth/server_config.h"
@@ -61,7 +62,38 @@ constexpr std::string_view kReferrerPolicy = "strict-origin-when-cross-origin";
 constexpr std::string_view kPermissionsPolicy =
     "camera=(), microphone=(), geolocation=()";
 
+// True when `vary` already lists `token` (case-insensitive, comma-separated)
+// or is `*`, which already covers every header.
+bool VaryCovers(std::string_view vary, std::string_view token) {
+    size_t start = 0;
+    while (start <= vary.size()) {
+        size_t comma = vary.find(',', start);
+        if (comma == std::string_view::npos) comma = vary.size();
+        std::string_view item = vary.substr(start, comma - start);
+        while (!item.empty() && (item.front() == ' ' || item.front() == '\t')) item.remove_prefix(1);
+        while (!item.empty() && (item.back() == ' ' || item.back() == '\t')) item.remove_suffix(1);
+        if (item == "*") return true;
+        if (item.size() == token.size()) {
+            bool same = true;
+            for (size_t i = 0; i < item.size() && same; ++i) {
+                same = std::tolower(static_cast<unsigned char>(item[i])) ==
+                       std::tolower(static_cast<unsigned char>(token[i]));
+            }
+            if (same) return true;
+        }
+        start = comma + 1;
+    }
+    return false;
+}
+
 }  // namespace
+
+std::string AddToVary(std::string_view existing, std::string_view token) {
+    bool blank = existing.find_first_not_of(" \t") == std::string_view::npos;
+    if (blank) return std::string(token);
+    if (VaryCovers(existing, token)) return std::string(existing);
+    return std::string(existing) + ", " + std::string(token);
+}
 
 SecurityHeaders::SecurityHeaders() = default;
 
@@ -95,7 +127,13 @@ void SecurityHeaders::after_handle(
     // Crow's CORSHandler does NOT add this header itself. Always-on
     // even on non-CORS responses — the header is harmless, and we'd
     // rather be wrong-by-having-it than wrong-by-not.
-    res.set_header("Vary", "Origin");
+    //
+    // ADDED to the endpoint's own Vary, never in place of it (Beta feedback
+    // 14.2): site_info, the page route and robots/sitemap set
+    // `Vary: X-Honuware-Site` so a shared cache keeps each site's answer
+    // apart, and replacing it with `Origin` threw that away on every live
+    // response.
+    res.set_header("Vary", AddToVary(res.get_header_value("Vary"), "Origin"));
 
     // Prod-only: HSTS + CSP. Skip in test/dev so:
     //  - http://localhost dev work doesn't lock the browser into

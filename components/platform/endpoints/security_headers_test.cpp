@@ -157,6 +157,41 @@ TEST(SecurityHeadersTest, EmitsVaryOrigin) {
     Auth::ServerConfig::Shutdown();
 }
 
+// Beta feedback 14.2: the middleware replaced the endpoint's own Vary, so
+// site_info's `Vary: X-Honuware-Site` never reached a live client. Origin is
+// added to it instead.
+TEST(SecurityHeadersTest, AddsOriginToTheEndpointsVary) {
+    Auth::ServerConfig::Shutdown();
+    Auth::ServerConfig::InitializeTestMode();
+
+    SecurityHeaders mw;
+    crow::request req;
+    crow::response res;
+    res.set_header("Vary", "X-Honuware-Site");
+    SecurityHeaders::context ctx;
+    mw.after_handle(req, res, ctx);
+
+    EXPECT_EQ(GetHeader(res, "Vary"), "X-Honuware-Site, Origin");
+
+    Auth::ServerConfig::Shutdown();
+}
+
+TEST(SecurityHeadersTest, AddToVary) {
+    EXPECT_EQ(AddToVary("", "Origin"), "Origin");
+    EXPECT_EQ(AddToVary("  ", "Origin"), "Origin");
+    EXPECT_EQ(AddToVary("X-Honuware-Site", "Origin"), "X-Honuware-Site, Origin");
+    EXPECT_EQ(AddToVary("Accept-Encoding, X-Honuware-Site", "Origin"),
+              "Accept-Encoding, X-Honuware-Site, Origin");
+    // Already listed, in any case or position: unchanged.
+    EXPECT_EQ(AddToVary("Origin", "Origin"), "Origin");
+    EXPECT_EQ(AddToVary("X-Honuware-Site, origin", "Origin"), "X-Honuware-Site, origin");
+    EXPECT_EQ(AddToVary("Origin , X-Honuware-Site", "Origin"), "Origin , X-Honuware-Site");
+    // `*` already varies on everything.
+    EXPECT_EQ(AddToVary("*", "Origin"), "*");
+    // A longer name that merely contains the token is not the token.
+    EXPECT_EQ(AddToVary("X-Origin-Secret", "Origin"), "X-Origin-Secret, Origin");
+}
+
 // ---- Prod-only headers ----
 
 TEST(SecurityHeadersTest, TestModeOmitsHstsAndCsp) {
@@ -299,6 +334,37 @@ TEST(SecurityHeadersTest, IntegrationHeadersLandOnAppOwnedInstance) {
         // Test mode → no HSTS / CSP.
         EXPECT_FALSE(HasHeader(resp, "Strict-Transport-Security"));
         EXPECT_FALSE(HasHeader(resp, "Content-Security-Policy"));
+    });
+
+    Auth::ServerConfig::Shutdown();
+}
+
+// Beta feedback 14.2: what a live client gets from site_info. The route sets
+// `Vary: X-Honuware-Site`; after the App-owned middleware runs (as Crow runs
+// it on a real connection), the header must still name the site.
+TEST(SecurityHeadersTest, IntegrationSiteInfoKeepsItsVary) {
+    Auth::ServerConfig::Shutdown();
+    Auth::ServerConfig::InitializeTestMode();
+
+    TestDatabaseUtil testDb;
+    testDb.RunInTransaction("IntegrationSiteInfoKeepsItsVary",
+        [&](Transaction& tx) {
+        EndpointTestHelper endpointHelper(tx, testDb);
+        auto& mw = endpointHelper.GetWebApp().GetApp()
+            .get_middleware<SecurityHeaders>();
+        mw.SetEnabled(true);
+
+        crow::request req;
+        req.method = crow::HTTPMethod::Get;
+        req.url = "/api/site_info";
+        crow::response resp;
+        endpointHelper.GetWebApp().GetApp().handle_full(req, resp);
+        ASSERT_EQ(resp.code, 200) << resp.body;
+        ASSERT_EQ(GetHeader(resp, "Vary"), "X-Honuware-Site");
+
+        SecurityHeaders::context ctx;
+        mw.after_handle(req, resp, ctx);
+        EXPECT_EQ(GetHeader(resp, "Vary"), "X-Honuware-Site, Origin");
     });
 
     Auth::ServerConfig::Shutdown();

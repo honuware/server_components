@@ -1,6 +1,7 @@
 #pragma once
 
 #include <string>
+#include <string_view>
 #include <utility>
 
 #include <crow/http_request.h>
@@ -31,6 +32,10 @@
 // pre-existing endpoint tests. The dedicated security_headers_test.cpp
 // runs with the middleware enabled.
 namespace Endpoints {
+
+// `existing` (a Vary header's value, maybe empty) with `token` added, unless
+// it is already listed (case-insensitive) or the value is `*`.
+std::string AddToVary(std::string_view existing, std::string_view token);
 
 class SecurityHeaders {
 public:
