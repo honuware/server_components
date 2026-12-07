@@ -25,6 +25,11 @@ target_sources(honuware_platform
     site_info.cpp
     page_route.h
     page_route.cpp
+    # Beta feedback 13.1: the page's tags for the browser; robots + sitemap.
+    get_page_head.h
+    get_page_head.cpp
+    robots_and_sitemap.h
+    robots_and_sitemap.cpp
     site_font_face.h
     site_font_face.cpp
     manage_site_theme.h
@@ -151,6 +156,8 @@ target_sources(${HONUWARE_TESTS_TARGET}
     health_test.cpp
     site_info_test.cpp
     page_route_test.cpp
+    get_page_head_test.cpp
+    robots_and_sitemap_test.cpp
     site_font_face_test.cpp
     manage_site_theme_test.cpp
     manage_site_fonts_test.cpp

@@ -35,6 +35,15 @@ Branding::PageHead BuildPageHead(
     std::string_view path,
     const std::optional<Branding::PageTags>& pageTags);
 
+// The head for `path` on the request's site, uncached: the site's settings
+// (site_info's cached answer) plus the app's tags for the address. The page
+// route and GET /api/page_head both build it here, so the served page and the
+// browser's tab always say the same (Beta feedback 13.1).
+Branding::PageHead LookUpPageHead(
+    WebApp& webApp,
+    EndpointAuthHelper& endpointAuthHelper,
+    std::string_view path);
+
 // The filled-in page for `path`, from the cache when it holds a current copy
 // (keyed by site, address and the shell's own tag, so a UI deploy is seen at
 // once). Cleared by the same writes as site_info's.

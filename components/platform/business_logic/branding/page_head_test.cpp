@@ -122,5 +122,43 @@ TEST(PageHeadTest, ThePageTagsLookupCanBeRegisteredAndCleared) {
     EXPECT_FALSE(static_cast<bool>(RegisteredPageTagsLookup()));
 }
 
+// Beta feedback 13.1: an app's fixed pages name the studio by token.
+TEST(PageHeadTest, FillSiteNameReplacesEveryToken) {
+    EXPECT_EQ(FillSiteName("Events at {site_name}.", "Studio Q"), "Events at Studio Q.");
+    EXPECT_EQ(FillSiteName("{site_name} and {site_name}", "Q"), "Q and Q");
+    EXPECT_EQ(FillSiteName("No token here", "Studio Q"), "No token here");
+    EXPECT_EQ(FillSiteName("", "Studio Q"), "");
+}
+
+TEST(PageHeadTest, FillSiteNameSaysNothingWhenTheSiteHasNoName) {
+    // "Events at ." would be worse than the site's own description.
+    EXPECT_EQ(FillSiteName("Events at {site_name}.", ""), "");
+    EXPECT_EQ(FillSiteName("Events", ""), "Events");
+}
+
+TEST(PageHeadTest, PageHeadToJsonCarriesThePagesFieldsAsStrings) {
+    PageHead head;
+    head.siteName = "Studio Q";
+    head.title = "2026";
+    head.description = "Fly with us.";
+    head.imageUrl = "https://studio.test/a.jpg";
+    head.pageUrl = "https://studio.test/classes/7";
+    head.themeColour = "#123456";
+    head.stylesheets.push_back("https://fonts.test/css");
+
+    Json::Value json = PageHeadToJson(head);
+
+    EXPECT_EQ(json["site_name"].Get<std::string>(), "Studio Q");
+    // A title of digits stays a string.
+    ASSERT_TRUE(json["title"].Is<std::string>());
+    EXPECT_EQ(json["title"].Get<std::string>(), "2026");
+    EXPECT_EQ(json["description"].Get<std::string>(), "Fly with us.");
+    EXPECT_EQ(json["image_url"].Get<std::string>(), "https://studio.test/a.jpg");
+    EXPECT_EQ(json["page_url"].Get<std::string>(), "https://studio.test/classes/7");
+    // Fonts and colour come from site_info, not from here.
+    EXPECT_FALSE(json.HasChild("theme_colour"));
+    EXPECT_FALSE(json.HasChild("stylesheets"));
+}
+
 }  // namespace
 }  // namespace Branding

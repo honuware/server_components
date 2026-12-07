@@ -136,11 +136,16 @@ Branding::PageHead BuildPageHead(
     head.description = siteDescription;
     head.imageUrl = Branding::AbsoluteUrl(websiteUrl, StringAt(siteInfo, "logo_url"));
     if (pageTags.has_value()) {
-        if (!pageTags->title.empty()) {
-            head.title = siteTitle.empty() ? pageTags->title : pageTags->title + " | " + siteTitle;
+        // Beta feedback 13.1: the app's fixed pages name the studio as
+        // {site_name}; with no name, the site's own title and description stand.
+        const std::string pageTitle = Branding::FillSiteName(pageTags->title, head.siteName);
+        const std::string pageDescription =
+            Branding::FillSiteName(pageTags->description, head.siteName);
+        if (!pageTitle.empty()) {
+            head.title = siteTitle.empty() ? pageTitle : pageTitle + " | " + siteTitle;
         }
-        if (!pageTags->description.empty()) {
-            head.description = pageTags->description;
+        if (!pageDescription.empty()) {
+            head.description = pageDescription;
         }
         if (!pageTags->imageUrl.empty()) {
             head.imageUrl = Branding::AbsoluteUrl(websiteUrl, pageTags->imageUrl);
@@ -176,6 +181,22 @@ Branding::PageHead BuildPageHead(
     return head;
 }
 
+Branding::PageHead LookUpPageHead(
+    WebApp& webApp,
+    EndpointAuthHelper& endpointAuthHelper,
+    std::string_view path) {
+    Branding::CachedAnswer siteInfo =
+        GetCachedSiteInfo(webApp, endpointAuthHelper, /*fresh=*/false);
+    std::optional<Branding::PageTags> pageTags;
+    if (const Branding::PageTagsLookup& lookup = Branding::RegisteredPageTagsLookup()) {
+        endpointAuthHelper.GetTransactionProvider()->RunInTransaction(
+            [&](Transaction& transaction) {
+                pageTags = lookup(transaction, endpointAuthHelper.GetDatabaseHelper(), path);
+            });
+    }
+    return BuildPageHead(Json::Value::FromText(siteInfo.body), path, pageTags);
+}
+
 Branding::CachedAnswer GetCachedPage(
     WebApp& webApp,
     EndpointAuthHelper& endpointAuthHelper,
@@ -193,17 +214,7 @@ Branding::CachedAnswer GetCachedPage(
     // Read BEFORE building, as site_info does.
     const std::uint64_t generation = Secrets::SiteSettingsGeneration();
 
-    Branding::CachedAnswer siteInfo =
-        GetCachedSiteInfo(webApp, endpointAuthHelper, /*fresh=*/false);
-    std::optional<Branding::PageTags> pageTags;
-    if (const Branding::PageTagsLookup& lookup = Branding::RegisteredPageTagsLookup()) {
-        endpointAuthHelper.GetTransactionProvider()->RunInTransaction(
-            [&](Transaction& transaction) {
-                pageTags = lookup(transaction, endpointAuthHelper.GetDatabaseHelper(), path);
-            });
-    }
-    Branding::PageHead head =
-        BuildPageHead(Json::Value::FromText(siteInfo.body), path, pageTags);
+    Branding::PageHead head = LookUpPageHead(webApp, endpointAuthHelper, path);
     std::optional<std::string> filled =
         Branding::FillSiteHead(shell.html, Branding::RenderPageHead(head));
     if (!filled.has_value()) {

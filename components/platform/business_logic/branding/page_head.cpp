@@ -153,6 +153,39 @@ std::string RenderPageHead(const PageHead& head) {
     return html;
 }
 
+Json::Value PageHeadToJson(const PageHead& head) {
+    return Json::Value(Json::JsonObject{
+        {"site_name", Json::Value(head.siteName)},
+        {"title", Json::Value(head.title)},
+        {"description", Json::Value(head.description)},
+        {"image_url", Json::Value(head.imageUrl)},
+        {"page_url", Json::Value(head.pageUrl)},
+    });
+}
+
+std::string FillSiteName(std::string_view text, std::string_view siteName) {
+    if (text.find(kSiteNameToken) == std::string_view::npos) {
+        return std::string(text);
+    }
+    if (siteName.empty()) {
+        return std::string();
+    }
+    std::string filled;
+    filled.reserve(text.size() + siteName.size());
+    std::size_t from = 0;
+    while (true) {
+        const std::size_t at = text.find(kSiteNameToken, from);
+        if (at == std::string_view::npos) {
+            filled += text.substr(from);
+            break;
+        }
+        filled += text.substr(from, at - from);
+        filled += siteName;
+        from = at + kSiteNameToken.size();
+    }
+    return filled;
+}
+
 void RegisterPageTagsLookup(PageTagsLookup lookup) {
     LookupSlot() = std::move(lookup);
 }

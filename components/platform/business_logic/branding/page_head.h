@@ -10,6 +10,7 @@
 #include "business_logic/branding/site_font_inventory.h"
 #include "sql_util/database_access/database_helper.h"
 #include "sql_util/database_access/transaction.h"
+#include "util/json_value.h"
 
 namespace Branding {
 
@@ -67,15 +68,31 @@ struct PageHead {
 // The tags, one per line, every value escaped. Empty values leave their tags out.
 std::string RenderPageHead(const PageHead& head);
 
+// Beta feedback 13.1 — what GET /api/page_head answers: the page's own fields,
+// for the browser to set as it moves between pages. Every value a string (a
+// title that reads "2026" stays one). The font links and theme colour aren't
+// in it; the app applies those from site_info.
+Json::Value PageHeadToJson(const PageHead& head);
+
 // ---- per-page tags: the app's hook -------------------------------------------
 
-// What the app knows about one page address: a class, an instructor, an event.
-// Empty fields fall back to the site's own.
+// What the app knows about one page address: a class, an instructor, an event,
+// or one of its fixed pages ("Classes", "Events"). Empty fields fall back to the
+// site's own. A title or description may name the site as `{site_name}`
+// (Beta feedback 13.1): the studio's name is data, the sentence the app's.
 struct PageTags {
     std::string title;
     std::string description;
     std::string imageUrl;   // a path on this site (or absolute)
 };
+
+// The token a page's title or description names the site by.
+inline constexpr std::string_view kSiteNameToken = "{site_name}";
+
+// `text` with every `{site_name}` replaced by `siteName`. A text that names the
+// site when the site has no name says nothing, so it comes back empty and the
+// site's own value is used instead.
+std::string FillSiteName(std::string_view text, std::string_view siteName);
 
 // Looks up the tags for `path` (no query string, `/` for the home page), or
 // nullopt when the address isn't one of the app's pages. Runs inside a

@@ -19,6 +19,8 @@
 #include "endpoints/resolve_fk_display.h"
 #include "endpoints/site_info.h"
 #include "endpoints/page_route.h"
+#include "endpoints/get_page_head.h"
+#include "endpoints/robots_and_sitemap.h"
 #include "endpoints/site_font_face.h"
 #include "endpoints/site_asset.h"
 #include "endpoints/manage_site_theme.h"
@@ -104,6 +106,10 @@ void RegisterFrameworkEndpoints() {
     anchor = reinterpret_cast<AnchorFunc>(&GetSiteInfo);
     // Beta feedback 9.4 — the page route (Crow's catch-all).
     anchor = reinterpret_cast<AnchorFunc>(&PagePathFromUrl);
+    // Beta feedback 13.1 — the page's tags for the browser, robots.txt and
+    // sitemap.xml.
+    anchor = reinterpret_cast<AnchorFunc>(&GetPageHead);
+    anchor = reinterpret_cast<AnchorFunc>(&GetRobotsTxt);
     anchor = reinterpret_cast<AnchorFunc>(&GetSiteFontFace);
     anchor = reinterpret_cast<AnchorFunc>(&GetManageSiteTheme);
     anchor = reinterpret_cast<AnchorFunc>(&PutManageSiteTheme);
