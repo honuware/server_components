@@ -407,6 +407,7 @@ need none of these — the defaults already resolve to the shared docker Postgre
 | variable | behaviour |
 |---|---|
 | `HONUWARE_VERSION` | build version in the health response, re-read on every call; falls back to `"unknown"`. Set on the host to pin which artifact is live |
+| `HONUWARE_BIND_ADDRESS` | the address the server listens on (`Util::ReadBindAddress`, `util/bind_address.h`; no legacy name). Unset or empty ⇒ `0.0.0.0`, every address. `127.0.0.1` listens on this machine only, which never raises the Windows Firewall prompt (a prompt is remembered per program file, so every new build tree asks again); the agentic streams set it. A value that isn't an IP address (`localhost`, `127.0.0.1:18080`) stops the server at startup |
 | `HONUWARE_TENANT_MODE` | `Fixed` (default — one tenant, no control database, no site header) or `Control` (multiplexes many sites off the control database's `tenants` table) |
 | `HONUWARE_FIXED_SITE_KEY` | Fixed mode only; overrides the site key, which otherwise defaults to the app database name |
 | `HONUWARE_CONTROL_DB_NAME` | Control mode only |

@@ -4,6 +4,8 @@
 # component roots.
 target_sources(honuware_foundation
     PRIVATE
+    bind_address.h
+    bind_address.cpp
     bounding_rect.h
     bounding_rect.cpp
     date_time_util.h
@@ -36,6 +38,7 @@ target_sources(honuware_foundation
 
 target_sources(${HONUWARE_TESTS_TARGET}
     PUBLIC
+    bind_address_test.cpp
     bounding_rect_test.cpp
     date_time_util_test.cpp
     destructive_guard_test.cpp
