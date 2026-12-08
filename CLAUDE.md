@@ -6,6 +6,19 @@ application-agnostic components extracted from a Crow/C++ web server. The #1 rul
 strings, or app composition roots. If you find yourself needing one, the boundary
 is wrong — stop and reconsider.
 
+## Git
+
+In this repo's own folder, Claude commits and pushes `master` itself (Mason's permission of
+12/6/2026), after both platforms' gates pass, and watches CI.
+
+In a **slot's worktree** (`C:\Users\mason\wt\hw\<slot>`, the folder with a `stream.json`;
+agentic streams, plan D6), Claude may work on branches named `claude/<project>/<item>`,
+committing as each step lands; rebase them onto `master` (or the branch they're stacked on)
+and rerun their gates; merge into `master` only after Mason ticks `signed_off` in the work
+item's note; and delete a `claude/...` branch once merged. From a stream, never push (Mason
+pushes; the apps' pin bump follows), force-push, merge without sign-off, or touch a branch
+that isn't `claude/...`.
+
 ## The layer DAG is law
 
 Components stack low→high: `foundation → data → services → platform → testing →
