@@ -20,6 +20,11 @@ const std::unordered_map<std::string, CookieProperties>& CookieManagerTest::GetC
     return CookieManagerTest::cookieProperties_;
 }
 
+void CookieManagerTest::ClearCookies() {
+    cookies_.clear();
+    cookieProperties_.clear();
+}
+
 CookieManagerTestPtr MakeCookieManagerTest() {
     return std::make_shared<CookieManagerTest>();
 }

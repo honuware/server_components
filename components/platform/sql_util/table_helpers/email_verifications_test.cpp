@@ -184,8 +184,10 @@ TEST(EmailVerifactionsTest, ListExpiredEmailVerificationsBasic) {
     TestDatabaseUtil testDb;
     testDb.RunInTransaction("ListExpiredEmailVerificationsBasic", [&](Transaction& transaction) {
 
-        // very short window
-        auto secrets = CreateFilledSecrets(transaction, 1);
+        // The default 10-minute window: the second verification stays live.
+        // (A 1-microsecond window used to pass only because "expired" was
+        // judged on now(), the transaction's start; now_us() runs on.)
+        auto secrets = CreateFilledSecrets(transaction);
         EmailVerifications emailVerifications(testDb.GetDatabaseHelper(), secrets);
 
         int p1 = AddTestPerson(transaction, testDb, "user4@example.com");
@@ -209,6 +211,26 @@ TEST(EmailVerifactionsTest, ListExpiredEmailVerificationsBasic) {
         ASSERT_FALSE(expired.empty());
         ASSERT_EQ(expired.size(), 1u);
         ASSERT_EQ(expired[0], std::to_string(id1));
+    });
+}
+
+// 6b.2: "expired" is judged on now_us(), the server's clock, so a test clock
+// in the future expires a code that the wall clock still thinks is fresh.
+TEST(EmailVerifactionsTest, ListExpiredEmailVerificationsUsesTheNowUsClock) {
+    TestDatabaseUtil testDb;
+    testDb.RunInTransaction("ListExpiredEmailVerificationsUsesTheNowUsClock", [&](Transaction& transaction) {
+        auto secrets = CreateFilledSecrets(transaction, 3600LL * 1000000LL);
+        EmailVerifications emailVerifications(testDb.GetDatabaseHelper(), secrets);
+        int p = AddTestPerson(transaction, testDb, "pinned-verify@example.com");
+        int id = emailVerifications.AddEmailVerificationById(transaction, p, "thash-pinned");
+
+        transaction.RunSqlStatement(
+            "CREATE OR REPLACE FUNCTION now_us() RETURNS bigint LANGUAGE sql AS "
+            "$$ SELECT 4102444800000000::bigint $$");  // 1 Jan 2100, UTC
+
+        StringArray expired = emailVerifications.ListExpiredEmailVerifications(transaction);
+        ASSERT_EQ(expired.size(), 1u);
+        EXPECT_EQ(expired[0], std::to_string(id));
     });
 }
 

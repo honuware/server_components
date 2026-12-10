@@ -9,6 +9,8 @@
 
 #include <gtest/gtest.h>
 
+#include "util/clock.h"
+
 namespace {
 
 // The database name is now a constructor parameter (no framework default), so
@@ -326,6 +328,33 @@ TEST(DatabaseHelperInitTest, ConnectionStringCarriesTheLivenessOptions) {
         EXPECT_NE(conn.find(option), std::string::npos)
             << "missing " << option << " in: " << conn;
     }
+}
+
+// 6b.2: no test clock, no options; the server's connections are unchanged.
+TEST(DatabaseHelperInitTest, ConnectionStringHasNoClockOffsetWithoutATestClock) {
+    EnvScope scope;
+    const int64_t savedOffsetUs = Util::TestClockOffsetUs();
+    Util::SetTestClockOffsetUs(0);
+    DatabaseHelperInit init(kTestDefaultDbName);
+    std::string conn = init.GetConnectionString();
+    Util::SetTestClockOffsetUs(savedOffsetUs);
+
+    EXPECT_EQ(conn.find("options="), std::string::npos) << conn;
+}
+
+// 6b.2: a running test clock passes its offset to every connection, so SQL's
+// now_us() moves with Util::NowUs(). That libpq and PostgreSQL accept it is
+// NowUsTest.FollowsTheTestClockOnANewConnection.
+TEST(DatabaseHelperInitTest, ConnectionStringCarriesTheTestClockOffset) {
+    EnvScope scope;
+    const int64_t savedOffsetUs = Util::TestClockOffsetUs();
+    Util::SetTestClockOffsetUs(-3600000000LL);
+    DatabaseHelperInit init(kTestDefaultDbName);
+    std::string conn = init.GetConnectionString();
+    Util::SetTestClockOffsetUs(savedOffsetUs);
+
+    EXPECT_NE(conn.find(" options='-c honuware.clock_offset_us=-3600000000'"),
+              std::string::npos) << conn;
 }
 
 // The liveness options survive the no-database helper's omitted dbname, which

@@ -17,6 +17,8 @@ target_sources(honuware_testing
         json_value_matcher.cpp
         table_matcher.h
         table_matcher.cpp
+        test_clock.h
+        test_clock.cpp
         test_helper.h
         test_helper.cpp
         test_transaction_provider.h
@@ -33,6 +35,7 @@ target_sources(${HONUWARE_TESTS_TARGET}
         json_test_util_test.cpp
         json_value_matcher_test.cpp
         table_matcher_test.cpp
+        test_clock_test.cpp
         test_helper_test.cpp
         payment_table_test_helper.h
         payment_table_test_helper.cpp

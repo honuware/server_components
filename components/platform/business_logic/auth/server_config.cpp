@@ -9,6 +9,7 @@
 #include "endpoints/web_app.h"  // full WebApp definition (GetApp())
 #include "business_logic/auth/proxy_trust.h"
 #include "util/secrets/secrets_at_rest.h"
+#include "util/clock.h"
 #include "util/env.h"
 #include "util/logging.h"
 
@@ -143,6 +144,12 @@ void ServerConfig::ValidateProdEnvironment(
         // load-bearing, so absent env vars are fine. Skip silently.
         return;
     }
+
+    // 6b.2: the test clock is for walkthroughs and night checks only. A set
+    // HONUWARE_TEST_CLOCK in production would move every date the server
+    // decides by (billing, bookings, expiries), so it stops the server here,
+    // as a bad HONUWARE_BIND_ADDRESS does.
+    Util::RefuseTestClockInProduction(true);
 
     std::vector<std::string> missing;
 

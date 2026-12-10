@@ -51,6 +51,22 @@ TEST(CookieManagerUtilTest, GetCookiesBasic) {
     EXPECT_EQ(cookies.at("k2"), "v2");
 }
 
+// 6b.1: the route census signs out between callers by clearing the jar, so
+// the next request carries no session cookie at all.
+TEST(CookieManagerUtilTest, ClearCookiesEmptiesTheJar) {
+    auto mgr = MakeCookieManagerTest();
+    CookieProperties properties;
+    mgr->SetCookie("session_token", "token", properties);
+    mgr->SetCookie("device_token", "device", properties);
+
+    mgr->ClearCookies();
+
+    EXPECT_TRUE(mgr->GetCookies().empty());
+    EXPECT_TRUE(mgr->GetCookieProperties().empty());
+    mgr->SetCookie("k1", "v1", properties);
+    EXPECT_EQ(mgr->GetCookies().at("k1"), "v1");
+}
+
 // =====================================================================
 // Phase 6.2 of the security review: defensive attribute check.
 //

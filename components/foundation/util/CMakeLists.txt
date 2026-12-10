@@ -8,6 +8,8 @@ target_sources(honuware_foundation
     bind_address.cpp
     bounding_rect.h
     bounding_rect.cpp
+    clock.h
+    clock.cpp
     date_time_util.h
     date_time_util.cpp
     destructive_guard.h
@@ -40,6 +42,7 @@ target_sources(${HONUWARE_TESTS_TARGET}
     PUBLIC
     bind_address_test.cpp
     bounding_rect_test.cpp
+    clock_test.cpp
     date_time_util_test.cpp
     destructive_guard_test.cpp
     env_test.cpp

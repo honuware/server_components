@@ -1,13 +1,20 @@
 #include "route_census.h"
 
+#include <algorithm>
+#include <atomic>
 #include <set>
 #include <sstream>
+#include <string>
+#include <vector>
 
 #include <gtest/gtest.h>
 
 #include "business_logic/auth/server_config.h"
+#include "db_schema/permissions.h"
 #include "endpoint_test_helper.h"
+#include "endpoints/endpoint_auth_helper.h"
 #include "test/src/util/database_test_helper.h"
+#include "util/error_response.h"
 
 namespace {
 
@@ -39,6 +46,104 @@ const RouteCensus::PublicRouteRegistrar g_frameworkPublicRoutes({
     { "POST", "/api/get_row_by_values", "The generic read: signed out, only the public tables." },
     { "POST", "/api/get_fk_options", "The generic read: signed out, only the public tables." },
     { "POST", "/api/resolve_fk_display", "The generic read: signed out, only the public tables." },
+});
+
+// The framework's permission matrix rows (6b.1): what each caller gets from
+// each framework route. Reviewed route by route, not copied from what the
+// routes answer. An app adds its own rows the same way.
+//
+// The generic reads (get_table_rows and its kin) let every caller past the
+// sign-in gate and then judge the table: a table the caller can't read is a
+// 400 "not an allowed table", which the matrix counts as Allowed. Which
+// tables each caller reads is the allowed-table tests' job, not the matrix's.
+using RouteCensus::Answer;
+using RouteCensus::ProbedRow;
+using RouteCensus::Row;
+using RouteCensus::kAdminAccess;
+using RouteCensus::kPublicAccess;
+using RouteCensus::kSignedInAccess;
+
+constexpr RouteCensus::Access kSignInForEveryone{
+    Answer::SignIn, Answer::SignIn, Answer::SignIn, Answer::SignIn };
+constexpr RouteCensus::Access kDeveloperAccess{
+    Answer::SignIn, Answer::Forbidden, Answer::Forbidden, Answer::Forbidden };
+
+const RouteCensus::MatrixRowRegistrar g_frameworkMatrixRows({
+    // Public: the same list as above, and what a page needs before sign-in.
+    Row("GET", "/api/health", kPublicAccess),
+    Row("GET", "/api/site_info", kPublicAccess),
+    Row("GET", "/api/site_asset/<string>", kPublicAccess),
+    Row("GET", "/api/site_font_face/<int>", kPublicAccess),
+    Row("GET", "/api/public_photo/<string>/<int>/<int>/<int>", kPublicAccess),
+    Row("GET", "/api/page_head", kPublicAccess),
+    Row("GET", "/robots.txt", kPublicAccess),
+    Row("GET", "/sitemap.xml", kPublicAccess),
+    Row("GET", "/api/account_activation/<string>/<string>", kPublicAccess),
+    Row("GET", "/api/test_tenant_echo", kPublicAccess, "Test-only route."),
+    Row("POST", "/api/register", kPublicAccess),
+    Row("POST", "/api/verify", kPublicAccess),
+    Row("POST", "/api/logout", kPublicAccess),
+    Row("POST", "/api/forgot_password", kPublicAccess),
+    Row("POST", "/api/reset_password", kPublicAccess),
+    Row("POST", "/api/get_filtered_table_rows", kPublicAccess, "Generic read; the table decides."),
+    Row("POST", "/api/get_row_by_values", kPublicAccess, "Generic read; the table decides."),
+    Row("POST", "/api/get_fk_options", kPublicAccess, "Generic read; the table decides."),
+    Row("POST", "/api/resolve_fk_display", kPublicAccess, "Generic read; the table decides."),
+    // Signing in: the census's empty body is wrong credentials, and its
+    // callers have no remember-me cookie, so everyone gets 401.
+    Row("POST", "/api/login", kSignInForEveryone, "Empty body: wrong credentials."),
+    Row("POST", "/api/remember", kSignInForEveryone, "No remember-me cookie."),
+
+    // Signed in: your own account, and the generic reads (the table decides).
+    Row("GET", "/api/me", kSignedInAccess, "Public, but answers 401 to say you're signed out."),
+    Row("POST", "/api/get_user_info", kSignedInAccess),
+    Row("POST", "/api/set_user_info", kSignedInAccess),
+    Row("POST", "/api/update_user_password", kSignedInAccess),
+    Row("POST", "/api/upload_user_photo/<string>", kSignedInAccess, "Your own photo."),
+    Row("GET", "/api/image_upload_limit", kSignedInAccess),
+    Row("GET", "/api/get_table_rows/<string>", kSignedInAccess,
+        "Signed out reads only public tables; the census's made-up table is none."),
+    Row("GET", "/api/get_row/<string>/<string>/<string>", kSignedInAccess),
+    Row("GET", "/api/get_rows_by_column/<string>/<string>/<int>/<int>/<int>", kSignedInAccess),
+    Row("GET", "/api/has_photo/<string>/<int>", kSignedInAccess),
+    Row("GET", "/api/get_photo/<string>/<int>", kSignedInAccess),
+    Row("GET", "/api/get_scaled_photo/<string>/<int>/<int>/<int>", kSignedInAccess),
+
+    // The generic writes: write access to the table first, so they're sent
+    // naming people, which only an admin may change.
+    ProbedRow("POST", "/api/add_item", kAdminAccess, "",
+        R"({"table_name":"people","value":{}})"),
+    ProbedRow("POST", "/api/add_item_fetch_primary_key", kAdminAccess, "",
+        R"({"table_name":"people","value":{}})"),
+    ProbedRow("POST", "/api/update_item", kAdminAccess, "",
+        R"({"table_name":"people","value":{},"column_name":"id","column_value":"1"})"),
+    Row("POST", "/api/delete_item/<string>/<string>/<string>", kAdminAccess),
+    ProbedRow("POST", "/api/upload_photo/<string>/<int>/<string>", kAdminAccess,
+        "/api/upload_photo/people/1/jpeg", "not an image",
+        "An empty body is refused before the gate."),
+    Row("POST", "/api/delete_photo/<string>/<int>", kAdminAccess),
+
+    // Admin: the site's look, upload settings, and the scheduled jobs.
+    Row("GET", "/api/manage/site_theme", kAdminAccess),
+    Row("PUT", "/api/manage/site_theme", kAdminAccess),
+    Row("GET", "/api/manage/site_theme_bundle", kAdminAccess),
+    Row("POST", "/api/manage/site_theme_bundle", kAdminAccess),
+    Row("POST", "/api/manage/site_theme_bundle/validate", kAdminAccess),
+    Row("GET", "/api/manage/site_fonts", kAdminAccess),
+    Row("PUT", "/api/manage/site_fonts", kAdminAccess),
+    Row("POST", "/api/manage/site_font_face/<int>/<int>/<string>", kAdminAccess),
+    Row("DELETE", "/api/manage/site_font_face/<int>", kAdminAccess),
+    Row("GET", "/api/admin/image_upload_settings", kAdminAccess),
+    Row("PUT", "/api/admin/image_upload_settings", kAdminAccess),
+    Row("POST", "/api/admin/cleanup_expired_tokens", kAdminAccess),
+    Row("POST", "/api/admin/cleanup_login_attempts", kAdminAccess),
+    Row("POST", "/api/admin/cleanup_scaled_photos", kAdminAccess),
+    Row("POST", "/api/admin/cleanup_idempotency_keys", kAdminAccess),
+    Row("POST", "/api/admin/notify_admin_alerts", kAdminAccess),
+
+    // Developer: the schema is for Manage Data (manage_data), which an
+    // admin doesn't hold. The census has no developer caller.
+    Row("GET", "/api/get_db_schema", kDeveloperAccess, "manage_data only."),
 });
 
 RouteCensus::Candidate Get(const std::string& rule) {
@@ -164,6 +269,316 @@ TEST(RouteCensusTest, EverySignedOutRouteIsRefusedUnlessPublic) {
                 << "Public list entry isn't a route: "
                 << route.method << " " << route.rule;
         }
+    });
+
+    Auth::ServerConfig::Shutdown();
+}
+
+// ---- The permission matrix (6b.1) -----------------------------------------
+
+// Planted routes, for the matrix's own tests. They are in every test WebApp
+// (a RoutingBase registers for all of them), but answer like a path Crow
+// doesn't know (404, empty body) until a test turns them on, so the real
+// census skips them.
+std::atomic<bool> g_plantedRoutesOn{ false };
+
+struct PlantedRoutesOn {
+    PlantedRoutesOn() { g_plantedRoutesOn = true; }
+    ~PlantedRoutesOn() { g_plantedRoutesOn = false; }
+};
+
+enum class Planted { NoRow, AdminLeak, Admin, AdminAfterQuery, Owned, OwnedLeak };
+
+void HandlePlanted(
+    WebApp* webApp, const crow::request& req, crow::response& resp,
+    Planted kind, int64_t id) {
+    if (!g_plantedRoutesOn) {
+        resp.code = 404;
+        resp.end();
+        return;
+    }
+    // Like many real routes: the request is checked before the gate.
+    if (kind == Planted::AdminAfterQuery && req.url_params.get("from") == nullptr) {
+        resp = ErrorResponse::BadRequest("from is required");
+        resp.end();
+        return;
+    }
+    try {
+        EndpointAuthHelper auth(*webApp, req, resp);
+        auth.Initialize();
+        auth.GetTransactionProvider()->RunInTransaction([&](Transaction& transaction) {
+            if (!auth.GetSession().IsLoggedIn()) {
+                resp = ErrorResponse::NotAuthenticated("Sign in first.");
+                return;
+            }
+            if ((kind == Planted::Admin || kind == Planted::AdminAfterQuery)
+                && !auth.RequirePermission(transaction, DbSchema::kPermissionAdminPortal, resp)) {
+                return;
+            }
+            if (kind == Planted::Owned && id != auth.GetSession().GetPersonId()) {
+                resp = ErrorResponse::NotFound("No such row.");
+                return;
+            }
+            resp.code = 200;
+            resp.write("{}");
+        });
+    } catch (const std::exception& e) {
+        resp = ErrorResponse::InternalError(e.what());
+    }
+    resp.end();
+}
+
+class PlantedRouting : public RoutingBase {
+public:
+    void AddRoute(WebApp* webApp) override {
+        CROW_ROUTE(webApp->GetApp(), "/api/census_planted/no_row")
+            .methods(crow::HTTPMethod::Get)(
+                [=](const crow::request& req, crow::response& resp) {
+                    HandlePlanted(webApp, req, resp, Planted::NoRow, 0);
+                });
+        CROW_ROUTE(webApp->GetApp(), "/api/census_planted/admin_leak")
+            .methods(crow::HTTPMethod::Get)(
+                [=](const crow::request& req, crow::response& resp) {
+                    HandlePlanted(webApp, req, resp, Planted::AdminLeak, 0);
+                });
+        CROW_ROUTE(webApp->GetApp(), "/api/census_planted/admin")
+            .methods(crow::HTTPMethod::Get)(
+                [=](const crow::request& req, crow::response& resp) {
+                    HandlePlanted(webApp, req, resp, Planted::Admin, 0);
+                });
+        CROW_ROUTE(webApp->GetApp(), "/api/census_planted/admin_after_query")
+            .methods(crow::HTTPMethod::Get)(
+                [=](const crow::request& req, crow::response& resp) {
+                    HandlePlanted(webApp, req, resp, Planted::AdminAfterQuery, 0);
+                });
+        CROW_ROUTE(webApp->GetApp(), "/api/census_planted/owned/<int>")
+            .methods(crow::HTTPMethod::Get)(
+                [=](const crow::request& req, crow::response& resp, int64_t id) {
+                    HandlePlanted(webApp, req, resp, Planted::Owned, id);
+                });
+        CROW_ROUTE(webApp->GetApp(), "/api/census_planted/owned_leak/<int>")
+            .methods(crow::HTTPMethod::Get)(
+                [=](const crow::request& req, crow::response& resp, int64_t id) {
+                    HandlePlanted(webApp, req, resp, Planted::OwnedLeak, id);
+                });
+    }
+} g_plantedRouting;
+
+// The owner's "row" on the planted owned routes is their own person id.
+RouteCensus::OwnedRowFactory OwnedUrl(const std::string& prefix) {
+    return [prefix](RouteCensus::OwnedRowContext& context) {
+        return RouteCensus::OwnedRequest{ prefix + std::to_string(context.ownerPersonId) };
+    };
+}
+
+const std::vector<RouteCensus::MatrixRow> kCorrectPlantedRows = {
+    { "GET", "/api/census_planted/no_row", RouteCensus::kSignedInAccess },
+    { "GET", "/api/census_planted/admin", RouteCensus::kAdminAccess },
+    // The made-up request is refused before the gate; the probe reaches it.
+    RouteCensus::ProbedRow("GET", "/api/census_planted/admin_after_query", RouteCensus::kAdminAccess,
+        "/api/census_planted/admin_after_query?from=1", ""),
+    { "GET", "/api/census_planted/owned/<int>", RouteCensus::kSignedInAccess,
+      RouteCensus::Answer::NotFound, OwnedUrl("/api/census_planted/owned/") },
+};
+
+// Runs the matrix over the planted routes named, with the rows given.
+std::vector<std::string> RunPlanted(
+    const std::vector<std::string>& rules, const std::vector<RouteCensus::MatrixRow>& rows) {
+    Auth::ServerConfig::Shutdown();
+    Auth::ServerConfig::InitializeTestMode();
+    PlantedRoutesOn on;
+    std::vector<std::string> problems;
+    TestDatabaseUtil testDb;
+    testDb.RunInTransaction("RouteCensusPlanted", [&](Transaction& transaction) {
+        EndpointTestHelper endpointHelper(transaction, testDb);
+        const RouteCensus::Callers callers = RouteCensus::MakeCallers(
+            transaction, endpointHelper, RouteCensus::RegisteredCallerRoles());
+        std::vector<RouteCensus::Candidate> routes;
+        for (const std::string& rule : rules) {
+            routes.push_back(Get(rule));
+        }
+        problems = RouteCensus::RunMatrix(transaction, endpointHelper, callers, routes, rows);
+    });
+    Auth::ServerConfig::Shutdown();
+    return problems;
+}
+
+std::string Joined(const std::vector<std::string>& problems) {
+    std::string text;
+    for (const std::string& problem : problems) {
+        text += "\n  " + problem;
+    }
+    return text;
+}
+
+TEST(RouteCensusMatrixTest, AnswerMatchesEachExpectation) {
+    using RouteCensus::Answer;
+    EXPECT_TRUE(RouteCensus::AnswerMatches(Answer::Allowed, 200));
+    EXPECT_TRUE(RouteCensus::AnswerMatches(Answer::Allowed, 400));
+    EXPECT_TRUE(RouteCensus::AnswerMatches(Answer::Allowed, 404));
+    EXPECT_FALSE(RouteCensus::AnswerMatches(Answer::Allowed, 401));
+    EXPECT_FALSE(RouteCensus::AnswerMatches(Answer::Allowed, 403));
+    EXPECT_TRUE(RouteCensus::AnswerMatches(Answer::SignIn, 401));
+    EXPECT_FALSE(RouteCensus::AnswerMatches(Answer::SignIn, 200));
+    EXPECT_TRUE(RouteCensus::AnswerMatches(Answer::Forbidden, 403));
+    EXPECT_FALSE(RouteCensus::AnswerMatches(Answer::Forbidden, 404));
+    EXPECT_TRUE(RouteCensus::AnswerMatches(Answer::NotFound, 404));
+    EXPECT_FALSE(RouteCensus::AnswerMatches(Answer::NotFound, 200));
+}
+
+TEST(RouteCensusMatrixTest, FindMatrixRowMatchesMethodAndRule) {
+    EXPECT_NE(RouteCensus::FindMatrixRow(kCorrectPlantedRows, Get("/api/census_planted/admin")), nullptr);
+    EXPECT_EQ(RouteCensus::FindMatrixRow(kCorrectPlantedRows,
+        RouteCensus::Candidate{ crow::HTTPMethod::Post, "/api/census_planted/admin" }), nullptr);
+}
+
+// C2: a route with no row fails the census, and the failure says what the
+// route answers now, ready to check and paste.
+TEST(RouteCensusMatrixTest, PlantedRouteWithNoRowFails) {
+    const auto problems = RunPlanted({ "/api/census_planted/no_row" }, {});
+
+    ASSERT_EQ(problems.size(), 1u) << Joined(problems);
+    EXPECT_NE(problems[0].find("no matrix row: GET /api/census_planted/no_row"), std::string::npos)
+        << problems[0];
+    EXPECT_NE(problems[0].find("kSignedInAccess"), std::string::npos) << problems[0];
+}
+
+// C2: an admin route a member can reach fails, naming the route and callers.
+TEST(RouteCensusMatrixTest, PlantedAdminRouteAMemberCanReachFails) {
+    const auto problems = RunPlanted(
+        { "/api/census_planted/admin_leak" },
+        { { "GET", "/api/census_planted/admin_leak", RouteCensus::kAdminAccess } });
+
+    const std::string text = Joined(problems);
+    EXPECT_NE(text.find("GET /api/census_planted/admin_leak as member: expected Forbidden, got 200"),
+              std::string::npos) << text;
+    EXPECT_NE(text.find("GET /api/census_planted/admin_leak as staff: expected Forbidden, got 200"),
+              std::string::npos) << text;
+    EXPECT_EQ(problems.size(), 2u) << text;
+}
+
+// A member who can open another member's row fails.
+TEST(RouteCensusMatrixTest, PlantedRouteShowingAnotherMembersRowFails) {
+    const auto problems = RunPlanted(
+        { "/api/census_planted/owned_leak/<int>" },
+        { { "GET", "/api/census_planted/owned_leak/<int>", RouteCensus::kSignedInAccess,
+            RouteCensus::Answer::NotFound, OwnedUrl("/api/census_planted/owned_leak/") } });
+
+    ASSERT_EQ(problems.size(), 1u) << Joined(problems);
+    EXPECT_NE(problems[0].find("as a member using another member's ids"), std::string::npos)
+        << problems[0];
+    EXPECT_NE(problems[0].find("expected NotFound, got 200"), std::string::npos) << problems[0];
+}
+
+// An owned-row probe whose owner can't reach the row proves nothing, so it
+// fails too.
+TEST(RouteCensusMatrixTest, OwnedRowTheOwnerCannotReachFails) {
+    RouteCensus::OwnedRowFactory nobodysRow = [](RouteCensus::OwnedRowContext&) {
+        return RouteCensus::OwnedRequest{ "/api/census_planted/owned/999999999" };
+    };
+    const auto problems = RunPlanted(
+        { "/api/census_planted/owned/<int>" },
+        { { "GET", "/api/census_planted/owned/<int>", RouteCensus::kSignedInAccess,
+            RouteCensus::Answer::NotFound, nobodysRow } });
+
+    ASSERT_EQ(problems.size(), 1u) << Joined(problems);
+    EXPECT_NE(problems[0].find("as the row's owner"), std::string::npos) << problems[0];
+}
+
+// A route marked as a known bug keeps its right row and stays quiet while it
+// answers wrong...
+TEST(RouteCensusMatrixTest, KnownBugThatStillAnswersWrongIsQuiet) {
+    const auto problems = RunPlanted(
+        { "/api/census_planted/admin_leak" },
+        { RouteCensus::KnownBug(
+            Row("GET", "/api/census_planted/admin_leak", kAdminAccess),
+            "Planted: lets a member in.") });
+
+    EXPECT_TRUE(problems.empty()) << Joined(problems);
+}
+
+// ...and fails once it answers right, so the mark comes off with the fix.
+TEST(RouteCensusMatrixTest, KnownBugThatAnswersRightFails) {
+    const auto problems = RunPlanted(
+        { "/api/census_planted/admin" },
+        { RouteCensus::KnownBug(
+            Row("GET", "/api/census_planted/admin", kAdminAccess), "Planted: fixed.") });
+
+    ASSERT_EQ(problems.size(), 1u) << Joined(problems);
+    EXPECT_NE(problems[0].find("take the mark off"), std::string::npos) << problems[0];
+}
+
+TEST(RouteCensusMatrixTest, RowThatIsNotARouteFails) {
+    const auto problems = RunPlanted(
+        {}, { { "GET", "/api/census_planted/gone", RouteCensus::kSignedInAccess } });
+
+    ASSERT_EQ(problems.size(), 1u) << Joined(problems);
+    EXPECT_NE(problems[0].find("matrix row isn't a route: GET /api/census_planted/gone"),
+              std::string::npos) << problems[0];
+}
+
+// C2: with every planted route rowed correctly, the census passes.
+TEST(RouteCensusMatrixTest, CorrectMatrixPasses) {
+    const auto problems = RunPlanted(
+        { "/api/census_planted/no_row", "/api/census_planted/admin",
+          "/api/census_planted/admin_after_query",
+          "/api/census_planted/owned/<int>" },
+        kCorrectPlantedRows);
+
+    EXPECT_TRUE(problems.empty()) << Joined(problems);
+}
+
+// The census itself, for every caller. Every route this executable serves
+// (the framework's, and the app's when an app links these tests) is sent as
+// each caller and must answer as its matrix row says. A new endpoint needs a
+// row; the failure prints what the route answers now, to check and add.
+TEST(RouteCensusMatrixTest, EveryRouteAnswersEachCallerAsItsRowSays) {
+    Auth::ServerConfig::Shutdown();
+    Auth::ServerConfig::InitializeTestMode();
+
+    TestDatabaseUtil testDb;
+    testDb.RunInTransaction("RouteCensusMatrix", [&](Transaction& transaction) {
+        EndpointTestHelper endpointHelper(transaction, testDb);
+        WebApp& webApp = endpointHelper.GetWebApp();
+
+        std::vector<RouteCensus::Candidate> routes;
+        for (const auto& candidate : RouteCensus::ListCandidates(webApp)) {
+            if (candidate.method == crow::HTTPMethod::Head
+                || candidate.method == crow::HTTPMethod::Options) {
+                continue;
+            }
+            transaction.RunSqlStatement("SAVEPOINT route_census_candidate");
+            const auto probe = RouteCensus::ProbeRoute(webApp, candidate);
+            transaction.RunSqlStatement("ROLLBACK TO SAVEPOINT route_census_candidate");
+            if (RouteCensus::IsRoute(probe)) {
+                routes.push_back(candidate);
+            }
+        }
+        ASSERT_FALSE(routes.empty()) << "Crow printed no routing tree";
+
+        // A row a signed-out caller gets past is on a public list, with its
+        // reason. (A public route may still answer 401: /api/me does.)
+        for (const auto& row : RouteCensus::MatrixRows()) {
+            if (row.access.signedOut == RouteCensus::Answer::SignIn) {
+                continue;
+            }
+            const bool listedPublic = std::any_of(
+                RouteCensus::PublicRoutes().begin(), RouteCensus::PublicRoutes().end(),
+                [&](const RouteCensus::PublicRoute& route) {
+                    return route.method == row.method && route.rule == row.rule;
+                });
+            EXPECT_TRUE(listedPublic) << row.method << " " << row.rule
+                << ": its row lets a signed-out caller past, so it belongs on a public list";
+        }
+
+        const RouteCensus::Callers callers = RouteCensus::MakeCallers(
+            transaction, endpointHelper, RouteCensus::RegisteredCallerRoles());
+        const auto problems = RouteCensus::RunMatrix(
+            transaction, endpointHelper, callers, routes, RouteCensus::MatrixRows());
+
+        EXPECT_TRUE(problems.empty())
+            << problems.size() << " problem(s). Fix the route, or (after checking "
+               "what each caller SHOULD get) its matrix row:" << Joined(problems);
     });
 
     Auth::ServerConfig::Shutdown();

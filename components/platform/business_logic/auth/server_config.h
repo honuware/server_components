@@ -50,6 +50,9 @@ public:
     //     (Phase 8 — at-rest secrets encryption master key)
     //   - secret `kWebsiteAddress` is set and non-empty
     //     (Phase 7.2 — CORS origin / verify-link base URL)
+    //   - env var `HONUWARE_TEST_CLOCK` is NOT set (6b.2 of the agentic
+    //     plan; Util::RefuseTestClockInProduction throws on its own,
+    //     before the missing-items list)
     //
     // Throws `std::runtime_error` listing ALL missing items so an
     // operator can fix every problem in one redeploy instead of

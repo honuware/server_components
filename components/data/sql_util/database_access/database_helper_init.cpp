@@ -4,6 +4,8 @@
 #include <string>
 #include <string_view>
 
+#include "sql_util/stored_procedures/now_us.h"
+#include "util/clock.h"
 #include "util/env.h"
 #include "util/logging.h"
 
@@ -93,6 +95,14 @@ std::string DatabaseHelperInit::GetConnectionString() const {
     // Finishing website Phase 4.1 -- see kConnectionLivenessOptions.
     conn += " ";
     conn += std::string(kConnectionLivenessOptions);
+    // 6b.2: a running test clock moves SQL's now_us() by the same offset as
+    // Util::NowUs(), for every connection this process opens.
+    const int64_t clockOffsetUs = Util::TestClockOffsetUs();
+    if (clockOffsetUs != 0) {
+        conn += " options='-c ";
+        conn += std::string(StoredProcedures::kClockOffsetSetting);
+        conn += "=" + std::to_string(clockOffsetUs) + "'";
+    }
     return conn;
 }
 

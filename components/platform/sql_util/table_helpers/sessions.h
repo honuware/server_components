@@ -16,7 +16,7 @@ public:
     Sessions& operator=(const Sessions&) = default;
     ~Sessions() = default;
 
-    // Creates a session for personId, setting expires_at to now() + microsUntilExpires (in microseconds).
+    // Creates a session for personId, setting expires_at to now_us() + microsUntilExpires (in microseconds).
     // Returns the generated session id.
     int64_t AddSession(
         Transaction& transaction,

@@ -38,6 +38,29 @@ TEST(DeviceTokensTest, AddDeviceTokenBasic) {
     });
 }
 
+// 6b.2: the expiry is set on now_us(), the clock IsValid checks it against,
+// as Sessions::AddSession does. With now() a test clock that moved now_us()
+// forward would make every new token expire before it was used.
+TEST(DeviceTokensTest, AddDeviceTokenExpiresOnTheNowUsClock) {
+    TestDatabaseUtil testDb;
+    testDb.RunInTransaction("AddDeviceTokenExpiresOnTheNowUsClock", [&](Transaction& transaction) {
+        constexpr int64_t kPinnedNowUs = 4102444800000000LL;  // 1 Jan 2100, UTC
+        transaction.RunSqlStatement(
+            "CREATE OR REPLACE FUNCTION now_us() RETURNS bigint LANGUAGE sql AS "
+            "$$ SELECT 4102444800000000::bigint $$");
+        DeviceTokens deviceTokens(testDb.GetDatabaseHelper());
+        int personId = AddTestPerson(transaction, testDb, "pinned-device@example.com");
+        int64_t oneHourUs = 60LL * 60LL * 1000000LL;
+
+        int id = deviceTokens.AddDeviceToken(transaction, personId, "shash", oneHourUs);
+
+        KeyValueTable row = deviceTokens.LookupDeviceTokenById(transaction, id);
+        EXPECT_EQ(std::stoll(row.at(std::string(DbSchema::kDeviceTokensExpiresAt))),
+                  kPinnedNowUs + oneHourUs);
+        EXPECT_TRUE(deviceTokens.IsValid(transaction, id));
+    });
+}
+
 TEST(DeviceTokensTest, AddDeviceTokenPersonNotFound) {
     TestDatabaseUtil testDb;
     testDb.RunInTransaction("AddDeviceTokenPersonNotFound", [&](Transaction& transaction) {

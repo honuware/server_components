@@ -1,10 +1,17 @@
 #pragma once
 
+#include <cstdint>
+#include <functional>
 #include <string>
 #include <vector>
 
 #include <crow.h>
 
+#include "sql_util/database_access/database_helper.h"
+#include "sql_util/database_access/transaction.h"
+#include "sql_util/schema/database_info.h"
+
+class EndpointTestHelper;
 class WebApp;
 
 // Beta feedback 12.2: the route census. Every route a WebApp serves, so a test
@@ -72,5 +79,172 @@ public:
 
 // The public-list entry for a candidate, or nullptr.
 const PublicRoute* FindPublicRoute(const Candidate& candidate);
+
+// ---------------------------------------------------------------------------
+// The permission matrix (Better using Claude for Agentic development, 6b.1).
+//
+// The census above asks one question of each route: what does a signed-out
+// caller get? The matrix asks it for every kind of caller. Each route has a
+// row saying what each caller should get, and the census sends the route as
+// each of them and compares:
+//   signed out  - no session;
+//   member      - signed in, no roles;
+//   staff       - the app's staff role (CallerRoles::staffRoles);
+//   admin       - the app's admin role (CallerRoles::adminRoles);
+//   another member's ids - for a route that names a member's own row, a
+//                  member sends the address of a row a second member owns.
+// A route with no row fails the census, as an unlisted public route does, and
+// so does every wrong answer, named by route and caller. Rows are registered
+// like the public list: honuware's for the framework's routes, each app's from
+// one of its test files.
+// ---------------------------------------------------------------------------
+
+// What a caller should get from a route.
+enum class Answer {
+    Allowed,        // past the gate: anything but 401 and 403 (a 400 for the
+                    // census's empty body, a 404 for its made-up id 1, ...)
+    SignIn,         // 401
+    Forbidden,      // 403
+    NotFound,       // 404: someone else's row is "no such row"
+    NotApplicable,  // only for "another member's ids", on a route that
+                    // names no member's own row
+};
+
+std::string AnswerName(Answer answer);
+
+// Whether an answer with this status code is what the row expects.
+bool AnswerMatches(Answer expected, int code);
+
+// The four callers every route is sent as.
+struct Access {
+    Answer signedOut = Answer::SignIn;
+    Answer member = Answer::Allowed;
+    Answer staff = Answer::Allowed;
+    Answer admin = Answer::Allowed;
+};
+
+// The usual shapes. Anything else is written out: Access{ ... }.
+inline constexpr Access kPublicAccess{
+    Answer::Allowed, Answer::Allowed, Answer::Allowed, Answer::Allowed };
+inline constexpr Access kSignedInAccess{
+    Answer::SignIn, Answer::Allowed, Answer::Allowed, Answer::Allowed };
+inline constexpr Access kStaffAccess{
+    Answer::SignIn, Answer::Forbidden, Answer::Allowed, Answer::Allowed };
+inline constexpr Access kAdminAccess{
+    Answer::SignIn, Answer::Forbidden, Answer::Forbidden, Answer::Allowed };
+
+// A request that names a row the owner holds.
+struct OwnedRequest {
+    std::string url;          // "/api/purchases/42"
+    std::string body = "{}";  // for methods that carry one
+};
+
+// What an OwnedRowFactory may use to make the owner's row.
+struct OwnedRowContext {
+    Transaction& transaction;
+    EndpointTestHelper& endpointHelper;
+    int64_t ownerPersonId = 0;
+    // The member who sends the owner's address; the factory may need to keep
+    // them out of the row (a seat on a membership, an invitation).
+    int64_t memberPersonId = 0;
+};
+
+// Makes a row the owner holds and returns the address that names it. Runs
+// inside a savepoint the census rolls back, so it may add whatever it needs.
+using OwnedRowFactory = std::function<OwnedRequest(OwnedRowContext&)>;
+
+struct MatrixRow {
+    std::string method;  // "GET", "POST", ...
+    std::string rule;    // as registered: "/api/purchases/<int>"
+    Access access;
+    // NotApplicable, or what a member gets for the owner's row: NotFound or
+    // Forbidden. Anything but NotApplicable needs ownedRow; the census also
+    // sends the owner's own request and requires it to get past the gate
+    // (not 401, 403 or 404), so a factory whose row doesn't exist can't make
+    // the member's 404 pass by accident.
+    Answer otherMembersIds = Answer::NotApplicable;
+    OwnedRowFactory ownedRow;
+    // What the census sends as each caller, when the made-up address
+    // (ConcreteUrl) or the empty body is refused before the route's gate
+    // (add_item's "table_name not found"), so the gate is what answers.
+    // Empty: the made-up ones.
+    std::string probeUrl;
+    std::string probeBody;
+    // Why, when the row is anything but obvious.
+    std::string note;
+    // A route that answers WRONG today, and what's wrong with it. The row
+    // still says what each caller SHOULD get; the census expects it to fail
+    // and stays quiet, and fails instead once the route answers right, so
+    // the mark comes off with the fix. Never a way to make a failure pass.
+    std::string knownBug;
+};
+
+// Short ways to write the usual rows.
+MatrixRow Row(std::string method, std::string rule, Access access, std::string note = {});
+MatrixRow ProbedRow(
+    std::string method, std::string rule, Access access,
+    std::string probeUrl, std::string probeBody, std::string note = {});
+MatrixRow OwnedRow(
+    std::string method, std::string rule, Access access,
+    Answer otherMembersIds, OwnedRowFactory ownedRow, std::string note = {});
+// The row, marked as a known bug (MatrixRow::knownBug).
+MatrixRow KnownBug(MatrixRow row, std::string whatIsWrong);
+
+std::vector<MatrixRow>& MatrixRows();
+
+class MatrixRowRegistrar {
+public:
+    explicit MatrixRowRegistrar(std::vector<MatrixRow> rows);
+};
+
+const MatrixRow* FindMatrixRow(const std::vector<MatrixRow>& rows, const Candidate& candidate);
+
+// How the census makes its callers. `seed` creates the roles and permissions a
+// real site has (the framework's and the app's seed functions, run in the
+// census's transaction), and the staff and admin callers hold the roles named
+// here. The framework's default seeds PopulateFrameworkTables, gives "admin"
+// to the admin and a test role holding staff_access to staff; an app replaces
+// it with a CallerRolesRegistrar naming its own seed and roles.
+using CallerSeed = std::function<void(Transaction&, DatabaseHelper, DbSchema::DatabaseInfo)>;
+
+struct CallerRoles {
+    CallerSeed seed;
+    std::vector<std::string> staffRoles;
+    std::vector<std::string> adminRoles;
+};
+
+CallerRoles& RegisteredCallerRoles();
+
+class CallerRolesRegistrar {
+public:
+    explicit CallerRolesRegistrar(CallerRoles roles);
+};
+
+// The census's people, made once per run in its transaction.
+struct Callers {
+    int64_t memberId = 0;
+    int64_t staffId = 0;
+    int64_t adminId = 0;
+    int64_t ownerId = 0;
+    std::string memberEmail;
+    std::string staffEmail;
+    std::string adminEmail;
+    std::string ownerEmail;
+};
+
+Callers MakeCallers(
+    Transaction& transaction, EndpointTestHelper& endpointHelper, const CallerRoles& roles);
+
+// Runs every route in `routes` (signed-out census candidates that are real
+// routes) against `rows`. Returns one line per problem: a route with no row,
+// a row whose answer was wrong (route, caller, expected, got, the body's
+// start), an owner who couldn't reach their own row. Each request runs in a
+// savepoint that is rolled back, so one route's writes never reach the next.
+std::vector<std::string> RunMatrix(
+    Transaction& transaction,
+    EndpointTestHelper& endpointHelper,
+    const Callers& callers,
+    const std::vector<Candidate>& routes,
+    const std::vector<MatrixRow>& rows);
 
 }  // namespace RouteCensus

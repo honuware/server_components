@@ -23,6 +23,10 @@ public:
 
     const std::unordered_map<std::string, CookieProperties>& GetCookieProperties() const;
 
+    // Empties the jar, so the next request is signed out (the route census
+    // changes callers this way).
+    void ClearCookies();
+
 private:
     std::unordered_map<std::string, std::string> cookies_;
     std::unordered_map<std::string, CookieProperties> cookieProperties_;

@@ -19,9 +19,9 @@ BEGIN
     RAISE EXCEPTION 'micros_window must be a positive BIGINT (microseconds)';
   END IF;
 
-  -- Use clock_timestamp() so "now" is the actual wall-clock time at call,
-  -- not the transaction start time.
-  now_micros  := (EXTRACT(EPOCH FROM clock_timestamp()) * 1000000)::BIGINT;
+  -- now_us(): the wall-clock time at call (not the transaction start), on
+  -- the server's clock, so a test clock (6b.2) moves it too.
+  now_micros  := now_us();
   lower_bound := now_micros - micros_window;
 
   RETURN QUERY

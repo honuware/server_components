@@ -18,7 +18,7 @@ int64_t DeviceTokens::AddDeviceToken(
     std::string_view secretHash,
     int64_t microsUntilExpires) {
     std::string expiresExpr =
-        "(extract(epoch FROM now()) * 1000000)::bigint + " + StringFromInt(microsUntilExpires);
+        "now_us() + " + StringFromInt(microsUntilExpires);
 
     KeyValueTable kv = {
         { std::string(DbSchema::kDeviceTokensPersonId), StringFromInt(personId) },
@@ -133,7 +133,7 @@ bool DeviceTokens::UpdateDeviceToken(
     }
 
     std::string expiresExpr =
-        "(extract(epoch FROM now()) * 1000000)::bigint + " + StringFromInt(microsUntilExpires);
+        "now_us() + " + StringFromInt(microsUntilExpires);
     std::string rowNowUs = "now_us()";
     std::string getRandomUuid = "gen_random_uuid()";
 

@@ -8,6 +8,7 @@
 
 #include "date/date.h"
 
+#include "util/clock.h"
 #include "util/logging.h"
 
 namespace ICalGenerator {
@@ -53,12 +54,10 @@ std::string FormatFloatingDateTime(int64_t microseconds) {
     return utc;
 }
 
-// Current UTC time as an iCal datetime — used for the mandatory DTSTAMP.
+// Current UTC time as an iCal datetime — used for the mandatory DTSTAMP. On
+// the server's clock (util/clock.h), so a test clock moves it too.
 std::string NowUtcDateTime() {
-    auto now = std::chrono::system_clock::now();
-    int64_t us = std::chrono::duration_cast<std::chrono::microseconds>(
-        now.time_since_epoch()).count();
-    return FormatUtcDateTime(us);
+    return FormatUtcDateTime(Util::NowUs());
 }
 
 // Escape text for iCal: backslash-escape commas, semicolons, and newlines.
@@ -84,9 +83,7 @@ std::string EscapeICalText(std::string_view text) {
 // `uidDomain` is supplied by the caller so no brand literal lives here.
 std::string SyntheticUid(std::string_view uidDomain) {
     static std::atomic<uint64_t> counter{0};
-    auto now = std::chrono::system_clock::now();
-    int64_t us = std::chrono::duration_cast<std::chrono::microseconds>(
-        now.time_since_epoch()).count();
+    const int64_t us = Util::NowUs();
     std::ostringstream oss;
     oss << "synthetic-" << us << "-" << counter.fetch_add(1)
         << "@" << uidDomain;

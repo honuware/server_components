@@ -2,6 +2,8 @@
 
 #include <gtest/gtest.h>
 
+#include "util/clock.h"
+
 namespace ICalGenerator {
 namespace {
 
@@ -238,6 +240,24 @@ TEST(ICalGeneratorTest, EmitsUidDtstampAndSequence) {
         << ical;
     EXPECT_NE(ical.find("DTSTAMP:"), std::string::npos);
     EXPECT_NE(ical.find("SEQUENCE:0\r\n"), std::string::npos);
+}
+
+// 6b.2: DTSTAMP is "now" on the server's clock, so the test clock moves it.
+TEST(ICalGeneratorTest, DtstampFollowsTheTestClock) {
+    ICalEvent event;
+    event.title = "Class";
+    event.startTimeUs = kJan1_2026_17_00_UTC;
+    event.endTimeUs = kJan1_2026_18_30_UTC;
+    event.uid = "booking-42@knottyyoga.com";
+    const int64_t savedOffsetUs = Util::TestClockOffsetUs();
+    // 2026-01-01 17:00 UTC, give or take the second the generator takes.
+    Util::SetTestClockOffsetUs(0);
+    Util::SetTestClockOffsetUs(kJan1_2026_17_00_UTC - Util::NowUs());
+
+    std::string ical = Gen(event);
+    Util::SetTestClockOffsetUs(savedOffsetUs);
+
+    EXPECT_NE(ical.find("DTSTAMP:20260101T1700"), std::string::npos) << ical;
 }
 
 TEST(ICalGeneratorTest, EmptyUidFallsBackToSynthetic) {

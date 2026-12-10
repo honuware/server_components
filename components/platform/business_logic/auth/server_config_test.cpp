@@ -73,6 +73,7 @@ private:
         UnsetEnv("KNOTTYYOGA_SECRET_KEY");
         UnsetEnv("HONUWARE_DEV_CORS_ORIGIN");
         UnsetEnv("KNOTTYYOGA_DEV_CORS_ORIGIN");
+        UnsetEnv("HONUWARE_TEST_CLOCK");
     }
 };
 
@@ -425,6 +426,50 @@ TEST(ServerConfigProdValidationTest, ProdCanonicalHonuwareNamesPass) {
 
         EXPECT_NO_THROW(
             ServerConfig::ValidateProdEnvironment(tx, secrets));
+    });
+    ServerConfig::Shutdown();
+}
+
+// 6b.2 of the agentic plan: a production server with HONUWARE_TEST_CLOCK set
+// refuses to start, even with every other guard in place.
+TEST(ServerConfigProdValidationTest, ProdWithTheTestClockSetThrows) {
+    ProdValidationEnvScope envScope;
+    ServerConfig::Shutdown();
+
+    TestDatabaseUtil testDb;
+    testDb.RunInTransaction("ProdWithTheTestClockSetThrows", [&](Transaction& tx) {
+        EndpointTestHelper endpointHelper(tx, testDb);
+        auto secrets = endpointHelper.GetSecretsHelper();
+        secrets->AddSecret(tx, Secrets::kServerProductionMode, "true");
+        SetAllProdGuardsValid(tx, secrets);
+        SetEnv("HONUWARE_TEST_CLOCK", "2027-03-14T09:59:00Z");
+        ServerConfig::Initialize(tx, secrets, &endpointHelper.GetWebApp());
+
+        try {
+            ServerConfig::ValidateProdEnvironment(tx, secrets);
+            FAIL() << "expected ValidateProdEnvironment to throw";
+        } catch (const std::runtime_error& e) {
+            std::string msg = e.what();
+            EXPECT_NE(msg.find("HONUWARE_TEST_CLOCK"), std::string::npos) << msg;
+        }
+    });
+    ServerConfig::Shutdown();
+}
+
+// The same variable in development mode is the test clock doing its job.
+TEST(ServerConfigProdValidationTest, DevWithTheTestClockSetPasses) {
+    ProdValidationEnvScope envScope;
+    ServerConfig::Shutdown();
+
+    TestDatabaseUtil testDb;
+    testDb.RunInTransaction("DevWithTheTestClockSetPasses", [&](Transaction& tx) {
+        EndpointTestHelper endpointHelper(tx, testDb);
+        auto secrets = endpointHelper.GetSecretsHelper();
+        secrets->AddSecret(tx, Secrets::kServerProductionMode, "false");
+        SetEnv("HONUWARE_TEST_CLOCK", "2027-03-14T09:59:00Z");
+        ServerConfig::Initialize(tx, secrets, &endpointHelper.GetWebApp());
+
+        EXPECT_NO_THROW(ServerConfig::ValidateProdEnvironment(tx, secrets));
     });
     ServerConfig::Shutdown();
 }

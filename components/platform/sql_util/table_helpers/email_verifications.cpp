@@ -14,7 +14,7 @@ namespace TableHelpers {
 namespace {
 constexpr const char* kSelectExpiredSql =
     "SELECT id FROM email_verifications "
-    "WHERE expires_at < (extract(epoch FROM now()) * 1000000)::bigint "
+    "WHERE expires_at < now_us() "
     "ORDER BY id ASC";
 
 constexpr const char* kSelectAttemptsOverSql =
