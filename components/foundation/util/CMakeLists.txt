@@ -44,6 +44,7 @@ target_sources(${HONUWARE_TESTS_TARGET}
     bounding_rect_test.cpp
     clock_test.cpp
     date_time_util_test.cpp
+    date_time_util_property_test.cpp
     destructive_guard_test.cpp
     env_test.cpp
     error_response_test.cpp
@@ -51,9 +52,11 @@ target_sources(${HONUWARE_TESTS_TARGET}
     image_resize_test.cpp
     json_util_test.cpp
     json_value_test.cpp
+    json_value_property_test.cpp
     log_throttle_test.cpp
     logging_test.cpp
     types_test.cpp
+    types_property_test.cpp
     thread_pool_test.cpp
 )
 

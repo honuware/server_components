@@ -15,3 +15,4 @@ target_include_directories(honuware_testing PUBLIC ${CMAKE_CURRENT_LIST_DIR})
 
 add_subdirectory(test/src/util)
 add_subdirectory(endpoints)
+add_subdirectory(fuzz)

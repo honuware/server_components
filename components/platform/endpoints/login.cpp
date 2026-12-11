@@ -66,21 +66,26 @@ namespace {
 
     // Phase 5.4 of the security review: enqueue a fire-and-forget
     // login_attempts insert on the ThreadPool. Captures by value so
-    // the lambda is independent of the per-request transaction; uses
-    // the WebApp's TransactionProvider to open a fresh transaction.
+    // the lambda is independent of the per-request transaction; opens a
+    // fresh transaction on the REQUEST'S site's provider.
+    //
+    // The site's, not the WebApp's: with more than one site the WebApp's
+    // provider is the deployment's own database, while LoginGate counts
+    // attempts in the site's, so recording them there left the gate
+    // counting nothing (found by the two-site census, 6d.4).
     //
     // Tests that need the row to be visible call
     // ThreadPool::Shutdown() at the end of the test (which calls
     // Join under the hood) — same pattern as PersonHelper::SessionUsed.
     void EnqueueAttemptRecord(
-        WebApp& webApp,
+        EndpointAuthHelper& endpointAuthHelper,
         const std::string& emailLower,
         const std::string& ip,
         const std::string& kind,
         bool success) {
-        auto provider = webApp.GetTransactionProvider();
+        auto provider = endpointAuthHelper.GetTransactionProvider();
         if (!provider) return;
-        auto db = webApp.GetDatabaseHelper();
+        auto db = endpointAuthHelper.GetDatabaseHelper();
         ThreadPool::GetInstance().Queue(
             [provider, db, emailLower, ip, kind, success]() {
                 try {
@@ -222,7 +227,7 @@ void Login(
             // in this branch — see the "CRITICAL" comment above for
             // why nothing synchronous can follow it.
             EnqueueAttemptRecord(
-                endpointAuthHelper.App(),
+                endpointAuthHelper,
                 email,
                 clientIp,
                 std::string(DbSchema::kLoginAttemptsKindLogin),
@@ -288,7 +293,7 @@ void Login(
         // Goes LAST in this branch; nothing synchronous can follow
         // a Queue call without racing on the connection.
         EnqueueAttemptRecord(
-            endpointAuthHelper.App(),
+            endpointAuthHelper,
             email,
             clientIp,
             std::string(DbSchema::kLoginAttemptsKindLogin),

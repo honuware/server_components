@@ -11,6 +11,7 @@ target_sources(honuware_data
 target_sources(${HONUWARE_TESTS_TARGET}
     PUBLIC
     key_value_table_json_test.cpp
+    key_value_table_json_property_test.cpp
 )
 
 target_link_libraries(honuware_data PUBLIC ${BOOST_LIB} ${CURL_LIB} ${CROW_LIB} ${PQXX_LIB})

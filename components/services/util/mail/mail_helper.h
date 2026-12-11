@@ -83,7 +83,10 @@ protected:
 
 using MailHelperPtr = std::shared_ptr<MailHelper>;
 
-enum MailAuthMethod {
+// A fixed underlying type, so a value outside the list (MakeMailHelper refuses
+// one, and its test passes -1) is a defined value rather than undefined
+// behaviour (UBSan, plan 6b.5).
+enum MailAuthMethod : int {
     MAIL_AUTH_METHOD_LOGIN,
     MAIL_AUTH_METHOD_TLS
 };

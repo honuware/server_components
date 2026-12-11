@@ -2,7 +2,9 @@
 
 #include <cstdint>
 #include <functional>
+#include <optional>
 #include <string>
+#include <string_view>
 #include <vector>
 
 #include <crow.h>
@@ -10,6 +12,8 @@
 #include "sql_util/database_access/database_helper.h"
 #include "sql_util/database_access/transaction.h"
 #include "sql_util/schema/database_info.h"
+#include "test/src/util/counting_transaction.h"
+#include "util/secrets/secrets_helper.h"
 
 class EndpointTestHelper;
 class WebApp;
@@ -246,5 +250,98 @@ std::vector<std::string> RunMatrix(
     const Callers& callers,
     const std::vector<Candidate>& routes,
     const std::vector<MatrixRow>& rows);
+
+// The routes a census runs: every candidate that answers as a route when sent
+// signed out (each probe in a savepoint), HEAD and OPTIONS left out.
+std::vector<Candidate> ListRoutes(WebApp& webApp, Transaction& transaction);
+
+// ---------------------------------------------------------------------------
+// Two sites (Better using Claude for Agentic development, 6d.4 / D19.5.5).
+//
+// Each site has its own database (Model C), so one site's request can only
+// reach another site's data through code that picks the wrong database: the
+// deployment's own provider instead of the request's site's, a cache keyed
+// without the site, a lookup that goes to a site by name. The two-site census
+// sets up a second site on a second real database (test_honuware_tenant_b,
+// on the same Postgres) with its own people, roles and settings, counts the
+// statements each request runs on each database, and sends every route:
+//   * as each site's own member and admin, to their own site: nothing may
+//     run on the other site's database, and the answer may not carry the
+//     other site's name or its people's addresses;
+//   * as the first site's member and admin, with the second site's
+//     X-Honuware-Site header: the second site doesn't know their session,
+//     so they get what a signed-out caller gets, and nothing may run on the
+//     first site's database;
+//   * for a route that names a member's own row: the second site's owner's
+//     row, asked for by the first site's member on the first site. Nothing
+//     may run on the second site's database.
+// ---------------------------------------------------------------------------
+
+inline constexpr std::string_view kFirstSiteKey = "census-site-a";
+inline constexpr std::string_view kSecondSiteKey = "census-site-b";
+// A base name: the test support appends the platform, as for the first.
+inline constexpr std::string_view kSecondSiteDatabase = "test_honuware_tenant_b";
+
+struct Site {
+    std::string siteKey;
+    // The studio name its pages show. No other site's answer may carry it.
+    std::string name;
+    // Every caller's address on this site ends with it: private to the site.
+    std::string emailDomain;
+    Transaction* transaction = nullptr;  // counts into `statements`
+    StatementLog* statements = nullptr;
+    std::optional<DatabaseHelper> databaseHelper;
+    Secrets::SecretsHelperPtr secrets;
+    Callers callers;
+};
+
+// What one request did on each site's database.
+struct SiteRequest {
+    Probe probe;
+    std::vector<std::string> firstSiteStatements;
+    std::vector<std::string> secondSiteStatements;
+};
+
+class TwoSites {
+public:
+    // Sets up both sites (the first on the test database, the second on its
+    // own), runs `body`, and rolls both back.
+    static void Run(const std::function<void(TwoSites&)>& body);
+
+    EndpointTestHelper& GetEndpointHelper() { return endpointHelper_; }
+    Site& First() { return first_; }
+    Site& Second() { return second_; }
+
+    // Sends one request with `siteHeader` as X-Honuware-Site, signed in as
+    // `email` on `signInSite` (nullptr: signed out). Both sites' changes are
+    // rolled back afterwards.
+    SiteRequest Send(
+        const Site* signInSite, const std::string& email, std::string_view siteHeader,
+        crow::HTTPMethod method, const std::string& url, const std::string& body = "{}");
+
+    // Runs `work` with a savepoint on each site's transaction, rolled back.
+    void InSavepoints(const std::function<void()>& work);
+
+private:
+    TwoSites(EndpointTestHelper& endpointHelper, Site first, Site second);
+    EndpointTestHelper& endpointHelper_;
+    Site first_;
+    Site second_;
+};
+
+// The cross-site census over `routes` (see above). A route with no row is
+// skipped: the one-site matrix reports it. Returns one line per problem.
+std::vector<std::string> RunTwoSiteMatrix(
+    TwoSites& sites, const std::vector<Candidate>& routes, const std::vector<MatrixRow>& rows);
+
+// Routes that run on every site's database on purpose, each with why (the
+// health check probes them all). The two-site census doesn't count their
+// statements on the other site; it still checks their answers.
+std::vector<PublicRoute>& EverySiteRoutes();
+
+class EverySiteRouteRegistrar {
+public:
+    explicit EverySiteRouteRegistrar(std::vector<PublicRoute> routes);
+};
 
 }  // namespace RouteCensus

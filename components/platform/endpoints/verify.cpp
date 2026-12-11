@@ -49,15 +49,17 @@ public:
 // Phase 5.4 / 5.6: write-behind recorder for verify attempts.
 // Email goes in for forensic value (so a security-incident report
 // can answer "which addresses got brute-forced") but the gate's
-// per-IP query ignores email anyway.
+// per-IP query ignores email anyway. Recorded in the request's site's
+// database, where LoginGate counts them (see EnqueueAttemptRecord in
+// login.cpp).
 void EnqueueVerifyAttempt(
-    WebApp& webApp,
+    EndpointAuthHelper& endpointAuthHelper,
     const std::string& emailLower,
     const std::string& ip,
     bool success) {
-    auto provider = webApp.GetTransactionProvider();
+    auto provider = endpointAuthHelper.GetTransactionProvider();
     if (!provider) return;
-    auto db = webApp.GetDatabaseHelper();
+    auto db = endpointAuthHelper.GetDatabaseHelper();
     ThreadPool::GetInstance().Queue(
         [provider, db, emailLower, ip, success]() {
             try {
@@ -184,7 +186,7 @@ void Verify(
             // nothing synchronous can follow this without racing
             // on the shared libpqxx connection.
             EnqueueVerifyAttempt(
-                endpointAuthHelper.App(),
+                endpointAuthHelper,
                 email, clientIp, success);
         });
 }

@@ -11,11 +11,18 @@
 #include "business_logic/auth/cookie_manager_test_util.h"
 #include "business_logic/auth/person.h"
 #include "business_logic/create_framework_tables.h"
+#include "business_logic/tenancy/tenant_header.h"
+#include "business_logic/tenancy/tenant_resolver.h"
+#include "business_logic/tenancy/tenant_resources.h"
 #include "db_schema/people.h"
 #include "db_schema/permissions.h"
 #include "db_schema/roles.h"
+#include "db_schema/tenants.h"
 #include "endpoints/endpoint_test_helper.h"
 #include "endpoints/web_app.h"
+#include "test/src/util/global_database_test_support.h"
+#include "test/src/util/test_transaction_provider.h"
+#include "util/mail/mail_helper_test_util.h"
 #include "sql_util/table_helpers/people.h"
 #include "sql_util/table_helpers/permissions.h"
 #include "sql_util/table_helpers/role_assignments.h"
@@ -209,9 +216,14 @@ bool CarriesBody(crow::HTTPMethod method) {
         || method == crow::HTTPMethod::Patch;
 }
 
-Probe Send(WebApp& webApp, crow::HTTPMethod method, const std::string& url, const std::string& body) {
+Probe Send(
+    WebApp& webApp, crow::HTTPMethod method, const std::string& url, const std::string& body,
+    std::string_view siteHeader = {}) {
     crow::request req;
     req.method = method;
+    if (!siteHeader.empty()) {
+        req.add_header(std::string(Tenancy::kSiteHeaderName), std::string(siteHeader));
+    }
     // A probe address may carry a query (a row's probeUrl: a date range the
     // route checks before its gate). Crow's server splits it off itself;
     // handle_full doesn't.
@@ -237,13 +249,22 @@ Probe Send(WebApp& webApp, crow::HTTPMethod method, const std::string& url, cons
 template <typename Work>
 auto InSavepoint(Transaction& transaction, std::string_view name, Work work) {
     const std::string savepoint(name);
+    // ROLLBACK TO keeps the savepoint, and a later ROLLBACK TO of the same name
+    // goes to the NEWEST one. Releasing it after the rollback is what lets these
+    // nest (the two-site matrix's owned row is made in one, then each request
+    // runs in another of the same name): otherwise the outer rollback stops at
+    // the inner savepoint and the owned row outlives it.
+    auto undo = [&]() {
+        transaction.RunSqlStatement("ROLLBACK TO SAVEPOINT " + savepoint);
+        transaction.RunSqlStatement("RELEASE SAVEPOINT " + savepoint);
+    };
     transaction.RunSqlStatement("SAVEPOINT " + savepoint);
     try {
         auto result = work();
-        transaction.RunSqlStatement("ROLLBACK TO SAVEPOINT " + savepoint);
+        undo();
         return result;
     } catch (...) {
-        transaction.RunSqlStatement("ROLLBACK TO SAVEPOINT " + savepoint);
+        undo();
         throw;
     }
 }
@@ -444,21 +465,24 @@ CallerRolesRegistrar::CallerRolesRegistrar(CallerRoles roles) {
     RegisteredCallerRoles() = std::move(roles);
 }
 
-Callers MakeCallers(
-    Transaction& transaction, EndpointTestHelper& endpointHelper, const CallerRoles& roles) {
-    WebApp& webApp = endpointHelper.GetWebApp();
-    DatabaseHelper databaseHelper = webApp.GetDatabaseHelper();
-    roles.seed(transaction, databaseHelper, webApp.GetDatabaseInfo());
+namespace {
+
+// The census's people on one site's database: `emailDomain` ends each address.
+Callers MakeCallersOn(
+    Transaction& transaction, DatabaseHelper databaseHelper,
+    const DbSchema::DatabaseInfo& databaseInfo, const Secrets::SecretsHelperPtr& secrets,
+    const CallerRoles& roles, const std::string& emailDomain) {
+    roles.seed(transaction, databaseHelper, databaseInfo);
     // Each request signs in afresh, so a session lasts the census's length.
-    endpointHelper.GetSecretsHelper()->AddSecret(
+    secrets->AddSecret(
         transaction, Secrets::kAuthSessionMaxDuractioninMicros,
         std::to_string(60LL * 60LL * 1000000LL));
 
     Callers callers;
-    callers.memberEmail = "census-member@example.com";
-    callers.staffEmail = "census-staff@example.com";
-    callers.adminEmail = "census-admin@example.com";
-    callers.ownerEmail = "census-owner@example.com";
+    callers.memberEmail = "census-member" + emailDomain;
+    callers.staffEmail = "census-staff" + emailDomain;
+    callers.adminEmail = "census-admin" + emailDomain;
+    callers.ownerEmail = "census-owner" + emailDomain;
     CreatePerson(transaction, databaseHelper, callers.memberEmail, "Member");
     CreatePerson(transaction, databaseHelper, callers.staffEmail, "Staff");
     CreatePerson(transaction, databaseHelper, callers.adminEmail, "Admin");
@@ -470,6 +494,16 @@ Callers MakeCallers(
     AssignRoles(transaction, databaseHelper, callers.staffId, roles.staffRoles);
     AssignRoles(transaction, databaseHelper, callers.adminId, roles.adminRoles);
     return callers;
+}
+
+}  // namespace
+
+Callers MakeCallers(
+    Transaction& transaction, EndpointTestHelper& endpointHelper, const CallerRoles& roles) {
+    WebApp& webApp = endpointHelper.GetWebApp();
+    return MakeCallersOn(
+        transaction, webApp.GetDatabaseHelper(), webApp.GetDatabaseInfo(),
+        endpointHelper.GetSecretsHelper(), roles, "@example.com");
 }
 
 std::vector<std::string> RunMatrix(
@@ -563,6 +597,326 @@ std::vector<std::string> RunMatrix(
         const std::string name = row.method + " " + row.rule;
         if (!seen.count(name)) {
             problems.push_back("matrix row isn't a route: " + name);
+        }
+    }
+    return problems;
+}
+
+std::vector<Candidate> ListRoutes(WebApp& webApp, Transaction& transaction) {
+    std::vector<Candidate> routes;
+    for (const Candidate& candidate : ListCandidates(webApp)) {
+        if (candidate.method == crow::HTTPMethod::Head
+            || candidate.method == crow::HTTPMethod::Options) {
+            continue;
+        }
+        const Probe probe = InSavepoint(transaction, "route_census_candidate", [&]() {
+            return ProbeRoute(webApp, candidate);
+        });
+        if (IsRoute(probe)) {
+            routes.push_back(candidate);
+        }
+    }
+    return routes;
+}
+
+// ---- Two sites (6d.4) -------------------------------------------------------
+
+namespace {
+
+constexpr std::string_view kFirstSiteName = "Census Site Alpha";
+constexpr std::string_view kSecondSiteName = "Zebra Lotus Wellness";
+
+// Answers for exactly the two sites, by their header.
+class TwoSiteResolver : public Tenancy::TenantResolver {
+public:
+    TwoSiteResolver(Tenancy::TenantContext first, Tenancy::TenantContext second)
+        : first_(std::move(first)), second_(std::move(second)) {}
+
+    std::optional<Tenancy::TenantContext> Resolve(std::string_view siteKey) override {
+        if (siteKey == first_.siteKey) return first_;
+        if (siteKey == second_.siteKey) return second_;
+        return std::nullopt;
+    }
+    void Invalidate(std::string_view) override {}
+    void InvalidateAll() override {}
+
+private:
+    Tenancy::TenantContext first_;
+    Tenancy::TenantContext second_;
+};
+
+Tenancy::TenantContext SiteContext(const Site& site, int64_t tenantId) {
+    Tenancy::TenantContext context;
+    context.tenantId = tenantId;
+    context.siteKey = site.siteKey;
+    context.databaseName = site.databaseHelper->GetDatabaseName();
+    context.displayName = site.name;
+    context.status = std::string(DbSchema::kTenantStatusActive);
+    context.maxConnections = 1;
+    return context;
+}
+
+Tenancy::TenantResourcesPtr SiteResources(
+    const Site& site, const Tenancy::TenantContext& context, Mail::MailHelperPtr mail) {
+    auto resources = std::make_shared<Tenancy::TenantResources>();
+    resources->context = context;
+    resources->databaseHelper = *site.databaseHelper;
+    // Over the site's counting transaction, so the census sees every
+    // statement the site's requests run, the queued ones included.
+    resources->transactionProvider = MakeTestTransactionProvider(*site.transaction);
+    resources->secretsHelper = site.secrets;
+    resources->mailHelper = std::move(mail);
+    return resources;
+}
+
+// Signs `email` in on `site`, in the site's own database.
+void SignInOn(EndpointTestHelper& endpointHelper, const Site& site, const std::string& email) {
+    SignOut(endpointHelper);
+    Auth::PersonHelper personHelper(*site.databaseHelper);
+    std::string token;
+    if (!personHelper.CreateSessionToken(*site.transaction, site.secrets, email, token)) {
+        throw std::runtime_error("RouteCensus: no session for " + email + " on " + site.siteKey);
+    }
+    Auth::CookieProperties properties;
+    properties.path = "/";
+    properties.sameSite = Auth::CookieSameSitePolicy::None;
+    endpointHelper.GetCookieManagerTest()->SetCookie(kSessionCookie, token, properties);
+}
+
+}  // namespace
+
+TwoSites::TwoSites(EndpointTestHelper& endpointHelper, Site first, Site second)
+    : endpointHelper_(endpointHelper), first_(std::move(first)), second_(std::move(second)) {}
+
+void TwoSites::Run(const std::function<void(TwoSites&)>& body) {
+    GlobalDatabaseTestSupport& support = GlobalDatabaseTestSupport::GetInstance();
+    const DbSchema::DatabaseInfo databaseInfo = support.GetDatabaseInfo();
+    DatabaseHelper secondDatabase = support.EnsureNamedDatabase(kSecondSiteDatabase, databaseInfo);
+    const CallerRoles& roles = RegisteredCallerRoles();
+
+    TestDatabaseUtil testDb;
+    testDb.RunInTransaction("RouteCensusFirstSite", [&](Transaction& firstRaw) {
+        StatementLog firstLog;
+        CountingTransaction firstTransaction(firstRaw, firstLog);
+        EndpointTestHelper endpointHelper(firstTransaction, testDb);
+
+        secondDatabase.RunInTransaction("RouteCensusSecondSite", [&](Transaction& secondRaw) {
+            StatementLog secondLog;
+            CountingTransaction secondTransaction(secondRaw, secondLog);
+
+            Site first;
+            first.siteKey = std::string(kFirstSiteKey);
+            first.name = std::string(kFirstSiteName);
+            first.emailDomain = "@site-a.example";
+            first.transaction = &firstTransaction;
+            first.statements = &firstLog;
+            first.databaseHelper = testDb.GetDatabaseHelper();
+            first.secrets = endpointHelper.GetSecretsHelper();
+
+            Site second;
+            second.siteKey = std::string(kSecondSiteKey);
+            second.name = std::string(kSecondSiteName);
+            second.emailDomain = "@site-b.example";
+            second.transaction = &secondTransaction;
+            second.statements = &secondLog;
+            second.databaseHelper = secondDatabase;
+            second.secrets = Secrets::Test::MakeTestSecretsHelper();
+
+            for (Site* site : { &first, &second }) {
+                // The name every page and mail of the site shows.
+                site->secrets->AddSecret(*site->transaction, Secrets::kMailSenderName, site->name);
+                site->secrets->AddSecret(*site->transaction, Secrets::kSiteBrowserTitle, site->name);
+                site->callers = MakeCallersOn(
+                    *site->transaction, *site->databaseHelper, databaseInfo, site->secrets,
+                    roles, site->emailDomain);
+            }
+
+            const Tenancy::TenantContext firstContext = SiteContext(first, 1);
+            const Tenancy::TenantContext secondContext = SiteContext(second, 2);
+            Tenancy::TenantResourcesPtr firstResources =
+                SiteResources(first, firstContext, endpointHelper.GetMailHelper());
+            Tenancy::TenantResourcesPtr secondResources =
+                SiteResources(second, secondContext, Mail::Test::MakeTestMailHelper());
+            WebApp& webApp = endpointHelper.GetWebApp();
+            webApp.SetTenantResourceRegistry(std::make_shared<Tenancy::TenantResourceRegistry>(
+                [firstResources, secondResources](const Tenancy::TenantContext& context) {
+                    return context.tenantId == 1 ? firstResources : secondResources;
+                }));
+            webApp.SetTenantResolver(
+                std::make_shared<TwoSiteResolver>(firstContext, secondContext),
+                Tenancy::TenancyMode::Control);
+
+            TwoSites sites(endpointHelper, first, second);
+            body(sites);
+        });
+    });
+}
+
+void TwoSites::InSavepoints(const std::function<void()>& work) {
+    InSavepoint(*first_.transaction, "route_census_first_site", [&]() {
+        return InSavepoint(*second_.transaction, "route_census_second_site", [&]() {
+            work();
+            return 0;
+        });
+    });
+}
+
+SiteRequest TwoSites::Send(
+    const Site* signInSite, const std::string& email, std::string_view siteHeader,
+    crow::HTTPMethod method, const std::string& url, const std::string& body) {
+    SiteRequest request;
+    InSavepoints([&]() {
+        SignOut(endpointHelper_);
+        if (signInSite != nullptr && !email.empty()) {
+            SignInOn(endpointHelper_, *signInSite, email);
+        }
+        first_.statements->Reset();
+        second_.statements->Reset();
+        request.probe = RouteCensus::Send(
+            endpointHelper_.GetWebApp(), method, url, body, siteHeader);
+        request.firstSiteStatements = first_.statements->GetStatements();
+        request.secondSiteStatements = second_.statements->GetStatements();
+        SignOut(endpointHelper_);
+    });
+    return request;
+}
+
+std::vector<PublicRoute>& EverySiteRoutes() {
+    static std::vector<PublicRoute> routes;
+    return routes;
+}
+
+EverySiteRouteRegistrar::EverySiteRouteRegistrar(std::vector<PublicRoute> routes) {
+    for (PublicRoute& route : routes) {
+        EverySiteRoutes().push_back(std::move(route));
+    }
+}
+
+namespace {
+
+bool RunsOnEverySite(const Candidate& candidate) {
+    const std::string method = MethodName(candidate.method);
+    for (const PublicRoute& route : EverySiteRoutes()) {
+        if (route.method == method && route.rule == candidate.rule) {
+            return true;
+        }
+    }
+    return false;
+}
+
+std::string StatementsProblem(
+    const std::string& what, const std::string& siteName, const std::vector<std::string>& statements) {
+    return what + ": ran " + std::to_string(statements.size()) + " statement(s) on " + siteName
+        + "'s database, the first: " + statements.front().substr(0, 160);
+}
+
+// The first of `markers` in `body`, or "".
+std::string FoundMarker(const std::string& body, const std::vector<std::string>& markers) {
+    for (const std::string& marker : markers) {
+        if (!marker.empty() && body.find(marker) != std::string::npos) {
+            return marker;
+        }
+    }
+    return "";
+}
+
+}  // namespace
+
+std::vector<std::string> RunTwoSiteMatrix(
+    TwoSites& sites, const std::vector<Candidate>& routes, const std::vector<MatrixRow>& rows) {
+    std::vector<std::string> problems;
+    const Site& first = sites.First();
+    const Site& second = sites.Second();
+
+    // Checks one request. `home` is the site whose header it carried; `other`
+    // is the site it must not reach.
+    auto check = [&](const std::string& what, const SiteRequest& request,
+                     const Candidate& route, const Site& home, const Site& other,
+                     const std::vector<std::string>& forbiddenMarkers) {
+        const std::vector<std::string>& otherStatements =
+            &other == &first ? request.firstSiteStatements : request.secondSiteStatements;
+        if (!otherStatements.empty() && !RunsOnEverySite(route)) {
+            problems.push_back(StatementsProblem(what, other.name, otherStatements));
+        }
+        const std::string marker = FoundMarker(request.probe.body, forbiddenMarkers);
+        if (!marker.empty()) {
+            problems.push_back(what + ": the answer for " + home.name + " carries \"" + marker
+                + "\": " + BodyStart(request.probe.body));
+        }
+    };
+
+    for (const Candidate& route : routes) {
+        const MatrixRow* row = FindMatrixRow(rows, route);
+        if (row == nullptr) {
+            continue;
+        }
+        const std::string name = RouteName(route);
+        const std::string url = !row->probeUrl.empty() ? row->probeUrl : ConcreteUrl(route.rule);
+        const std::string body = !row->probeBody.empty() ? row->probeBody : std::string("{}");
+
+        // Each site's callers on their own site. The second site's go first, so
+        // anything they leave in a cache is there when the first site's come.
+        for (const Site* site : { &second, &first }) {
+            const Site& other = site == &first ? second : first;
+            const std::vector<std::string> otherMarkers = { other.name, other.emailDomain };
+            for (const auto& [caller, email] : {
+                     std::pair<const char*, const std::string*>{ "member", &site->callers.memberEmail },
+                     std::pair<const char*, const std::string*>{ "admin", &site->callers.adminEmail } }) {
+                const SiteRequest request =
+                    sites.Send(site, *email, site->siteKey, route.method, url, body);
+                check(name + " as " + site->name + "'s " + caller, request, route, *site, other,
+                      otherMarkers);
+            }
+        }
+
+        // The first site's callers, with the second site's header: the second
+        // site doesn't know them, so they're signed out there.
+        for (const auto& [caller, email] : {
+                 std::pair<const char*, const std::string*>{ "member", &first.callers.memberEmail },
+                 std::pair<const char*, const std::string*>{ "admin", &first.callers.adminEmail } }) {
+            const std::string what = name + " as " + first.name + "'s " + caller
+                + " with " + second.name + "'s header";
+            const SiteRequest request =
+                sites.Send(&first, *email, second.siteKey, route.method, url, body);
+            if (!AnswerMatches(row->access.signedOut, request.probe.code)) {
+                problems.push_back(what + ": expected " + AnswerName(row->access.signedOut)
+                    + " (what a signed-out caller gets), got " + std::to_string(request.probe.code)
+                    + ": " + BodyStart(request.probe.body));
+            }
+            check(what, request, route, second, first,
+                  { first.name, first.emailDomain, second.emailDomain });
+        }
+
+        // The second site's owner's row, asked for on the first site.
+        if (row->otherMembersIds == Answer::NotApplicable || !row->ownedRow) {
+            continue;
+        }
+        try {
+            sites.InSavepoints([&]() {
+                OwnedRowContext context{
+                    *second.transaction, sites.GetEndpointHelper(),
+                    second.callers.ownerId, second.callers.memberId };
+                const OwnedRequest owned = row->ownedRow(context);
+                const SiteRequest request = sites.Send(
+                    &first, first.callers.memberEmail, first.siteKey, route.method,
+                    owned.url, owned.body);
+                check(name + " as " + first.name + "'s member using " + second.name
+                          + "'s ids (" + owned.url + ")",
+                      request, route, first, second, { second.name, second.emailDomain });
+                // The row must be real on its own site, or the check proves nothing.
+                const SiteRequest owner = sites.Send(
+                    &second, second.callers.ownerEmail, second.siteKey, route.method,
+                    owned.url, owned.body);
+                if (owner.probe.code == 401 || owner.probe.code == 403 || owner.probe.code == 404) {
+                    problems.push_back(name + " as " + second.name + "'s owner (" + owned.url
+                        + "): got " + std::to_string(owner.probe.code)
+                        + ", so the cross-site check proves nothing; fix the ownedRow: "
+                        + BodyStart(owner.probe.body));
+                }
+            });
+        } catch (const std::exception& e) {
+            problems.push_back(name + ": its ownedRow couldn't make a row on " + second.name
+                + "'s database: " + e.what());
         }
     }
     return problems;

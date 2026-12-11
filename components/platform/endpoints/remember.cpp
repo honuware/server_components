@@ -41,13 +41,15 @@ public:
 // Phase 5.4 / 5.6: write-behind recorder for remember-me attempts.
 // We don't have an authenticated email here — the device token IS
 // the credential. Pass empty for emailLower; the gate is per-IP only.
+// Recorded in the request's site's database, where LoginGate counts them
+// (see EnqueueAttemptRecord in login.cpp).
 void EnqueueRememberAttempt(
-    WebApp& webApp,
+    EndpointAuthHelper& endpointAuthHelper,
     const std::string& ip,
     bool success) {
-    auto provider = webApp.GetTransactionProvider();
+    auto provider = endpointAuthHelper.GetTransactionProvider();
     if (!provider) return;
-    auto db = webApp.GetDatabaseHelper();
+    auto db = endpointAuthHelper.GetDatabaseHelper();
     ThreadPool::GetInstance().Queue(
         [provider, db, ip, success]() {
             try {
@@ -104,7 +106,7 @@ bool Remember(
                 transaction, secrets, cookieManager)) {
                 resp = ErrorResponse::NotAuthenticated();
                 EnqueueRememberAttempt(
-                    endpointAuthHelper.App(), clientIp, /*success=*/false);
+                    endpointAuthHelper, clientIp, /*success=*/false);
                 return;
             }
 
@@ -112,7 +114,7 @@ bool Remember(
             resp = crow::response(200);
             success = true;
             EnqueueRememberAttempt(
-                endpointAuthHelper.App(), clientIp, /*success=*/true);
+                endpointAuthHelper, clientIp, /*success=*/true);
         });
     }
     catch (...) {

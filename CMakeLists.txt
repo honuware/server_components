@@ -239,6 +239,33 @@ target_link_libraries(honuware_testing PUBLIC
 # engine target).
 target_link_libraries(honuware_tests PUBLIC honuware_testing honuware_scheduler)
 
+# Property-based tests (Better using Claude for Agentic development, 6d.1):
+# RapidCheck, whose RC_GTEST_PROP turns a property into a Google Test that runs
+# it over generated cases and shrinks a failure to a small one. Both modes: the
+# component property tests compile into honuware_tests, and an app links the
+# same rapidcheck_gtest target for its own.
+#
+# FetchContent, pinned, rather than Conan. ConanCenter has a recipe, but its
+# gtest integration requires gtest/1.12.1, which conflicts with our 1.17.0, and
+# its newest version tool_requires cmake < 4, the same VS2026 blocker the
+# conanfile notes for other recipes. RapidCheck is a small CMake project with
+# no dependencies, so building it from its source is the cheaper path.
+# GIT_SUBMODULES "" skips its test-only submodules (googletest, catch, boost).
+include(FetchContent)
+FetchContent_Declare(
+    rapidcheck
+    GIT_REPOSITORY https://github.com/emil-e/rapidcheck.git
+    GIT_TAG        2c3c4365aca21ef4e612768fdc95b1ce8b39a651
+    GIT_SUBMODULES "")
+set(RC_ENABLE_GTEST ON CACHE BOOL "RapidCheck's Google Test integration" FORCE)
+FetchContent_MakeAvailable(rapidcheck)
+if(MSVC)
+    # Its CMakeLists adds /WX; a new compiler's new warning in its sources must
+    # not break our build. /WX- later on the line turns it back off.
+    target_compile_options(rapidcheck PRIVATE /WX-)
+endif()
+target_link_libraries(honuware_tests PUBLIC rapidcheck_gtest)
+
 # Now that every component's link edges are declared, enforce the layer DAG
 # against the fully-resolved link graph. In consumed mode this validates only the
 # framework components (our framework-only DAG lives in this scope); the app runs

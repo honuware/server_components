@@ -7,6 +7,10 @@ namespace SqlUtil {
 namespace {
 
 // Check if a string represents an integer
+// True only for an integer written the one way the number prints back: no
+// leading zeros, and no "-0". Anything else is text whose digits mean
+// something as written, a ZIP "02134" or a code "007", and turning it into a
+// number loses them (6d.1's property found it; there was a gotcha note for it).
 bool IsIntegerString(const std::string& str) {
     if (str.empty()) return false;
 
@@ -14,6 +18,9 @@ bool IsIntegerString(const std::string& str) {
     if (str[0] == '-') {
         if (str.size() == 1) return false;
         start = 1;
+    }
+    if (str[start] == '0' && (str.size() > start + 1 || start == 1)) {
+        return false;
     }
 
     for (size_t i = start; i < str.size(); ++i) {

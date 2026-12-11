@@ -9,7 +9,10 @@
 
 #include "util/types.h"
 
-enum DatabaseTypes {
+// A fixed underlying type, so a value outside the list (the "unknown type"
+// branches handle one, and their tests pass 999) is a defined value rather than
+// undefined behaviour (UBSan, plan 6b.5).
+enum DatabaseTypes : int {
 	DB_TYPE_INT, DB_TYPE_SERIAL, DB_TYPE_BOOL, DB_TYPE_DOUBLE,
 	DB_TYPE_STRING, DB_TYPE_JSON, DB_TYPE_BYTES, DB_TYPE_DATE,
 	DB_TYPE_TIME, DB_TYPE_UUID, DB_TYPE_NULL, DB_TYPE_TIMESTAMP,

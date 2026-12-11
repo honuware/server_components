@@ -10,11 +10,15 @@
 #include <gtest/gtest.h>
 
 #include "business_logic/auth/server_config.h"
+#include "business_logic/tenancy/tenant_resolver.h"
+#include "business_logic/tenancy/tenant_resources.h"
 #include "db_schema/permissions.h"
 #include "endpoint_test_helper.h"
 #include "endpoints/endpoint_auth_helper.h"
 #include "test/src/util/database_test_helper.h"
 #include "util/error_response.h"
+#include "util/json_value.h"
+#include "util/thread_pool.h"
 
 namespace {
 
@@ -144,6 +148,11 @@ const RouteCensus::MatrixRowRegistrar g_frameworkMatrixRows({
     // Developer: the schema is for Manage Data (manage_data), which an
     // admin doesn't hold. The census has no developer caller.
     Row("GET", "/api/get_db_schema", kDeveloperAccess, "manage_data only."),
+});
+
+// Routes that run on every site's database on purpose (6d.4).
+const RouteCensus::EverySiteRouteRegistrar g_frameworkEverySiteRoutes({
+    { "GET", "/api/health", "Probes the deployment's own database and every site's connection." },
 });
 
 RouteCensus::Candidate Get(const std::string& rule) {
@@ -287,7 +296,24 @@ struct PlantedRoutesOn {
     ~PlantedRoutesOn() { g_plantedRoutesOn = false; }
 };
 
-enum class Planted { NoRow, AdminLeak, Admin, AdminAfterQuery, Owned, OwnedLeak };
+enum class Planted {
+    NoRow, AdminLeak, Admin, AdminAfterQuery, Owned, OwnedLeak, CrossSite, GlobalProvider };
+
+// CrossSite's leak: the person `id` read from the SECOND site's database,
+// whichever site the request is for.
+std::string SecondSitePersonEmail(WebApp& webApp, int64_t id) {
+    auto context = webApp.GetTenantResolver()->Resolve(RouteCensus::kSecondSiteKey);
+    if (!context.has_value()) {
+        return "";
+    }
+    auto resources = webApp.GetTenantResourceRegistry()->GetOrCreate(*context);
+    std::string email;
+    resources->transactionProvider->RunInTransaction([&](Transaction& transaction) {
+        email = transaction.RunSqlStatementReturningOneValue(
+            "SELECT email FROM people WHERE id = " + std::to_string(id));
+    });
+    return email;
+}
 
 void HandlePlanted(
     WebApp* webApp, const crow::request& req, crow::response& resp,
@@ -304,6 +330,16 @@ void HandlePlanted(
         return;
     }
     try {
+        if (kind == Planted::GlobalProvider) {
+            // The leak: the deployment's own database, not the request's site's.
+            webApp->GetTransactionProvider()->RunInTransaction([&](Transaction& transaction) {
+                transaction.RunSqlStatementReturningOneValue("SELECT 1");
+            });
+            resp.code = 200;
+            resp.write("{}");
+            resp.end();
+            return;
+        }
         EndpointAuthHelper auth(*webApp, req, resp);
         auth.Initialize();
         auth.GetTransactionProvider()->RunInTransaction([&](Transaction& transaction) {
@@ -317,6 +353,12 @@ void HandlePlanted(
             }
             if (kind == Planted::Owned && id != auth.GetSession().GetPersonId()) {
                 resp = ErrorResponse::NotFound("No such row.");
+                return;
+            }
+            if (kind == Planted::CrossSite) {
+                resp.code = 200;
+                resp.write(Json::Value(Json::JsonObject{
+                    { "email", SecondSitePersonEmail(*webApp, id) } }).ToString());
                 return;
             }
             resp.code = 200;
@@ -360,6 +402,16 @@ public:
             .methods(crow::HTTPMethod::Get)(
                 [=](const crow::request& req, crow::response& resp, int64_t id) {
                     HandlePlanted(webApp, req, resp, Planted::OwnedLeak, id);
+                });
+        CROW_ROUTE(webApp->GetApp(), "/api/census_planted/cross_site/<int>")
+            .methods(crow::HTTPMethod::Get)(
+                [=](const crow::request& req, crow::response& resp, int64_t id) {
+                    HandlePlanted(webApp, req, resp, Planted::CrossSite, id);
+                });
+        CROW_ROUTE(webApp->GetApp(), "/api/census_planted/global_provider")
+            .methods(crow::HTTPMethod::Get)(
+                [=](const crow::request& req, crow::response& resp) {
+                    HandlePlanted(webApp, req, resp, Planted::GlobalProvider, 0);
                 });
     }
 } g_plantedRouting;
@@ -581,6 +633,123 @@ TEST(RouteCensusMatrixTest, EveryRouteAnswersEachCallerAsItsRowSays) {
                "what each caller SHOULD get) its matrix row:" << Joined(problems);
     });
 
+    Auth::ServerConfig::Shutdown();
+}
+
+// ---- Two sites (6d.4) -------------------------------------------------------
+
+// Runs the two-site census over the planted routes named, with the rows given.
+std::vector<std::string> RunPlantedTwoSites(
+    const std::vector<std::string>& rules, const std::vector<RouteCensus::MatrixRow>& rows) {
+    Auth::ServerConfig::Shutdown();
+    Auth::ServerConfig::InitializeTestMode();
+    PlantedRoutesOn on;
+    std::vector<std::string> problems;
+    RouteCensus::TwoSites::Run([&](RouteCensus::TwoSites& sites) {
+        std::vector<RouteCensus::Candidate> routes;
+        for (const std::string& rule : rules) {
+            routes.push_back(Get(rule));
+        }
+        problems = RouteCensus::RunTwoSiteMatrix(sites, routes, rows);
+    });
+    Auth::ServerConfig::Shutdown();
+    return problems;
+}
+
+bool AnyProblemHas(const std::vector<std::string>& problems, std::initializer_list<std::string_view> parts) {
+    return std::any_of(problems.begin(), problems.end(), [&](const std::string& problem) {
+        return std::all_of(parts.begin(), parts.end(), [&](std::string_view part) {
+            return problem.find(part) != std::string::npos;
+        });
+    });
+}
+
+// Routes that keep to the request's site pass.
+TEST(RouteCensusTwoSiteTest, PlantedRoutesThatKeepToTheirSitePass) {
+    const auto problems = RunPlantedTwoSites(
+        { "/api/census_planted/no_row", "/api/census_planted/admin",
+          "/api/census_planted/owned/<int>" },
+        kCorrectPlantedRows);
+
+    EXPECT_TRUE(problems.empty()) << Joined(problems);
+}
+
+// C1 (6d.4): a site-B row reachable from site A fails, by the statements it
+// ran on B's database and by B's private data in A's answer.
+TEST(RouteCensusTwoSiteTest, PlantedRouteReadingTheOtherSitesRowFails) {
+    const auto problems = RunPlantedTwoSites(
+        { "/api/census_planted/cross_site/<int>" },
+        { RouteCensus::OwnedRow("GET", "/api/census_planted/cross_site/<int>",
+            RouteCensus::kSignedInAccess, RouteCensus::Answer::NotFound,
+            OwnedUrl("/api/census_planted/cross_site/")) });
+
+    const std::string text = Joined(problems);
+    EXPECT_TRUE(AnyProblemHas(problems,
+        { "using Zebra Lotus Wellness's ids", "on Zebra Lotus Wellness's database" })) << text;
+    EXPECT_TRUE(AnyProblemHas(problems,
+        { "using Zebra Lotus Wellness's ids", "carries \"@site-b.example\"" })) << text;
+}
+
+// A route that uses the deployment's own database instead of the request's
+// site's fails when the other site is asked.
+TEST(RouteCensusTwoSiteTest, PlantedRouteOnTheDeploymentsDatabaseFails) {
+    const auto problems = RunPlantedTwoSites(
+        { "/api/census_planted/global_provider" },
+        { Row("GET", "/api/census_planted/global_provider", kPublicAccess) });
+
+    const std::string text = Joined(problems);
+    EXPECT_TRUE(AnyProblemHas(problems,
+        { "as Zebra Lotus Wellness's member", "on Census Site Alpha's database" })) << text;
+    EXPECT_TRUE(AnyProblemHas(problems,
+        { "with Zebra Lotus Wellness's header", "on Census Site Alpha's database" })) << text;
+}
+
+// A failed sign-in is counted on the site it was for: that is where the sign-in
+// gate looks. (It went to the deployment's own database before 6d.4, so with
+// two sites the gate counted nothing.)
+TEST(RouteCensusTwoSiteTest, LoginAttemptIsRecordedOnItsOwnSite) {
+    Auth::ServerConfig::Shutdown();
+    Auth::ServerConfig::InitializeTestMode();
+    RouteCensus::TwoSites::Run([&](RouteCensus::TwoSites& sites) {
+        const RouteCensus::Site& second = sites.Second();
+        const std::string body = Json::Value(Json::JsonObject{
+            { "email", second.callers.memberEmail },
+            { "password", "not-the-password" },
+            { "remember", false } }).ToString();
+
+        const RouteCensus::SiteRequest request = sites.Send(
+            nullptr, "", second.siteKey, crow::HTTPMethod::Post, "/api/login", body);
+
+        EXPECT_EQ(request.probe.code, 401) << request.probe.body;
+        EXPECT_TRUE(request.firstSiteStatements.empty())
+            << "the first: " << request.firstSiteStatements.front();
+        EXPECT_TRUE(std::any_of(
+            request.secondSiteStatements.begin(), request.secondSiteStatements.end(),
+            [](const std::string& statement) {
+                return statement.find("INSERT") != std::string::npos
+                    && statement.find("login_attempts") != std::string::npos;
+            }));
+    });
+    Auth::ServerConfig::Shutdown();
+}
+
+// The two-site census itself (6d.4, D19.5.5), over every route this executable
+// serves: no route reaches the other site's database or shows its data, and a
+// session from one site is a stranger on the other.
+TEST(RouteCensusTwoSiteTest, NoRouteReachesTheOtherSite) {
+    Auth::ServerConfig::Shutdown();
+    Auth::ServerConfig::InitializeTestMode();
+    RouteCensus::TwoSites::Run([&](RouteCensus::TwoSites& sites) {
+        WebApp& webApp = sites.GetEndpointHelper().GetWebApp();
+        const auto routes = RouteCensus::ListRoutes(webApp, *sites.First().transaction);
+        ASSERT_FALSE(routes.empty()) << "Crow printed no routing tree";
+
+        const auto problems = RouteCensus::RunTwoSiteMatrix(sites, routes, RouteCensus::MatrixRows());
+
+        EXPECT_TRUE(problems.empty())
+            << problems.size() << " problem(s). A route that reaches another site's "
+               "database or data is a security bug:" << Joined(problems);
+    });
     Auth::ServerConfig::Shutdown();
 }
 

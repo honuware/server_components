@@ -196,7 +196,10 @@ TEST(SiteFontsTest, FaceBytesRoundTripThroughByteaWithoutTruncatingAtANul) {
             transaction, "Studio Sans", "sans-serif",
             DbSchema::kSiteFontSourceKindUploaded, 0, "", 10);
 
-        std::string bytes("wOF2\x00\x01\x00\xFF binary \x00 tail", 26);
+        // The length from the literal itself: it is 22 bytes, and the 26 this
+        // once said read past its end (AddressSanitizer, plan 6b.5).
+        static constexpr char kFace[] = "wOF2\x00\x01\x00\xFF binary \x00 tail";
+        std::string bytes(kFace, sizeof(kFace) - 1);
         int64_t faceId = fonts.AddFace(
             transaction, font, 700, "italic", "woff2", bytes);
         ASSERT_GT(faceId, 0);

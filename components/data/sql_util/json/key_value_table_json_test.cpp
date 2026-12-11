@@ -103,8 +103,34 @@ TEST(KeyValueTableJsonTest, KeyValueTableToJsonZero) {
     auto json = KeyValueTableToJson(table);
 
     EXPECT_EQ(json["zero"].Get<int64_t>(), 0);
-    // "-0" is not a valid integer string (has minus with only zero),
-    // but our implementation may still handle it
+    // "-0" isn't how any integer prints, so it stays the text it was.
+    ASSERT_TRUE(json["negative_zero"].Is<std::string>());
+    EXPECT_EQ(json["negative_zero"].Get<std::string>(), "-0");
+}
+
+TEST(KeyValueTableJsonTest, KeyValueTableToJsonKeepsLeadingZeros) {
+    KeyValueTable table;
+    table["postal_code"] = "02134";
+    table["code"] = "007";
+    table["zeros"] = "00";
+    table["negative_padded"] = "-05";
+    table["plain"] = "2134";
+    table["negative"] = "-5";
+
+    auto json = KeyValueTableToJson(table);
+
+    ASSERT_TRUE(json["postal_code"].Is<std::string>());
+    EXPECT_EQ(json["postal_code"].Get<std::string>(), "02134");
+    ASSERT_TRUE(json["code"].Is<std::string>());
+    EXPECT_EQ(json["code"].Get<std::string>(), "007");
+    ASSERT_TRUE(json["zeros"].Is<std::string>());
+    EXPECT_EQ(json["zeros"].Get<std::string>(), "00");
+    ASSERT_TRUE(json["negative_padded"].Is<std::string>());
+    EXPECT_EQ(json["negative_padded"].Get<std::string>(), "-05");
+    EXPECT_EQ(json["plain"].Get<int64_t>(), 2134);
+    EXPECT_EQ(json["negative"].Get<int64_t>(), -5);
+    // And in the text the client receives.
+    EXPECT_NE(json.ToString().find("\"02134\""), std::string::npos);
 }
 
 TEST(KeyValueTableJsonTest, KeyValueTableToJsonNonIntegerStrings) {

@@ -33,7 +33,11 @@ TEST(SiteFontFaceEndpointTest, ServesTheBytesWithTheRecordedFontMimeType) {
     TestDatabaseUtil testDb;
     testDb.RunInTransaction("ServesFontBytes", [&](Transaction& transaction) {
         EndpointTestHelper endpointHelper(transaction, testDb);
-        std::string bytes("wOF2\x00\x01binary\x00tail", 18);
+        // The length from the literal itself: the 18 this once said read past
+        // its end (AddressSanitizer, plan 6b.5). Split so "\x01" stops there:
+        // a hex escape runs on through "b", which is a hex digit too.
+        static constexpr char kFace[] = "wOF2\x00\x01" "binary\x00" "tail";
+        std::string bytes(kFace, sizeof(kFace) - 1);
         int64_t faceId = SeedFace(transaction, testDb, "woff2", bytes);
 
         crow::request req;
