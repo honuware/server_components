@@ -15,6 +15,7 @@
 #include "db_schema/role_permissions.h"
 #include "db_schema/roles.h"
 #include "db_schema/site_assets.h"
+#include "db_schema/work_items.h"
 #include "migration_namespace.h"
 #include "sql_util/database_access/database_metadata.h"
 #include "sql_util/database_access/db_and_table_operations.h"
@@ -246,6 +247,27 @@ std::vector<Migration> BuildFrameworkMigrations() {
                         + " WHERE adm." + rolesName + " = $1 AND dev." + rolesName + " = $2",
                         std::string(DbSchema::kRoleNameAdmin), developer);
                 }
+            },
+        },
+        // H14 (CommunityFinder EV6): the work queue's table. A new database
+        // gets it from CreateFrameworkTables; this brings it to one installed
+        // before it existed, such as knottyyoga's live database at its next
+        // re-pin. Skipped when present, as 0001 and 0002 are, since a fresh
+        // database has every table and an empty schema_migrations. No foreign
+        // keys, so a DatabaseInfo holding only this table describes it.
+        Migration{
+            NamespacedMigrationId(kFrameworkMigrationNamespace,
+                                  "0007_work_items"),
+            [](Transaction& transaction) {
+                for (const std::string& table : DbMeta::ListTables(transaction)) {
+                    if (table == DbSchema::kWorkItemsTable) {
+                        return;
+                    }
+                }
+                DbSchema::DatabaseInfo databaseInfo("");
+                DbSchema::MakeWorkItemsTable(databaseInfo);
+                DbOps::CreateTable(
+                    transaction, databaseInfo, DbSchema::kWorkItemsTable);
             },
         },
     };

@@ -10,6 +10,7 @@
 #include <gtest/gtest.h>
 
 #include "business_logic/create_framework_tables.h"
+#include "business_logic/work_queue/work_queue.h"
 #include "db_schema/admin_column_data_info.h"
 #include "db_schema/device_tokens.h"
 #include "db_schema/password_reset_tokens.h"
@@ -19,6 +20,7 @@
 #include "db_schema/role_permissions.h"
 #include "db_schema/roles.h"
 #include "db_schema/site_assets.h"
+#include "db_schema/work_items.h"
 #include "migration_namespace.h"
 #include "migration_runner.h"
 #include "sql_util/database_access/db_and_table_operations.h"
@@ -410,6 +412,39 @@ TEST(FrameworkMigrationsTest, ManageDataMigrationLeavesASeededDatabasesDeveloper
     });
 }
 
+// H14: a database installed before the work queue existed (knottyyoga's live
+// one, at its next re-pin) gets work_items from `--migrate`.
+TEST(FrameworkMigrationsTest, WorkItemsMigrationCreatesTheTable) {
+    TestDatabaseUtil testDb;
+    testDb.RunInTransaction("WorkItemsMigration", [&](Transaction& transaction) {
+        DbOps::DropTable(transaction, DbSchema::kWorkItemsTable);
+
+        const std::vector<Migration> migrations = BuildFrameworkMigrations();
+        const Migration* workItems = nullptr;
+        for (const Migration& migration : migrations) {
+            if (migration.id == NamespacedMigrationId(
+                    kFrameworkMigrationNamespace, "0007_work_items")) {
+                workItems = &migration;
+            }
+        }
+        ASSERT_NE(workItems, nullptr) << "the work_items migration is missing from the chain";
+
+        workItems->apply(transaction);
+
+        // Usable through the queue, not merely present -- the unique key
+        // included, which is what makes a second Start on a live key refuse.
+        Work::WorkQueue queue(testDb.GetDatabaseHelper());
+        std::optional<Work::WorkItem> item =
+            queue.Start(transaction, "feed_import", "1", "{}", 60LL * 1000000LL);
+        ASSERT_TRUE(item.has_value());
+        EXPECT_FALSE(queue.Start(transaction, "feed_import", "1", "{}", 60LL * 1000000LL).has_value());
+        EXPECT_TRUE(queue.Finish(transaction, item->id, item->sequenceId));
+
+        // And a second run (the next deploy) leaves it alone.
+        EXPECT_NO_THROW(workItems->apply(transaction));
+    });
+}
+
 TEST(FrameworkMigrationsTest, TheChainIsSafeOnAFreshDatabaseThatAlreadyHasEverything) {
     // The case a migration chain is easiest to get wrong: `--recreate_database`
     // builds every table and records NOTHING in schema_migrations, so the next
@@ -433,6 +468,7 @@ TEST(FrameworkMigrationsTest, RunningTheChainTwiceIsSafe) {
     testDb.RunInTransaction("MigrationsTwice", [&](Transaction& transaction) {
         DbOps::DropTable(transaction, DbSchema::kSiteAssets);
         DbOps::DropTable(transaction, DbSchema::kPasswordResetTokensTable);
+        DbOps::DropTable(transaction, DbSchema::kWorkItemsTable);
         MigrationRunner runner(testDb.GetDatabaseHelper());
         const std::vector<Migration> migrations = BuildFrameworkMigrations();
         for (const Migration& migration : migrations) {

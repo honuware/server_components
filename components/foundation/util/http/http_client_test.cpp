@@ -1,6 +1,7 @@
 #include "http_client.h"
 
 #include <algorithm>
+#include <atomic>
 #include <chrono>
 #include <cstdint>
 #include <stdexcept>
@@ -146,6 +147,150 @@ TEST(HttpClientTest, RealClientRoundTripsAgainstALiveServer) {
     EXPECT_NE(std::find(response.setCookies.begin(), response.setCookies.end(),
                         "second=2; Path=/"),
               response.setCookies.end());
+}
+
+// H14 (CommunityFinder EV6) -- the safe-fetch options.
+//
+// A second live-server test, and this is its own argument rather than an
+// appeal to the one above: every option it covers is an instruction to libcurl
+// (CURLOPT_ACCEPT_ENCODING, CURLOPT_MAXFILESIZE_LARGE and the write-callback
+// cap, CURLOPT_PREREQFUNCTION, the redirect setting) whose only observable
+// effect is on a real transfer. The TestHttpClient double never runs them, so a
+// double-based test would pass with every option ignored. The address guard's
+// rules are tested without a network below (IsPublicInternetAddress); this test
+// proves the guard is actually wired into the transfer.
+//
+// Same discipline as the first: port 0, bound to 127.0.0.1, server stopped
+// before any assertion.
+TEST(HttpClientTest, RealClientAppliesTheSafeFetchOptions) {
+    crow::SimpleApp app;
+
+    std::atomic<int> guardedRouteHits{0};
+    CROW_ROUTE(app, "/accept-encoding")
+    ([](const crow::request& req) {
+        return crow::response(200, req.get_header_value("Accept-Encoding"));
+    });
+    CROW_ROUTE(app, "/big")
+    ([] { return crow::response(200, std::string(5000, 'x')); });
+    CROW_ROUTE(app, "/redirect")
+    ([] {
+        crow::response response(302);
+        response.set_header("Location", "/accept-encoding");
+        return response;
+    });
+    CROW_ROUTE(app, "/guarded")
+    ([&guardedRouteHits] {
+        ++guardedRouteHits;
+        return crow::response(200, "should never be read");
+    });
+
+    std::future<void> serverDone =
+        app.bindaddr("127.0.0.1").port(0).run_async();
+    app.wait_for_server_start();
+    const std::uint16_t port = app.port();
+    ASSERT_NE(port, 0) << "server did not report a bound port";
+    const std::string base = "http://127.0.0.1:" + std::to_string(port);
+
+    auto get = [&](const std::string& path, auto configure) {
+        HttpRequest request;
+        request.url = base + path;
+        request.method = "GET";
+        configure(request);
+        return MakeHttpClient()->Execute(request);
+    };
+    auto errorFrom = [&](const std::string& path, auto configure) -> std::string {
+        try {
+            get(path, configure);
+        } catch (const std::runtime_error& e) {
+            return e.what();
+        }
+        return "";
+    };
+
+    // acceptCompressed: off sends no Accept-Encoding; on offers curl's decoders.
+    const HttpResponse plain = get("/accept-encoding", [](HttpRequest&) {});
+    const HttpResponse compressed = get("/accept-encoding", [](HttpRequest& r) {
+        r.acceptCompressed = true;
+        // Set and harmless on a server that answers at once.
+        r.connectTimeoutMilliseconds = 2000;
+    });
+
+    // maxResponseBytes: under the cap reads the body; over it fails clearly.
+    const HttpResponse underCap = get("/big", [](HttpRequest& r) { r.maxResponseBytes = 5000; });
+    const std::string overCap = errorFrom("/big", [](HttpRequest& r) { r.maxResponseBytes = 1000; });
+
+    // Redirects come back as the response, not followed.
+    const HttpResponse redirect = get("/redirect", [](HttpRequest&) {});
+
+    // webOnly refuses the loopback server after connecting, before sending.
+    const std::string refused = errorFrom("/guarded", [](HttpRequest& r) { r.webOnly = true; });
+    // The same request without the guard reaches the route, so the refusal
+    // above was the guard and not something else.
+    const HttpResponse unguarded = get("/guarded", [](HttpRequest&) {});
+
+    app.stop();
+    serverDone.wait();
+
+    EXPECT_EQ(plain.statusCode, 200);
+    EXPECT_EQ(plain.body, "");
+    EXPECT_EQ(compressed.statusCode, 200);
+    EXPECT_NE(compressed.body.find("gzip"), std::string::npos)
+        << "Accept-Encoding sent: '" << compressed.body << "'";
+
+    EXPECT_EQ(underCap.statusCode, 200);
+    EXPECT_EQ(underCap.body.size(), 5000u);
+    EXPECT_NE(overCap.find("exceeds the 1000-byte limit"), std::string::npos) << overCap;
+
+    EXPECT_EQ(redirect.statusCode, 302);
+    EXPECT_EQ(redirect.headers.at("Location"), "/accept-encoding");
+    EXPECT_EQ(redirect.body, "");
+
+    EXPECT_NE(refused.find("127.0.0.1 is not a public internet address"), std::string::npos)
+        << refused;
+    EXPECT_EQ(unguarded.statusCode, 200);
+    EXPECT_EQ(guardedRouteHits.load(), 1) << "the guarded request must never reach the server";
+}
+
+// webOnly also limits the protocol: a file:// URL never opens a local file.
+TEST(HttpClientTest, WebOnlyRefusesAFileUrl) {
+    HttpRequest request;
+    request.url = "file:///etc/hosts";
+    request.method = "GET";
+    request.webOnly = true;
+    EXPECT_THROW(MakeHttpClient()->Execute(request), std::runtime_error);
+}
+
+TEST(HttpClientTest, IsPublicInternetAddressAcceptsPublicAddresses) {
+    for (const char* address : { "93.184.215.14", "8.8.8.8", "1.1.1.1", "172.15.255.255",
+                                 "172.32.0.1", "100.63.255.255", "100.128.0.1", "169.253.1.1",
+                                 "198.17.255.255", "198.20.0.1", "223.255.255.255",
+                                 "2606:4700:4700::1111", "2001:4860:4860::8888",
+                                 "::ffff:8.8.8.8" }) {
+        EXPECT_TRUE(IsPublicInternetAddress(address)) << address;
+    }
+}
+
+TEST(HttpClientTest, IsPublicInternetAddressRefusesInsideAddresses) {
+    for (const char* address : {
+             // IPv4: this host, private, carrier-grade NAT, loopback, link-local
+             // and the cloud metadata address, IETF, benchmarking, multicast,
+             // reserved and broadcast.
+             "0.0.0.0", "0.1.2.3", "10.0.0.1", "10.255.255.255", "100.64.0.1",
+             "100.127.255.255", "127.0.0.1", "127.255.0.1", "169.254.0.1",
+             "169.254.169.254", "172.16.0.1", "172.31.255.255", "192.0.0.8",
+             "192.168.1.1", "198.18.0.1", "198.19.255.255", "224.0.0.1",
+             "239.255.255.250", "240.0.0.1", "255.255.255.255",
+             // IPv6: unspecified, loopback, unique local, link-local, old
+             // site-local, multicast.
+             "::", "::1", "fc00::1", "fd12:3456:789a::1", "fe80::1", "febf::1",
+             "fec0::1", "ff02::1",
+             // IPv4 inside IPv6, mapped and compatible.
+             "::ffff:127.0.0.1", "::ffff:10.0.0.1", "::ffff:169.254.169.254",
+             "::127.0.0.1", "::10.0.0.1",
+             // Not an address at all.
+             "", "localhost", "example.com", "999.1.1.1", "1.2.3", "fe80::1%eth0" }) {
+        EXPECT_FALSE(IsPublicInternetAddress(address)) << address;
+    }
 }
 
 // ParseResponseHeaderLine is the per-line parser the libcurl client runs.
