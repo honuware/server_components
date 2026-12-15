@@ -69,6 +69,8 @@ target_sources(honuware_platform
     sessions.cpp
     tenants.h
     tenants.cpp
+    work_items.h
+    work_items.cpp
 )
 
 target_sources(${HONUWARE_TESTS_TARGET}

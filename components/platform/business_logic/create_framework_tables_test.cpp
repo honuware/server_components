@@ -19,6 +19,7 @@
 #include "db_schema/role_assignments.h"
 #include "db_schema/role_permissions.h"
 #include "db_schema/roles.h"
+#include "db_schema/work_items.h"
 #include "sql_util/schema/database_info.h"
 #include "sql_util/table_helpers/admin_column_data_info.h"
 #include "sql_util/table_helpers/admin_column_redactions.h"
@@ -278,6 +279,34 @@ TEST(CreateFrameworkTablesTest, PasswordResetTokensIsBuiltAndKeptOutOfTheAdminLi
                     table,
                     std::string(DbSchema::kPasswordResetTokensTokenHash)),
                 "1");
+        });
+}
+
+// H14: the work queue's table is built for every new database, and is
+// plumbing, not data: a payload can hold an admin-entered URL, so it appears in
+// none of the lists the generic CRUD endpoints take their tables from.
+TEST(CreateFrameworkTablesTest, WorkItemsIsBuiltAndKeptOutOfTheAdminLists) {
+    const auto& order = FrameworkTableCreationOrder();
+    ASSERT_NE(std::find(order.begin(), order.end(), DbSchema::kWorkItemsTable), order.end());
+
+    TestDatabaseUtil testDb;
+    testDb.RunInTransaction(
+        "WorkItemsKeptOutOfAdminLists", [&](Transaction& transaction) {
+            DbSchema::DatabaseInfo info("framework_test");
+            PopulateFrameworkTables(transaction, testDb.GetDatabaseHelper(), info);
+
+            const std::string table(DbSchema::kWorkItemsTable);
+            for (const char* listTable : {
+                     "admin_top_level_tables", "admin_nested_tables",
+                     "allowed_tables" }) {
+                EXPECT_EQ(
+                    transaction.RunSqlStatementReturningOneValue(
+                        std::string("SELECT count(*) FROM ") + listTable +
+                            " WHERE name = $1",
+                        table),
+                    "0")
+                    << listTable;
+            }
         });
 }
 

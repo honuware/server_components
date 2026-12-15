@@ -34,6 +34,7 @@
 #include "roles.h"
 #include "schema_migrations.h"
 #include "sessions.h"
+#include "work_items.h"
 
 namespace DbSchema {
 
@@ -107,6 +108,10 @@ namespace DbSchema {
 		// the auth endpoints (login, verify, logout, password-
 		// change). Indexed by person_id and by kind.
 		MakeAuthEventsTable(databaseInfo);
+
+		// H14: the small work queue for jobs that wait on the network
+		// (WorkQueue). No foreign keys.
+		MakeWorkItemsTable(databaseInfo);
 	}
 
 }  // namespace DbSchema

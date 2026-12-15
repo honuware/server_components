@@ -56,4 +56,40 @@ Json::Value PostScheduledJob(EndpointAuthHelper& endpointAuthHelper, crow::respo
     return result;
 }
 
+Json::Value PostScheduledJobWithDatabase(EndpointAuthHelper& endpointAuthHelper,
+                                         crow::response& resp, std::string_view jobName,
+                                         ScheduledJobDatabaseRunner runner) {
+    auto tp = endpointAuthHelper.GetTransactionProvider();
+    if (!tp) {
+        resp = ErrorResponse::InternalError("Database unavailable");
+        return {};
+    }
+    return PostScheduledJobWithDatabase(endpointAuthHelper, *tp, resp, jobName, runner);
+}
+
+Json::Value PostScheduledJobWithDatabase(EndpointAuthHelper& endpointAuthHelper,
+                                         TransactionProvider& transactionProvider,
+                                         crow::response& resp, std::string_view jobName,
+                                         ScheduledJobDatabaseRunner runner) {
+    // The gate in a transaction of its own, closed before the job starts.
+    bool allowed = false;
+    transactionProvider.RunInTransaction([&](Transaction& transaction) {
+        allowed = endpointAuthHelper.RequirePermission(
+            transaction, DbSchema::kPermissionRunScheduledJobs, resp);
+    });
+    if (!allowed) {
+        return {};
+    }
+
+    std::optional<Json::Value> counts = runner(
+        transactionProvider, endpointAuthHelper.GetDatabaseHelper(),
+        *endpointAuthHelper.GetSecretsHelper(), endpointAuthHelper.GetMailHelper(), jobName);
+    if (!counts) {
+        resp = ErrorResponse::InternalError("Unknown scheduled job: " + std::string(jobName));
+        return {};
+    }
+    resp.code = 200;
+    return *counts;
+}
+
 }  // namespace Endpoints

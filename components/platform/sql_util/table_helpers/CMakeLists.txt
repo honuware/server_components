@@ -73,6 +73,8 @@ target_sources(honuware_platform
     sessions.cpp
     tenants.h
     tenants.cpp
+    work_items.h
+    work_items.cpp
 )
 
 target_sources(${HONUWARE_TESTS_TARGET}
@@ -112,6 +114,7 @@ target_sources(${HONUWARE_TESTS_TARGET}
     scaled_photos_test.cpp
     photo_support_tables_test.cpp
     table_item_photos_test.cpp
+    work_items_test.cpp
 )
 
 target_link_libraries(${HONUWARE_TESTS_TARGET} PUBLIC  ${PQXX_LIB} ${GTEST_LIB})

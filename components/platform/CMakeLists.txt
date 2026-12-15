@@ -32,6 +32,8 @@ add_subdirectory(business_logic/scheduled_jobs)
 # Multi-tenancy control plane (tenancy plan Phase 1): control-DB access +
 # TenantResolver. Depends on the tenants schema/table-helper added below.
 add_subdirectory(business_logic/tenancy)
+# H14: the small work queue for jobs that wait on the network (work_items).
+add_subdirectory(business_logic/work_queue)
 
 # Phase 3.1.3: the framework schema + table-helpers + admin-metadata driver.
 #   db_schema/               — framework table DDL + column constants (people,
