@@ -229,6 +229,7 @@ TEST(GetPageHeadTest, EachSiteGetsItsOwnTitle) {
     Auth::ServerConfig::InitializeTestMode();
     TestDatabaseUtil testDb;
     testDb.RunInTransaction("PageHeadTwoSites", [&](Transaction& transaction) {
+        ScopedPageTags noPageTags(nullptr);
         EndpointTestHelper endpointHelper(transaction, testDb);
         EndpointTestHelper::ControlTenants tenants =
             endpointHelper.InstallControlModeTenants(transaction, "head-site-a", "head-site-b");

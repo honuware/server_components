@@ -98,13 +98,19 @@ void SetStudio(Transaction& transaction, TestDatabaseUtil& testDb) {
     secrets->AddSecret(transaction, "site_theme_primary", "#123456");
 }
 
-// A page tags lookup for the duration of a test.
+// A page tags lookup for the duration of a test, then whatever was there before. An app
+// linked into this program registers its own at startup; a test of a site with no page
+// tags sets nullptr, so it doesn't depend on an earlier test having cleared the app's.
 class ScopedPageTags {
 public:
-    explicit ScopedPageTags(Branding::PageTagsLookup lookup) {
+    explicit ScopedPageTags(Branding::PageTagsLookup lookup)
+        : saved_(Branding::RegisteredPageTagsLookup()) {
         Branding::RegisterPageTagsLookup(std::move(lookup));
     }
-    ~ScopedPageTags() { Branding::ClearPageTagsLookupForTest(); }
+    ~ScopedPageTags() { Branding::RegisterPageTagsLookup(saved_); }
+
+private:
+    Branding::PageTagsLookup saved_;
 };
 
 TEST(PageRouteTest, PathsAreReadWithoutTheQueryAndTheRootObjectIsHome) {
@@ -123,6 +129,7 @@ TEST(PageRouteTest, ServesTheShellWithTheSitesOwnHead) {
     Auth::ServerConfig::InitializeTestMode();
     TestDatabaseUtil testDb;
     testDb.RunInTransaction("PageRouteSiteHead", [&](Transaction& transaction) {
+        ScopedPageTags noPageTags(nullptr);
         EndpointTestHelper endpointHelper(transaction, testDb);
         endpointHelper.UseDatabaseSecrets(transaction);
         SetStudio(transaction, testDb);
@@ -393,6 +400,7 @@ TEST(PageRouteTest, EachSiteGetsItsOwnHead) {
     Auth::ServerConfig::InitializeTestMode();
     TestDatabaseUtil testDb;
     testDb.RunInTransaction("PageRouteTwoSites", [&](Transaction& transaction) {
+        ScopedPageTags noPageTags(nullptr);
         EndpointTestHelper endpointHelper(transaction, testDb);
         EndpointTestHelper::ControlTenants tenants =
             endpointHelper.InstallControlModeTenants(transaction, "page-site-a", "page-site-b");
