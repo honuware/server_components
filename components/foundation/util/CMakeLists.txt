@@ -10,6 +10,8 @@ target_sources(honuware_foundation
     bounding_rect.cpp
     clock.h
     clock.cpp
+    csv_writer.h
+    csv_writer.cpp
     date_time_util.h
     date_time_util.cpp
     destructive_guard.h
@@ -43,6 +45,7 @@ target_sources(${HONUWARE_TESTS_TARGET}
     bind_address_test.cpp
     bounding_rect_test.cpp
     clock_test.cpp
+    csv_writer_test.cpp
     date_time_util_test.cpp
     date_time_util_property_test.cpp
     destructive_guard_test.cpp
