@@ -17,6 +17,8 @@ target_sources(honuware_platform
     tenant_resolution_guard.cpp
     csrf_guard.h
     csrf_guard.cpp
+    csv_response.h
+    csv_response.cpp
     security_headers.h
     security_headers.cpp
     health.h
@@ -148,6 +150,7 @@ target_sources(${HONUWARE_TESTS_TARGET}
     cloudfront_origin_guard_test.cpp
     tenant_resolution_guard_test.cpp
     csrf_guard_test.cpp
+    csv_response_test.cpp
     # Finishing website Phase 4.4: the scheduler's ApiClient against a live
     # WebApp (real cookies, CsrfGuard on).
     api_client_end_to_end_test.cpp
