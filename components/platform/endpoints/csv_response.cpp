@@ -42,6 +42,8 @@ std::string CsvDownloadFileName(std::string_view fileName) {
         }
         name.push_back(kept);
     }
+    // Trailing punctuation goes first, so ".csv" is still found behind it.
+    name.erase(name.find_last_not_of(" .-") + 1);
     if (EndsWithExtension(name)) {
         name.resize(name.size() - kExtension.size());
     }

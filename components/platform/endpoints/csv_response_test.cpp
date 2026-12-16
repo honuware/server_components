@@ -51,6 +51,15 @@ TEST(CsvResponseTest, TheFileNameAlwaysEndsInCsv) {
     EXPECT_EQ(CsvDownloadFileName("people.exe"), "people.exe.csv");
 }
 
+TEST(CsvResponseTest, TheExtensionAppearsOnceWhenSomethingFollowsIt) {
+    EXPECT_EQ(CsvDownloadFileName("people.csv."), "people.csv");
+    EXPECT_EQ(CsvDownloadFileName("people.csv "), "people.csv");
+    EXPECT_EQ(CsvDownloadFileName("report.csv?"), "report.csv");
+    EXPECT_EQ(CsvDownloadFileName("report.CSV -."), "report.csv");
+    EXPECT_EQ(CsvDownloadFileName("report .csv."), "report.csv");
+    EXPECT_EQ(CsvDownloadFileName(".csv."), "export.csv");
+}
+
 TEST(CsvResponseTest, AFileNameWithNothingUsableIsExport) {
     EXPECT_EQ(CsvDownloadFileName(""), "export.csv");
     EXPECT_EQ(CsvDownloadFileName(".csv"), "export.csv");
