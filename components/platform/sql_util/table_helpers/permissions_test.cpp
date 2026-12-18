@@ -1,5 +1,6 @@
 #include "permissions.h"
 
+#include <set>
 #include <gtest/gtest.h>
 #include <gmock/gmock.h>
 
@@ -85,10 +86,14 @@ TEST(PermissionsTest, GetPermissionsBasic) {
         ASSERT_GT(id1, 0);
         ASSERT_GT(id2, 0);
 
+        // GetPermissions has no ORDER BY, so the rows may come back in either order.
         KeyValueTableArray arr = perms.GetPermissions(transaction);
         ASSERT_EQ(arr.size(), 2u);
-        EXPECT_EQ(arr[0].at(std::string(DbSchema::kPermissionsName)), "read");
-        EXPECT_EQ(arr[1].at(std::string(DbSchema::kPermissionsName)), "write");
+        std::set<std::string> names;
+        for (const auto& row : arr) {
+            names.insert(row.at(std::string(DbSchema::kPermissionsName)));
+        }
+        EXPECT_EQ(names, (std::set<std::string>{"read", "write"}));
     });
 }
 
