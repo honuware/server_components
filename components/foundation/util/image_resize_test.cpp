@@ -13,6 +13,7 @@
 #include <boost/iostreams/stream.hpp>
 
 #include <sstream>
+#include <stdexcept>
 #include <string>
 
 namespace ImageResize {
@@ -259,6 +260,77 @@ namespace ImageResize {
                 ArrayToPng(ResizeImage(rgbaBytes, 8, 8, IMAGE_TYPE_PNG)))(
                     7, 0)[3]), 0);
             EXPECT_NO_THROW(ResizeImage(rgbBytes, 8, 8, IMAGE_TYPE_PNG));
+        }
+
+        // ---- Home-screen icons ----
+
+        boost::gil::rgb8_image_t ReadOpaquePng(const std::vector<char>& vec) {
+            boost::gil::rgb8_image_t out;
+            ArraySource source(vec.data(), vec.size());
+            ArrayStream arrayStream(source);
+            boost::gil::read_image(arrayStream, out, boost::gil::png_tag());
+            return out;
+        }
+
+        // A wide logo is scaled to fit and centred, not stretched: the bands
+        // above and below it are the background colour.
+        TEST(ImageResizeTest, SquareIconKeepsTheProportionsAndLetterboxesOnTheBackground)
+        {
+            boost::gil::rgb8_image_t wide(200, 100);
+            MakeRedGreenImage(wide);
+
+            const auto icon = MakeSquareIcon(
+                OpaquePngToArray(wide), IMAGE_TYPE_PNG, 64, RgbColor{ 10, 20, 30 });
+            const auto out = ReadOpaquePng(icon);
+            const auto view = boost::gil::const_view(out);
+            ASSERT_EQ(view.width(), 64);
+            ASSERT_EQ(view.height(), 64);
+
+            // 200x100 fits 64 wide and 32 tall, so rows 16..47 hold the logo.
+            EXPECT_TRUE(EqualPixel(view(0, 2), boost::gil::rgb8_pixel_t(10, 20, 30)));
+            EXPECT_TRUE(EqualPixel(view(63, 61), boost::gil::rgb8_pixel_t(10, 20, 30)));
+            EXPECT_TRUE(EqualPixel(view(1, 20), boost::gil::rgb8_pixel_t(255, 0, 0)));
+            EXPECT_TRUE(EqualPixel(view(62, 44), boost::gil::rgb8_pixel_t(0, 255, 0)));
+        }
+
+        // Where the logo is see-through the icon shows the background, not the
+        // black that 0,0,0,0 would turn into.
+        TEST(ImageResizeTest, SquareIconPutsTransparencyOnTheBackgroundColour)
+        {
+            boost::gil::rgba8_image_t img(64, 64);
+            MakeHalfTransparentImage(img);
+
+            const auto icon = MakeSquareIcon(
+                PngToArray(img), IMAGE_TYPE_PNG, 32, RgbColor{ 255, 255, 255 });
+            const auto out = ReadOpaquePng(icon);
+            const auto view = boost::gil::const_view(out);
+            ASSERT_EQ(view.width(), 32);
+            ASSERT_EQ(view.height(), 32);
+            EXPECT_TRUE(EqualPixel(view(0, 0), boost::gil::rgb8_pixel_t(255, 0, 0)));
+            EXPECT_TRUE(EqualPixel(view(31, 0), boost::gil::rgb8_pixel_t(255, 255, 255)))
+                << "the see-through half should be the background colour";
+            EXPECT_TRUE(EqualPixel(view(31, 31), boost::gil::rgb8_pixel_t(255, 255, 255)));
+        }
+
+        TEST(ImageResizeTest, SquareIconScalesASmallImageUp)
+        {
+            boost::gil::rgb8_image_t img(16, 16);
+            MakeRedGreenImage(img);
+
+            const auto icon = MakeSquareIcon(
+                ImageToArray(img), IMAGE_TYPE_JPEG, 48, RgbColor{});
+            const auto out = ReadOpaquePng(icon);
+            EXPECT_EQ(boost::gil::const_view(out).width(), 48);
+            EXPECT_EQ(boost::gil::const_view(out).height(), 48);
+        }
+
+        TEST(ImageResizeTest, SquareIconRefusesASizeUnderOnePixel)
+        {
+            boost::gil::rgb8_image_t img(8, 8);
+            MakeRedGreenImage(img);
+            EXPECT_THROW(
+                MakeSquareIcon(ImageToArray(img), IMAGE_TYPE_JPEG, 0, RgbColor{}),
+                std::invalid_argument);
         }
 
         // ---- TIFF: removed in Phase 11 ----

@@ -17,7 +17,23 @@ namespace ImageResize {
         int height = 0;
     };
 
+    struct RgbColor {
+        unsigned char red = 255;
+        unsigned char green = 255;
+        unsigned char blue = 255;
+    };
+
     ImageDimensions GetImageDimensions(const std::vector<char>& srcImage, ImageType imageType);
     std::vector<char> ResizeImage(const std::vector<char>& srcImage, int width, int height, ImageType imageType);
+
+    // A `size` x `size` opaque PNG holding the image, scaled to fit with its
+    // proportions kept and centred, over `background`. For a home-screen icon:
+    // a logo that isn't square must not be stretched, and transparency has to
+    // land on a colour we chose (iOS paints it black). A transparent PNG's
+    // see-through pixels take the background colour before the resize, so its
+    // edges don't pick up a dark fringe. Throws std::invalid_argument for a
+    // `size` under 1 or an image with no pixels.
+    std::vector<char> MakeSquareIcon(
+        const std::vector<char>& srcImage, ImageType imageType, int size, RgbColor background);
 
 }  // namespace ImageResize
