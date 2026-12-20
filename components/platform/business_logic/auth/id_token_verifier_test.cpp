@@ -179,6 +179,25 @@ TEST(IdTokenVerifierTest, TheWrongIssuerIsRefused) {
                 HasSubstr("issuer"));
 }
 
+TEST(IdTokenVerifierTest, AnAlternateIssuerTheProviderAlsoUsesIsAccepted) {
+    Provider provider;
+    IdTokenExpectations expectations = Expectations();
+    expectations.alternateIssuers = { "accounts.google.com" };
+    Json::JsonObject claims = GoodClaims();
+    claims["iss"] = Json::Value("accounts.google.com");
+    EXPECT_NO_THROW(provider.verifier->Verify(
+        provider.signer.SignRs256(Payload(claims)), expectations));
+
+    // Only the ones listed, exactly.
+    claims["iss"] = Json::Value("accounts.google.com.evil.example");
+    EXPECT_THROW(provider.verifier->Verify(
+        provider.signer.SignRs256(Payload(claims)), expectations), IdTokenError);
+    // And without the list, the form without a scheme is refused.
+    claims["iss"] = Json::Value("accounts.google.com");
+    EXPECT_THAT(ErrorOf(provider, provider.signer.SignRs256(Payload(claims))),
+                HasSubstr("issuer"));
+}
+
 TEST(IdTokenVerifierTest, AnOldExpiryIsRefused) {
     Provider provider;
     Json::JsonObject claims = GoodClaims();

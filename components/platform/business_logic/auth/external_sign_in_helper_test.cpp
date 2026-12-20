@@ -439,6 +439,31 @@ TEST(ExternalSignInHelperTest, ATokenFromTheWrongKeyAudienceNonceOrIssuerIsRefus
     });
 }
 
+TEST(ExternalSignInHelperTest, AGoogleTokenWhoseIssuerHasNoSchemeIsAccepted) {
+    WithFixture("SignInHelperGoogleBareIssuer", [](Fixture& f) {
+        // Google's documentation: `iss` is `accounts.google.com` or
+        // `https://accounts.google.com`.
+        Json::JsonObject overrides;
+        overrides["iss"] = Json::Value("accounts.google.com");
+        f.standIn->OverrideClaims(overrides);
+
+        ExternalSignInReturn result = f.Return(f.StartAndSignIn("google", Pat()));
+
+        ASSERT_TRUE(result.ok) << result.error;
+        EXPECT_THAT(result.redirectUrl, StartsWith(std::string(kStudioBase) + "/external-sign-in?code="));
+    });
+}
+
+TEST(ExternalSignInHelperTest, AMicrosoftTokenWithAGoogleStyleIssuerIsRefused) {
+    WithFixture("SignInHelperMicrosoftBareIssuer", [](Fixture& f) {
+        Json::JsonObject overrides;
+        overrides["iss"] = Json::Value("accounts.google.com");
+        f.standIn->OverrideClaims(overrides);
+        ExpectRefusedWithNoCode(
+            f, f.Return(f.StartAndSignIn("microsoft", Pat())), "failed", "iss");
+    });
+}
+
 TEST(ExternalSignInHelperTest, AMicrosoftTokenWithNoTenantOrObjectIdIsRefused) {
     WithFixture("SignInHelperMicrosoftNoOid", [](Fixture& f) {
         Json::JsonObject overrides;

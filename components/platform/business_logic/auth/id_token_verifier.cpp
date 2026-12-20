@@ -340,8 +340,14 @@ VerifiedIdToken IdTokenVerifier::Verify(
         expectedIssuer.replace(placeholder, tenantPlaceholder.size(), tenantId);
     }
     const std::string issuer = StringClaim(claims, "iss");
-    if (issuer.empty() ||
-        !AuthHelper::ConstantTimeEqual(issuer, expectedIssuer)) {
+    bool issuerMatches = !issuer.empty() &&
+        AuthHelper::ConstantTimeEqual(issuer, expectedIssuer);
+    for (const std::string& alternate : expectations.alternateIssuers) {
+        if (!issuer.empty() && AuthHelper::ConstantTimeEqual(issuer, alternate)) {
+            issuerMatches = true;
+        }
+    }
+    if (!issuerMatches) {
         throw IdTokenError("the token's issuer is not the one expected");
     }
     if (expectations.audience.empty() ||

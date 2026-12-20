@@ -27,6 +27,8 @@ constexpr std::string_view kGoogleAuthorizeUrl = "https://accounts.google.com/o/
 constexpr std::string_view kGoogleTokenUrl = "https://oauth2.googleapis.com/token";
 constexpr std::string_view kGoogleKeysUrl = "https://www.googleapis.com/oauth2/v3/certs";
 constexpr std::string_view kGoogleIssuer = "https://accounts.google.com";
+// Google's documentation says `iss` is either form.
+constexpr std::string_view kGoogleIssuerWithoutScheme = "accounts.google.com";
 constexpr std::string_view kMicrosoftAuthorizeUrl =
     "https://login.microsoftonline.com/common/oauth2/v2.0/authorize";
 constexpr std::string_view kMicrosoftTokenUrl =
@@ -177,6 +179,7 @@ ExternalSignInHelper::ProviderEndpoints ExternalSignInHelper::EndpointsFor(
     endpoints.scope = "openid email profile";
     if (provider == DbSchema::kExternalProviderGoogle) {
         endpoints.issuer = std::string(kGoogleIssuer);
+        endpoints.alternateIssuers = { std::string(kGoogleIssuerWithoutScheme) };
     } else {
         endpoints.issuer = std::string(kMicrosoftIssuer);
     }
@@ -409,6 +412,7 @@ ExternalSignInReturn ExternalSignInHelper::Return(
         IdTokenExpectations expectations;
         expectations.audience = endpoints.clientId;
         expectations.issuer = endpoints.issuer;
+        expectations.alternateIssuers = endpoints.alternateIssuers;
         expectations.nonce = nonce;
         VerifiedIdToken verified = VerifierFor(endpoints.keysUrl).Verify(idToken, expectations);
 

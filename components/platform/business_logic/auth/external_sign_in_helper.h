@@ -114,6 +114,7 @@ private:
         std::string tokenUrl;
         std::string keysUrl;
         std::string issuer;
+        std::vector<std::string> alternateIssuers;
         std::string scope;
         std::string clientId;
         std::string clientSecret;

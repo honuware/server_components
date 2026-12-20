@@ -7,6 +7,7 @@
 #include <mutex>
 #include <stdexcept>
 #include <string>
+#include <vector>
 #include <string_view>
 
 #include "util/http/http_client.h"
@@ -35,6 +36,10 @@ struct IdTokenExpectations {
     // contains "{tid}", which is replaced by the token's own `tid` claim
     // (itself checked to be a plain GUID) before the two are compared.
     std::string issuer;
+    // Other issuers the provider also uses for the same tokens (Google's
+    // `iss` is either `https://accounts.google.com` or `accounts.google.com`).
+    // Compared exactly, like `issuer`.
+    std::vector<std::string> alternateIssuers;
     // The nonce the sign-in started with.
     std::string nonce;
     // Seconds since epoch. 0 means now, by Util::NowUs (so the test clock
