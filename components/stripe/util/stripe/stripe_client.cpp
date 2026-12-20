@@ -325,24 +325,31 @@ public:
                 }
             }
 
-            // Reads standing in for the writes the app will make: Stripe lets a
-            // restricted key hold read without write, but not write without
-            // read of the same resource, so a refused read is a certain "no".
+            // The writes the app makes, each sent so that Stripe refuses it for
+            // what is missing or doesn't exist, once it has checked the key may
+            // make it: a key without the permission answers 403, one with it
+            // answers 400 or 404, and nothing is created or changed. (An empty
+            // POST to /customers would create a customer, so Customers and the
+            // PaymentMethods writes name an id that isn't there.) A read
+            // permission proves nothing here: a key may read and not write.
             struct Probe { const char* name; const char* path; };
             const Probe probes[] = {
-                {"Customers", "/customers?limit=1"},
-                {"PaymentIntents", "/payment_intents?limit=1"},
-                {"SetupIntents", "/setup_intents?limit=1"},
-                {"Refunds", "/refunds?limit=1"},
+                {"Customers", "/customers/cus_permission_check"},
+                {"PaymentIntents", "/payment_intents"},
+                {"SetupIntents", "/setup_intents/seti_permission_check/cancel"},
+                {"PaymentMethods", "/payment_methods/pm_permission_check/detach"},
+                {"Refunds", "/refunds"},
             };
             bool all = true;
             for (const Probe& probe : probes) {
                 bool granted = true;
                 try {
-                    Get(probe.path, noRetry);
+                    Post(probe.path, FormBody(), /*idempotencyKey=*/"", noRetry);
                 } catch (const Payments::AuthenticationException& e) {
                     granted = false;
                     if (result.error.empty()) result.error = e.GetDetail();
+                } catch (const Payments::InvalidRequestException&) {
+                    // Refused for what the request lacks: the key may make it.
                 }
                 all = all && granted;
                 result.permissions.push_back({probe.name, granted});

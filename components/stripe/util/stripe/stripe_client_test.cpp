@@ -2,6 +2,8 @@
 
 #include <gtest/gtest.h>
 
+#include <set>
+
 #include "util/http/http_client_test_util.h"
 
 namespace Stripe {
@@ -399,13 +401,76 @@ TEST(StripeClientTest, TestConnectionReadsTheAccountAndChecksEachPermission) {
     EXPECT_TRUE(result.ok);
     EXPECT_EQ(result.accountName, "Knotty Yoga");
     EXPECT_TRUE(result.error.empty());
-    ASSERT_EQ(result.permissions.size(), 4u);
+    ASSERT_EQ(result.permissions.size(), 5u);
     for (const Payments::PermissionCheck& permission : result.permissions) {
         EXPECT_TRUE(permission.granted) << permission.name;
     }
-    // Only reads: nothing a Test connection does can change the account.
+}
+
+TEST(StripeClientTest, TestConnectionProbesTheWritesWithoutCreatingAnything) {
+    Fixture f;
+    f.http->SetResponseHandler([](const Http::HttpRequest& request) {
+        Http::HttpResponse response;
+        if (request.url.find("/account") != std::string::npos) {
+            response.statusCode = 200;
+            response.body = R"({"id":"acct_1"})";
+        } else if (request.url.find("_permission_check") != std::string::npos) {
+            response.statusCode = 404;
+            response.body = R"({"error":{"type":"invalid_request_error","code":"resource_missing",
+                "message":"No such object."}})";
+        } else {
+            response.statusCode = 400;
+            response.body = R"({"error":{"type":"invalid_request_error","code":"parameter_missing",
+                "message":"Missing required param."}})";
+        }
+        return response;
+    });
+
+    Payments::ConnectionResult result = f.client->TestConnection();
+    EXPECT_TRUE(result.ok);
+
+    // Each permission is tried with a write, since a key may read what it
+    // cannot write; and none of them can create anything: the ones with no
+    // required field name an id that does not exist.
+    std::set<std::string> posted;
     for (const Http::HttpRequest& request : f.http->GetRequests()) {
-        EXPECT_EQ(request.method, "GET");
+        if (request.url.find("/account") != std::string::npos) continue;
+        EXPECT_EQ(request.method, "POST") << request.url;
+        EXPECT_TRUE(request.body.empty()) << request.url;
+        posted.insert(request.url.substr(request.url.find("/v1") + 3));
+    }
+    EXPECT_TRUE(posted.count("/customers/cus_permission_check"));
+    EXPECT_TRUE(posted.count("/payment_intents"));
+    EXPECT_TRUE(posted.count("/setup_intents/seti_permission_check/cancel"));
+    EXPECT_TRUE(posted.count("/payment_methods/pm_permission_check/detach"));
+    EXPECT_TRUE(posted.count("/refunds"));
+    EXPECT_FALSE(posted.count("/customers"));
+}
+
+TEST(StripeClientTest, TestConnectionFailsAKeyThatCanReadButNotWrite) {
+    Fixture f;
+    f.http->SetResponseHandler([](const Http::HttpRequest& request) {
+        Http::HttpResponse response;
+        if (request.method == "GET") {
+            // Read on everything: every GET answers.
+            response.statusCode = 200;
+            response.body = request.url.find("/account") != std::string::npos
+                ? R"({"id":"acct_1"})" : R"({"data":[]})";
+        } else {
+            response.statusCode = 403;
+            response.body = R"({"error":{"type":"invalid_request_error",
+                "message":"The provided key 'rk_live_****' does not have the required permissions for this endpoint."}})";
+        }
+        return response;
+    });
+
+    Payments::ConnectionResult result = f.client->TestConnection();
+
+    EXPECT_FALSE(result.ok);
+    EXPECT_TRUE(Contains(result.error, "required permissions"));
+    ASSERT_EQ(result.permissions.size(), 5u);
+    for (const Payments::PermissionCheck& permission : result.permissions) {
+        EXPECT_FALSE(permission.granted) << permission.name;
     }
 }
 
@@ -431,10 +496,10 @@ TEST(StripeClientTest, TestConnectionListsWhichPermissionsARestrictedKeyLacks) {
             response.body = R"({"error":{"type":"invalid_request_error",
                 "message":"The provided key 'rk_test_****' does not have the required permissions for this endpoint."}})";
         } else {
-            response.statusCode = 200;
+            response.statusCode = request.url.find("/account") != std::string::npos ? 200 : 400;
             response.body = request.url.find("/account") != std::string::npos
                 ? R"({"id":"acct_1","business_profile":{"name":"Knotty Yoga LLC"}})"
-                : R"({"data":[]})";
+                : R"({"error":{"type":"invalid_request_error","code":"parameter_missing","message":"Missing."}})";
         }
         return response;
     });
@@ -444,7 +509,7 @@ TEST(StripeClientTest, TestConnectionListsWhichPermissionsARestrictedKeyLacks) {
     EXPECT_FALSE(result.ok);
     EXPECT_EQ(result.accountName, "Knotty Yoga LLC");
     EXPECT_TRUE(Contains(result.error, "required permissions"));
-    ASSERT_EQ(result.permissions.size(), 4u);
+    ASSERT_EQ(result.permissions.size(), 5u);
     for (const Payments::PermissionCheck& permission : result.permissions) {
         const bool lacks = permission.name == "Refunds" || permission.name == "SetupIntents";
         EXPECT_EQ(permission.granted, !lacks) << permission.name;
@@ -460,15 +525,15 @@ TEST(StripeClientTest, TestConnectionGoesOnWhenARestrictedKeyCannotReadTheAccoun
             response.body = R"({"error":{"type":"invalid_request_error",
                 "message":"This key does not have the required permissions to read the account."}})";
         } else {
-            response.statusCode = 200;
-            response.body = R"({"data":[]})";
+            response.statusCode = 400;
+            response.body = R"({"error":{"type":"invalid_request_error","code":"parameter_missing","message":"Missing."}})";
         }
         return response;
     });
     Payments::ConnectionResult result = f.client->TestConnection();
     EXPECT_TRUE(result.ok);
     EXPECT_TRUE(result.accountName.empty());
-    EXPECT_EQ(result.permissions.size(), 4u);
+    EXPECT_EQ(result.permissions.size(), 5u);
 }
 
 TEST(StripeClientTest, TestConnectionSaysWhenStripeCannotBeReached) {
