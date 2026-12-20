@@ -53,8 +53,10 @@ public:
     // What VerifyWebhook answers. True until a test says otherwise.
     void SetWebhooksVerify(bool verifies) { webhooksVerify_ = verifies; }
 
-    // PayPal's sandbox card number that is declined at capture.
-    static constexpr const char* kDeclinedCard = "4000000000000002";
+    // The value PayPal's sandbox takes in a `PayPal-Mock-Response` header to
+    // answer a request as a declined card (its negative-testing trigger): the
+    // walkthrough's declined renewal.
+    static constexpr const char* kDeclineMockResponse = R"({"mock_application_codes":"INSTRUMENT_DECLINED"})";
 
 private:
     std::vector<CreateOrderArgs> createOrderCalls_;

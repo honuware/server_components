@@ -2,6 +2,8 @@
 
 #include <gtest/gtest.h>
 
+#include <string>
+
 namespace PayPal {
 namespace Test {
 namespace {
@@ -45,6 +47,10 @@ TEST(TestPayPalClientTest, ADeclineIsAPaymentDeclinedException) {
     client.QueueCardDeclined();
     EXPECT_THROW(client.CreatePayment("ORDER1", 100, "USD", "k", "", "", Payments::RetryPolicy::Default(), false),
                  Payments::PaymentDeclinedException);
+}
+
+TEST(TestPayPalClientTest, NamesTheSandboxDeclineTrigger) {
+    EXPECT_NE(std::string(TestPayPalClient::kDeclineMockResponse).find("INSTRUMENT_DECLINED"), std::string::npos);
 }
 
 TEST(TestPayPalClientTest, IdsLookLikePayPalsNotStripes) {
