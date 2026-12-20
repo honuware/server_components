@@ -118,10 +118,12 @@ struct PaymentResult {
     // confirm with their bank. That one is not paid: the caller gives
     // clientSecret to the browser and waits for the processor to confirm.
     std::string status;
-    std::string clientSecret;
     int64_t amountCents = 0;
     std::string currency;
     std::string rawJson;
+    // Set with REQUIRES_ACTION. Last, so the brace initialisers that fill the
+    // other five in order still compile.
+    std::string clientSecret;
 };
 
 struct RefundResult {
