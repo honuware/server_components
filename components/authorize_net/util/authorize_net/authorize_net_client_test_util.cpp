@@ -10,8 +10,10 @@ Payments::Test::IdPrefixes AuthorizeNetIdPrefixes() {
     prefixes.payment = "60000";
     prefixes.customer = "50000";
     prefixes.setup = "";
-    // The card's id carries its customer profile: 50000, then the payment profile.
-    prefixes.card = "50001:7000";
+    // The card's id carries the customer profile it was saved for, then the
+    // payment profile: `500001:70001`.
+    prefixes.card = "7000";
+    prefixes.cardCustomerSeparator = ":";
     prefixes.refund = "61000";
     return prefixes;
 }

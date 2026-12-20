@@ -70,6 +70,9 @@ CardResult TestProcessorClient::CreateCard(
     if (!createCardResponses_.empty()) return Pop(createCardResponses_);
     CardResult result;
     result.cardId = idPrefixes_.card + std::to_string(createCardCalls_.size());
+    if (!idPrefixes_.cardCustomerSeparator.empty()) {
+        result.cardId = customerId + idPrefixes_.cardCustomerSeparator + result.cardId;
+    }
     result.brand = "VISA";
     result.last4 = "4242";
     result.expMonth = 12;

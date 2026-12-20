@@ -56,6 +56,9 @@ struct IdPrefixes {
     std::string customer = "test_customer_";
     std::string setup = "test_setup_";
     std::string card = "test_card_";
+    // When not empty, a card's id is the id of the customer it was saved for,
+    // this, then `card` and a count (Authorize.Net's `<customer>:<card>`).
+    std::string cardCustomerSeparator;
     std::string refund = "test_refund_";
 };
 

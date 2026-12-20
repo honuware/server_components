@@ -28,6 +28,16 @@ TEST(AuthorizeNetTestClientTest, ASavedCardsIdCarriesItsCustomerProfile) {
     EXPECT_NE(card.cardId.find(':'), std::string::npos);
 }
 
+TEST(AuthorizeNetTestClientTest, ASavedCardsIdNamesTheCustomerTheDoubleMade) {
+    TestAuthorizeNetClient client;
+    const std::string customerId =
+        client.CreateCustomer("k1", "ada@example.test", "Ada", "Lovelace").customerId;
+    Payments::CardResult card = client.CreateCard("k2", "nonce", customerId);
+    // What the real client's ResolveSavedCard splits and checks against the customer.
+    EXPECT_EQ(card.cardId.substr(0, card.cardId.find(':')), customerId);
+    EXPECT_NE(card.cardId.find(':'), std::string::npos);
+}
+
 TEST(AuthorizeNetTestClientTest, NamesTheSandboxDeclineZip) {
     EXPECT_STREQ(TestAuthorizeNetClient::kDeclinedZip, "46282");
 }
