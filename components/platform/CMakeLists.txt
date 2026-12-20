@@ -27,6 +27,8 @@ add_subdirectory(business_logic/auth)
 add_subdirectory(business_logic/branding)
 add_subdirectory(business_logic/images)
 add_subdirectory(business_logic/migration)
+# Phase 13.3: a studio's payment processor, mode and keys, in config_secrets.
+add_subdirectory(business_logic/payments)
 # H13: the framework's scheduled jobs (cleanups + the admin-alerts digest).
 add_subdirectory(business_logic/scheduled_jobs)
 # Multi-tenancy control plane (tenancy plan Phase 1): control-DB access +

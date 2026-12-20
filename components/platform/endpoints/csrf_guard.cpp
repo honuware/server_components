@@ -23,13 +23,19 @@ constexpr std::string_view kCsrfHeaderName = "X-CSRF-Token";
 // is safe for the same reason as register/verify: a forged forgot_password
 // can only mail a link to the address's own inbox (and is capped), and a
 // forged reset_password would need the secret from that mail.
-constexpr std::array<std::string_view, 6> kBootstrapPaths = {
+//
+// Phase 13.2: /api/stripe/webhook is called by Stripe's servers, which have no
+// session and no cookie. It is authenticated by its Stripe-Signature (an HMAC
+// of the body under the studio's webhook secret), which a forged request
+// cannot produce, so the CSRF check has nothing left to add.
+constexpr std::array<std::string_view, 7> kBootstrapPaths = {
     "/api/login",
     "/api/register",
     "/api/remember",
     "/api/verify",
     "/api/forgot_password",
     "/api/reset_password",
+    "/api/stripe/webhook",
 };
 
 constexpr std::chrono::minutes kRejectLogThrottle{1};

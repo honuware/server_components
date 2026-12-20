@@ -20,6 +20,8 @@
 #include "endpoints/site_info.h"
 #include "endpoints/page_route.h"
 #include "endpoints/get_page_head.h"
+#include "endpoints/get_payment_config.h"
+#include "endpoints/post_stripe_webhook.h"
 #include "endpoints/robots_and_sitemap.h"
 #include "endpoints/site_font_face.h"
 #include "endpoints/site_asset.h"
@@ -109,6 +111,10 @@ void RegisterFrameworkEndpoints() {
     // Beta feedback 13.1 — the page's tags for the browser, robots.txt and
     // sitemap.xml.
     anchor = reinterpret_cast<AnchorFunc>(&GetPageHead);
+    // Phase 13: the browser's half of payments comes from the server, and
+    // Stripe's webhook comes in.
+    anchor = reinterpret_cast<AnchorFunc>(&GetPaymentConfig);
+    anchor = reinterpret_cast<AnchorFunc>(&PostStripeWebhook);
     anchor = reinterpret_cast<AnchorFunc>(&GetRobotsTxt);
     anchor = reinterpret_cast<AnchorFunc>(&GetSiteFontFace);
     anchor = reinterpret_cast<AnchorFunc>(&GetManageSiteTheme);
