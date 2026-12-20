@@ -26,11 +26,17 @@ struct TableRule {
     // true, such as a default card. When the kept account has a row with it
     // true, the moved rows are set false, so the kept account's choice stays.
     std::string keepKeptFlagColumn;
+    // The column that says whose row it is, for the flag above. A table can
+    // have other columns that point at a person (who added the card, who
+    // refunded the purchase); the flag is only looked at and cleared through
+    // this one.
+    std::string flagOwnerColumn = "person_id";
 };
 
 // The rules for a database's tables, by table name. A framework table's rule is
 // here already (Framework()); an application adds its own for the tables it
-// owns. A rule applies to every column of the table that points at a person.
+// owns. A rule applies to every column of the table that points at a person, except
+// that a flag is kept through its owner column alone.
 class PersonMergeRules {
 public:
     // The framework's own tables that point at a person: sign-in state is
@@ -42,7 +48,9 @@ public:
     PersonMergeRules& MoveRows(std::string_view tableName);
     PersonMergeRules& DeleteRows(std::string_view tableName);
     PersonMergeRules& MoveRowsKeepingKeptFlag(
-        std::string_view tableName, std::string_view flagColumn);
+        std::string_view tableName,
+        std::string_view flagColumn,
+        std::string_view ownerColumn = "person_id");
 
     // Adds every rule of `other`, replacing a rule for the same table.
     PersonMergeRules& Add(const PersonMergeRules& other);

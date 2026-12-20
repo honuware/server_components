@@ -175,6 +175,25 @@ std::vector<PersonColumn> PersonMergeHelper::ListPersonColumns(Transaction& tran
             ColumnProblem(rules_, column.tableName, column.columnName, indexes->second);
         result.push_back(std::move(personColumn));
     }
+    // A flag rule whose owner column isn't one of the table's person columns
+    // would never be applied, and the kept account's default would be lost
+    // without a word: the table needs its rule fixed.
+    for (PersonColumn& personColumn : result) {
+        const TableRule rule = rules_.RuleFor(personColumn.tableName);
+        if (!personColumn.problem.empty() || rule.keepKeptFlagColumn.empty()) {
+            continue;
+        }
+        const bool ownerIsAPersonColumn = std::any_of(
+            result.begin(), result.end(), [&](const PersonColumn& other) {
+                return other.tableName == personColumn.tableName &&
+                    other.columnName == rule.flagOwnerColumn;
+            });
+        if (!ownerIsAPersonColumn) {
+            personColumn.problem = "Table " + personColumn.tableName + " keeps the flag " +
+                rule.keepKeptFlagColumn + " by " + rule.flagOwnerColumn +
+                ", which is not a column of it that points at a person: fix its rule";
+        }
+    }
     return result;
 }
 
@@ -320,7 +339,7 @@ MergeResult PersonMergeHelper::Plan(
                         { kept, duplicate });
                 }
             }
-            if (!rule.keepKeptFlagColumn.empty()) {
+            if (!rule.keepKeptFlagColumn.empty() && column.columnName == rule.flagOwnerColumn) {
                 const std::string flag = Quote(rule.keepKeptFlagColumn);
                 const bool keptHasFlag = Count(
                     transaction,

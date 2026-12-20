@@ -282,6 +282,74 @@ TEST(PersonMergeHelperTest, TheKeptAccountsDefaultCardStaysTheDefault) {
     });
 }
 
+// A card has an owner (person_id) and someone who added it (added_by_person_id),
+// both pointing at a person. The default flag is the owner's: the kept
+// account's own default card says nothing about a card it only added for
+// somebody else.
+TEST(PersonMergeHelperTest, TheDefaultFlagIsKeptThroughTheOwnerColumnAlone) {
+    TestDatabaseUtil testDb;
+    testDb.RunInTransaction("MergeFlagOwner", [&](Transaction& transaction) {
+        transaction.RunSqlStatement(
+            "CREATE TABLE merge_test_added_cards (id bigserial PRIMARY KEY, "
+            "person_id bigint NOT NULL REFERENCES people(id), "
+            "added_by_person_id bigint NOT NULL REFERENCES people(id), "
+            "is_default boolean NOT NULL DEFAULT false)");
+        Fixture people = MakeTwoPeople(transaction, testDb);
+        TableHelpers::People peopleTable(testDb.GetDatabaseHelper());
+        const int64_t customer = peopleTable.AddPerson(
+            transaction, "customer@example.com", "Cass", "Customer", "hash-customer");
+        const int64_t otherCustomer = peopleTable.AddPerson(
+            transaction, "other@example.com", "Otto", "Other", "hash-other");
+        // The customer's default card, added by the duplicate; and another
+        // customer's default card, added by the kept account.
+        transaction.RunSqlStatement(
+            "INSERT INTO merge_test_added_cards (person_id, added_by_person_id, is_default) VALUES "
+            "($1::bigint, $2::bigint, true), ($3::bigint, $4::bigint, true)",
+            std::to_string(customer), std::to_string(people.duplicate),
+            std::to_string(otherCustomer), std::to_string(people.kept));
+        PersonMergeRules rules = PersonMergeRules::Framework();
+        rules.MoveRowsKeepingKeptFlag("merge_test_added_cards", "is_default");
+        PersonMergeHelper helper(testDb.GetDatabaseHelper(), rules);
+
+        MergeResult preview = helper.Preview(transaction, people.kept, people.duplicate);
+        MergeResult result = helper.Merge(transaction, people.kept, people.duplicate, std::nullopt);
+
+        ASSERT_TRUE(preview.Ok()) << preview.message;
+        ASSERT_TRUE(result.Ok()) << result.message;
+        EXPECT_EQ(transaction.RunSqlStatementReturningOneValue(
+                      "SELECT count(*) FROM merge_test_added_cards WHERE is_default"),
+                  "2");
+        for (const MergeResult* each : { &preview, &result }) {
+            for (const TableChange& change : each->tables) {
+                EXPECT_EQ(change.flagsCleared, 0) << change.tableName << "." << change.columnName;
+            }
+        }
+        EXPECT_EQ(transaction.RunSqlStatementReturningOneValue(
+                      "SELECT count(*) FROM merge_test_added_cards WHERE added_by_person_id = $1::bigint",
+                      std::to_string(people.kept)),
+                  "2");
+    });
+}
+
+TEST(PersonMergeHelperTest, AFlagRuleWhoseOwnerColumnIsNotAPersonColumnStopsTheMerge) {
+    TestDatabaseUtil testDb;
+    testDb.RunInTransaction("MergeFlagOwnerMissing", [&](Transaction& transaction) {
+        MakeTables(transaction);
+        Fixture people = MakeTwoPeople(transaction, testDb);
+        AddCard(transaction, people.kept, "1111", true);
+        AddCard(transaction, people.duplicate, "2222", true);
+        PersonMergeRules rules = PersonMergeRules::Framework();
+        rules.MoveRowsKeepingKeptFlag("merge_test_cards", "is_default", "owner_id");
+        PersonMergeHelper helper(testDb.GetDatabaseHelper(), rules);
+
+        MergeResult result = helper.Merge(transaction, people.kept, people.duplicate, std::nullopt);
+
+        EXPECT_FALSE(result.Ok());
+        EXPECT_EQ(result.problem, MergeProblem::TableNeedsARule);
+        EXPECT_EQ(CountRows(transaction, "merge_test_cards", people.duplicate), 1);
+    });
+}
+
 // A unique index that carries a column along (INCLUDE) is unique on its key
 // columns alone: the duplicate's row is dropped whatever the carried column holds.
 TEST(PersonMergeHelperTest, ACoveringUniqueIndexIsUniqueOnItsKeyColumnsAlone) {

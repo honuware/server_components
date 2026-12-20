@@ -35,8 +35,9 @@ PersonMergeRules& PersonMergeRules::DeleteRows(std::string_view tableName) {
 }
 
 PersonMergeRules& PersonMergeRules::MoveRowsKeepingKeptFlag(
-    std::string_view tableName, std::string_view flagColumn) {
-    rules_[std::string(tableName)] = TableRule{ RowAction::Move, std::string(flagColumn) };
+    std::string_view tableName, std::string_view flagColumn, std::string_view ownerColumn) {
+    rules_[std::string(tableName)] =
+        TableRule{ RowAction::Move, std::string(flagColumn), std::string(ownerColumn) };
     return *this;
 }
 
