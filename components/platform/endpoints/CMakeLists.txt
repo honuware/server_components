@@ -32,6 +32,8 @@ target_sources(honuware_platform
     get_page_head.cpp
     robots_and_sitemap.h
     robots_and_sitemap.cpp
+    web_manifest.h
+    web_manifest.cpp
     site_font_face.h
     site_font_face.cpp
     manage_site_theme.h
@@ -161,6 +163,7 @@ target_sources(${HONUWARE_TESTS_TARGET}
     page_route_test.cpp
     get_page_head_test.cpp
     robots_and_sitemap_test.cpp
+    web_manifest_test.cpp
     site_font_face_test.cpp
     manage_site_theme_test.cpp
     manage_site_fonts_test.cpp

@@ -21,6 +21,7 @@
 #include "endpoints/page_route.h"
 #include "endpoints/get_page_head.h"
 #include "endpoints/robots_and_sitemap.h"
+#include "endpoints/web_manifest.h"
 #include "endpoints/site_font_face.h"
 #include "endpoints/site_asset.h"
 #include "endpoints/manage_site_theme.h"
@@ -110,6 +111,7 @@ void RegisterFrameworkEndpoints() {
     // sitemap.xml.
     anchor = reinterpret_cast<AnchorFunc>(&GetPageHead);
     anchor = reinterpret_cast<AnchorFunc>(&GetRobotsTxt);
+    anchor = reinterpret_cast<AnchorFunc>(&GetWebManifest);
     anchor = reinterpret_cast<AnchorFunc>(&GetSiteFontFace);
     anchor = reinterpret_cast<AnchorFunc>(&GetManageSiteTheme);
     anchor = reinterpret_cast<AnchorFunc>(&PutManageSiteTheme);
