@@ -25,6 +25,23 @@ ProcessorKeys SquareKeys() {
     };
 }
 
+ProcessorKeys PayPalKeys() {
+    return {
+        {KeyField::PayPalClientId, "AYPAYPALCLIENTIDVALUE"},
+        {KeyField::PayPalClientSecret, "EPAYPALCLIENTSECRETVALUE"},
+        {KeyField::PayPalWebhookId, "WEBHOOKIDVALUE12345"},
+    };
+}
+
+ProcessorKeys AuthorizeNetKeys() {
+    return {
+        {KeyField::AuthorizeNetApiLoginId, "LOGINID5Kx"},
+        {KeyField::AuthorizeNetTransactionKey, "TRANSACTIONKEY9988"},
+        {KeyField::AuthorizeNetClientKey, "PUBLICCLIENTKEYVALUE"},
+        {KeyField::AuthorizeNetSignatureKey, "ABCDEF0123456789ABCDEF0123456789"},
+    };
+}
+
 TEST(ProcessorSettingsTest, EachProcessorListsItsOwnKeysInOrder) {
     const auto& square = KeyFieldsFor(Processor::Square);
     ASSERT_EQ(square.size(), 3u);
@@ -159,6 +176,154 @@ TEST(ProcessorSettingsTest, KeyShapeCatchesKeysInTheWrongBox) {
     EXPECT_EQ(CheckKeyShape(Mode::Test, KeyField::StripeWebhookSecret, "whsec_abc"), "");
     EXPECT_FALSE(CheckKeyShape(Mode::Test, KeyField::SquareAccessToken, "").empty());
     EXPECT_EQ(CheckKeyShape(Mode::Live, KeyField::SquareAccessToken, "EAAAx"), "");
+}
+
+// ---- Phase 26: PayPal and Authorize.Net ----------------------------------
+
+TEST(ProcessorSettingsTest, PayPalAndAuthorizeNetListTheKeysThePlanNames) {
+    const auto& paypal = KeyFieldsFor(Processor::PayPal);
+    ASSERT_EQ(paypal.size(), 3u);
+    EXPECT_EQ(paypal[0].id, "client_id");
+    EXPECT_EQ(paypal[1].id, "client_secret");
+    EXPECT_EQ(paypal[2].id, "webhook_id");
+
+    const auto& authorizeNet = KeyFieldsFor(Processor::AuthorizeNet);
+    ASSERT_EQ(authorizeNet.size(), 4u);
+    EXPECT_EQ(authorizeNet[0].id, "api_login_id");
+    EXPECT_EQ(authorizeNet[1].id, "transaction_key");
+    EXPECT_EQ(authorizeNet[2].id, "client_key");
+    EXPECT_EQ(authorizeNet[3].id, "signature_key");
+}
+
+TEST(ProcessorSettingsTest, OnlyTheBrowsersKeysArePublicOnPayPalAndAuthorizeNet) {
+    EXPECT_FALSE(GetKeyFieldInfo(KeyField::PayPalClientId).secret);
+    EXPECT_TRUE(GetKeyFieldInfo(KeyField::PayPalClientSecret).secret);
+    EXPECT_TRUE(GetKeyFieldInfo(KeyField::PayPalWebhookId).secret);
+    EXPECT_FALSE(GetKeyFieldInfo(KeyField::AuthorizeNetApiLoginId).secret);
+    EXPECT_TRUE(GetKeyFieldInfo(KeyField::AuthorizeNetTransactionKey).secret);
+    EXPECT_FALSE(GetKeyFieldInfo(KeyField::AuthorizeNetClientKey).secret);
+    EXPECT_TRUE(GetKeyFieldInfo(KeyField::AuthorizeNetSignatureKey).secret);
+}
+
+TEST(ProcessorSettingsTest, AStudioMissingAKeyHasNotGotAllOfThatProcessorsKeys) {
+    for (KeyField field : {KeyField::PayPalClientId, KeyField::PayPalClientSecret, KeyField::PayPalWebhookId}) {
+        ProcessorKeys keys = PayPalKeys();
+        EXPECT_TRUE(HasAllKeys(Processor::PayPal, keys));
+        keys.erase(field);
+        EXPECT_FALSE(HasAllKeys(Processor::PayPal, keys));
+        keys[field] = "";
+        EXPECT_FALSE(HasAllKeys(Processor::PayPal, keys));
+    }
+    for (KeyField field : {KeyField::AuthorizeNetApiLoginId, KeyField::AuthorizeNetTransactionKey,
+                           KeyField::AuthorizeNetClientKey, KeyField::AuthorizeNetSignatureKey}) {
+        ProcessorKeys keys = AuthorizeNetKeys();
+        EXPECT_TRUE(HasAllKeys(Processor::AuthorizeNet, keys));
+        keys.erase(field);
+        EXPECT_FALSE(HasAllKeys(Processor::AuthorizeNet, keys));
+    }
+    // One processor's keys never satisfy another's.
+    EXPECT_FALSE(HasAllKeys(Processor::PayPal, AuthorizeNetKeys()));
+    EXPECT_FALSE(HasAllKeys(Processor::AuthorizeNet, PayPalKeys()));
+}
+
+TEST(ProcessorSettingsTest, ParseKeyFieldForPayPalAndAuthorizeNet) {
+    EXPECT_EQ(ParseKeyField(Processor::PayPal, "client_secret"), KeyField::PayPalClientSecret);
+    EXPECT_EQ(ParseKeyField(Processor::AuthorizeNet, "signature_key"), KeyField::AuthorizeNetSignatureKey);
+    EXPECT_FALSE(ParseKeyField(Processor::PayPal, "signature_key").has_value());
+    EXPECT_FALSE(ParseKeyField(Processor::AuthorizeNet, "client_secret").has_value());
+}
+
+TEST(ProcessorSettingsTest, PayPalConfigHasTheClientIdAndNoSecret) {
+    for (Mode mode : {Mode::Test, Mode::Live}) {
+        Json::Value config = BuildPaymentConfigJson({Processor::PayPal, mode}, PayPalKeys());
+        EXPECT_EQ(config["processor"].Get<std::string>(), "paypal");
+        EXPECT_EQ(config["client_id"].Get<std::string>(), "AYPAYPALCLIENTIDVALUE");
+        EXPECT_EQ(config["script_url"].Get<std::string>(), "https://www.paypal.com/sdk/js");
+        const std::string body = config.ToString();
+        EXPECT_FALSE(Contains(body, "PAYPALCLIENTSECRETVALUE")) << body;
+        EXPECT_FALSE(Contains(body, "WEBHOOKIDVALUE12345")) << body;
+        EXPECT_FALSE(Contains(body, "client_secret")) << body;
+        EXPECT_FALSE(Contains(body, "webhook_id")) << body;
+    }
+}
+
+TEST(ProcessorSettingsTest, AuthorizeNetConfigHasItsPublicKeysAndTheModesScript) {
+    Json::Value test = BuildPaymentConfigJson({Processor::AuthorizeNet, Mode::Test}, AuthorizeNetKeys());
+    EXPECT_EQ(test["api_login_id"].Get<std::string>(), "LOGINID5Kx");
+    EXPECT_EQ(test["client_key"].Get<std::string>(), "PUBLICCLIENTKEYVALUE");
+    EXPECT_EQ(test["script_url"].Get<std::string>(), "https://jstest.authorize.net/v3/AcceptUI.js");
+
+    Json::Value live = BuildPaymentConfigJson({Processor::AuthorizeNet, Mode::Live}, AuthorizeNetKeys());
+    EXPECT_EQ(live["script_url"].Get<std::string>(), "https://js.authorize.net/v3/AcceptUI.js");
+
+    for (const Json::Value* config : {&test, &live}) {
+        const std::string body = config->ToString();
+        EXPECT_FALSE(Contains(body, "TRANSACTIONKEY9988")) << body;
+        EXPECT_FALSE(Contains(body, "ABCDEF0123456789")) << body;
+        EXPECT_FALSE(Contains(body, "transaction_key")) << body;
+        EXPECT_FALSE(Contains(body, "signature_key")) << body;
+    }
+}
+
+TEST(ProcessorSettingsTest, EveryProcessorsConfigIsFreeOfEveryOthersSecrets) {
+    ProcessorKeys everything = StripeKeys();
+    for (const auto& keys : {SquareKeys(), PayPalKeys(), AuthorizeNetKeys()}) {
+        for (const auto& [field, value] : keys) everything[field] = value;
+    }
+    for (Processor processor : {Processor::Square, Processor::Stripe, Processor::PayPal, Processor::AuthorizeNet}) {
+        for (Mode mode : {Mode::Test, Mode::Live}) {
+            const std::string body = BuildPaymentConfigJson({processor, mode}, everything).ToString();
+            for (const auto& [field, value] : everything) {
+                if (GetKeyFieldInfo(field).secret) {
+                    EXPECT_FALSE(Contains(body, value)) << DescribeProcessorMode({processor, mode}) << " leaked " << value;
+                }
+            }
+        }
+    }
+}
+
+TEST(ProcessorSettingsTest, PayPalAndAuthorizeNetCspNamesOnlyTheirOwnAddresses) {
+    CspSources paypal = CspSourcesFor({Processor::PayPal, Mode::Live});
+    EXPECT_FALSE(paypal.script.empty());
+    EXPECT_FALSE(paypal.frame.empty());
+    CspSources authorizeNetLive = CspSourcesFor({Processor::AuthorizeNet, Mode::Live});
+    CspSources authorizeNetTest = CspSourcesFor({Processor::AuthorizeNet, Mode::Test});
+    for (const CspSources* sources : {&paypal, &authorizeNetLive, &authorizeNetTest}) {
+        for (const auto* list : {&sources->script, &sources->frame, &sources->connect, &sources->style, &sources->font}) {
+            for (const std::string& address : *list) {
+                EXPECT_FALSE(Contains(address, "square")) << address;
+                EXPECT_FALSE(Contains(address, "stripe")) << address;
+            }
+        }
+    }
+    // Live never trusts Authorize.Net's sandbox, and the sandbox never its live site.
+    for (const auto* list : {&authorizeNetLive.script, &authorizeNetLive.frame, &authorizeNetLive.connect}) {
+        for (const std::string& address : *list) {
+            EXPECT_FALSE(Contains(address, "test")) << address;
+            EXPECT_TRUE(Contains(address, "authorize.net")) << address;
+        }
+    }
+    for (const auto* list : {&authorizeNetTest.script, &authorizeNetTest.frame, &authorizeNetTest.connect}) {
+        for (const std::string& address : *list) EXPECT_TRUE(Contains(address, "test")) << address;
+    }
+    // Stripe and Square no longer share anything with the new two.
+    CspSources stripe = CspSourcesFor({Processor::Stripe, Mode::Live});
+    for (const std::string& address : stripe.script) {
+        EXPECT_FALSE(Contains(address, "paypal")) << address;
+        EXPECT_FALSE(Contains(address, "authorize")) << address;
+    }
+}
+
+TEST(ProcessorSettingsTest, PayPalAndAuthorizeNetKeyShapes) {
+    EXPECT_EQ(CheckKeyShape(Mode::Test, KeyField::PayPalClientId, "AYPAYPALCLIENTIDVALUE"), "");
+    EXPECT_FALSE(CheckKeyShape(Mode::Test, KeyField::PayPalClientId, "").empty());
+    EXPECT_TRUE(Contains(CheckKeyShape(Mode::Live, KeyField::PayPalClientSecret, "two words"), "space"));
+    EXPECT_TRUE(Contains(CheckKeyShape(Mode::Live, KeyField::PayPalWebhookId, "line\nbreak"), "line break"));
+    EXPECT_EQ(CheckKeyShape(Mode::Live, KeyField::AuthorizeNetTransactionKey, "TRANSACTIONKEY9988"), "");
+    EXPECT_FALSE(CheckKeyShape(Mode::Live, KeyField::AuthorizeNetClientKey, " ").empty());
+    EXPECT_EQ(CheckKeyShape(Mode::Test, KeyField::AuthorizeNetSignatureKey, "ABCDEF0123456789abcdef"), "");
+    EXPECT_TRUE(Contains(CheckKeyShape(Mode::Test, KeyField::AuthorizeNetSignatureKey, "not hex!"), "0-9"));
+    EXPECT_FALSE(CheckKeyShape(Mode::Test, KeyField::AuthorizeNetSignatureKey, "").empty());
 }
 
 }  // namespace

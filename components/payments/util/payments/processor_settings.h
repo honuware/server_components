@@ -20,7 +20,9 @@ namespace Payments {
 
 // One box on the Payments page. Square's are the application ID, location ID
 // and access token; Stripe's the publishable key, the secret (or restricted)
-// key, and the webhook secret.
+// key, and the webhook secret; PayPal's the client ID, client secret and
+// webhook ID; Authorize.Net's the API login ID, transaction key, public client
+// key and signature key.
 enum class KeyField {
     SquareApplicationId,
     SquareLocationId,
@@ -28,6 +30,14 @@ enum class KeyField {
     StripePublishableKey,
     StripeSecretKey,
     StripeWebhookSecret,
+    // Phase 26 (VAMP parity G19).
+    PayPalClientId,
+    PayPalClientSecret,
+    PayPalWebhookId,
+    AuthorizeNetApiLoginId,
+    AuthorizeNetTransactionKey,
+    AuthorizeNetClientKey,
+    AuthorizeNetSignatureKey,
 };
 
 struct KeyFieldInfo {
@@ -66,7 +76,8 @@ std::string CheckKeyShape(Mode mode, KeyField field, std::string_view value);
 // reach it.
 Json::Value BuildPaymentConfigJson(const ProcessorMode& current, const ProcessorKeys& keys);
 
-// The processor's browser script (Square's Web Payments SDK, Stripe.js).
+// The processor's browser script (Square's Web Payments SDK, Stripe.js,
+// PayPal's JS SDK, Authorize.Net's AcceptUI).
 std::string ScriptUrlFor(const ProcessorMode& processorMode);
 
 // What the page's Content-Security-Policy must allow for ONE processor's card

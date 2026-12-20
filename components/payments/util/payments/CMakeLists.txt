@@ -6,6 +6,8 @@ target_sources(honuware_payments
     processor_client.cpp
     processor_clients.h
     processor_clients.cpp
+    decimal_amount.h
+    decimal_amount.cpp
     processor_settings.h
     processor_settings.cpp
 )
@@ -23,6 +25,7 @@ target_sources(${HONUWARE_TESTS_TARGET}
     processor_clients_test.cpp
     processor_client_test_util_test.cpp
     processor_settings_test.cpp
+    decimal_amount_test.cpp
 )
 
 target_link_libraries(honuware_payments PUBLIC honuware_foundation)
