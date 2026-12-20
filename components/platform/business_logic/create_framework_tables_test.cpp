@@ -179,12 +179,13 @@ TEST(CreateFrameworkTablesTest, PopulateFrameworkTablesSeedsBaseline) {
                     std::string(DbSchema::kPeopleTable)),
                 "1");
 
-            // Security redactions present (people.password_hash + the other 5;
-            // device_tokens.previous_secret_hash joined in Beta feedback 11.3).
+            // Security redactions present (people.password_hash + the other 6;
+            // device_tokens.previous_secret_hash joined in Beta feedback 11.3;
+            // external_login_codes.code_hash joined in VAMP 22.1).
             EXPECT_EQ(
                 transaction.RunSqlStatementReturningOneValue(
                     "SELECT count(*) FROM admin_column_redactions"),
-                "6");
+                "7");
             EXPECT_EQ(
                 transaction.RunSqlStatementReturningOneValue(
                     "SELECT count(*) FROM admin_column_redactions "

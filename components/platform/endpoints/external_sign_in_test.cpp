@@ -8,6 +8,7 @@
 #include "business_logic/auth/external_sign_in_helper.h"
 #include "business_logic/auth/form_encoding.h"
 #include "business_logic/auth/person.h"
+#include "business_logic/auth/server_config.h"
 #include "business_logic/auth/stand_in_identity_provider.h"
 #include "business_logic/tenancy/tenant_header.h"
 #include "db_schema/auth_events.h"
@@ -136,11 +137,15 @@ struct Fixture {
 
 template <typename Body>
 void WithFixture(const char* name, Body body) {
+    // The cookies the endpoints set read the server's mode.
+    Auth::ServerConfig::Shutdown();
+    Auth::ServerConfig::InitializeTestMode();
     TestDatabaseUtil testDb;
     testDb.RunInTransaction(name, [&](Transaction& transaction) {
         Fixture fixture(testDb, transaction);
         body(fixture);
     });
+    Auth::ServerConfig::Shutdown();
 }
 
 Json::Value BodyOf(const crow::response& resp) { return Json::Value::FromText(resp.body); }
@@ -262,7 +267,8 @@ TEST(ExternalSignInEndpointTest, ProvidersListsWhatTheSiteHasTurnedOn) {
             crow::response resp = f.Send(crow::HTTPMethod::Get, "/api/external_sign_in/providers");
             EXPECT_EQ(resp.code, 200);
             std::vector<std::string> names;
-            for (const Json::Value& item : *BodyOf(resp).Get<Json::JsonObject>().at("providers").TryGetArray()) {
+            const Json::Value body = BodyOf(resp);
+            for (const Json::Value& item : *body.Get<Json::JsonObject>().at("providers").TryGetArray()) {
                 names.push_back(item.Get<std::string>());
             }
             return names;

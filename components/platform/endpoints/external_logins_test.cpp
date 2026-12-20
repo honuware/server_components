@@ -4,6 +4,7 @@
 #include <gmock/gmock.h>
 
 #include "business_logic/auth/external_login_linker.h"
+#include "business_logic/auth/server_config.h"
 #include "db_schema/auth_events.h"
 #include "endpoints/endpoint_test_helper.h"
 #include "endpoints/web_app.h"
@@ -36,6 +37,15 @@ std::string RemoveBody(int64_t id) {
     return Json::Value(Json::JsonObject{ {"id", Json::Value(id)} }).ToString();
 }
 
+// Signing in sets cookies, and the cookies read the server's mode.
+struct TestServerMode {
+    TestServerMode() {
+        Auth::ServerConfig::Shutdown();
+        Auth::ServerConfig::InitializeTestMode();
+    }
+    ~TestServerMode() { Auth::ServerConfig::Shutdown(); }
+};
+
 int64_t AddLink(TestDatabaseUtil& testDb, Transaction& transaction, int64_t personId,
                 const std::string& provider, const std::string& subject) {
     return TableHelpers::PersonExternalLogins(testDb.GetDatabaseHelper())
@@ -43,6 +53,7 @@ int64_t AddLink(TestDatabaseUtil& testDb, Transaction& transaction, int64_t pers
 }
 
 TEST(ExternalLoginsEndpointTest, SignedOutCallersAreSentToSignIn) {
+    TestServerMode serverMode;
     TestDatabaseUtil testDb;
     testDb.RunInTransaction("ExternalLoginsSignedOut", [&](Transaction& transaction) {
         EndpointTestHelper helper(transaction, testDb);
@@ -53,6 +64,7 @@ TEST(ExternalLoginsEndpointTest, SignedOutCallersAreSentToSignIn) {
 }
 
 TEST(ExternalLoginsEndpointTest, ListShowsOnlyThePersonsOwnLinks) {
+    TestServerMode serverMode;
     TestDatabaseUtil testDb;
     testDb.RunInTransaction("ExternalLoginsList", [&](Transaction& transaction) {
         EndpointTestHelper helper(transaction, testDb);
@@ -82,6 +94,7 @@ TEST(ExternalLoginsEndpointTest, ListShowsOnlyThePersonsOwnLinks) {
 }
 
 TEST(ExternalLoginsEndpointTest, HasPasswordIsFalseForAnAccountMadeByAProvider) {
+    TestServerMode serverMode;
     TestDatabaseUtil testDb;
     testDb.RunInTransaction("ExternalLoginsNoPassword", [&](Transaction& transaction) {
         EndpointTestHelper helper(transaction, testDb);
@@ -96,6 +109,7 @@ TEST(ExternalLoginsEndpointTest, HasPasswordIsFalseForAnAccountMadeByAProvider) 
 }
 
 TEST(ExternalLoginsEndpointTest, RemoveTakesAwayOneOfTheLinksAndRecordsIt) {
+    TestServerMode serverMode;
     TestDatabaseUtil testDb;
     testDb.RunInTransaction("ExternalLoginsRemove", [&](Transaction& transaction) {
         EndpointTestHelper helper(transaction, testDb);
@@ -116,6 +130,7 @@ TEST(ExternalLoginsEndpointTest, RemoveTakesAwayOneOfTheLinksAndRecordsIt) {
 }
 
 TEST(ExternalLoginsEndpointTest, RemoveRefusesTheLastWayIn) {
+    TestServerMode serverMode;
     TestDatabaseUtil testDb;
     testDb.RunInTransaction("ExternalLoginsLastWay", [&](Transaction& transaction) {
         EndpointTestHelper helper(transaction, testDb);
@@ -133,6 +148,7 @@ TEST(ExternalLoginsEndpointTest, RemoveRefusesTheLastWayIn) {
 }
 
 TEST(ExternalLoginsEndpointTest, RemoveWorksOnTheOnlyLinkWhenThereIsAPassword) {
+    TestServerMode serverMode;
     TestDatabaseUtil testDb;
     testDb.RunInTransaction("ExternalLoginsRemoveWithPassword", [&](Transaction& transaction) {
         EndpointTestHelper helper(transaction, testDb);
@@ -145,6 +161,7 @@ TEST(ExternalLoginsEndpointTest, RemoveWorksOnTheOnlyLinkWhenThereIsAPassword) {
 }
 
 TEST(ExternalLoginsEndpointTest, RemoveCanNotTouchAnotherPersonsLink) {
+    TestServerMode serverMode;
     TestDatabaseUtil testDb;
     testDb.RunInTransaction("ExternalLoginsRemoveStranger", [&](Transaction& transaction) {
         EndpointTestHelper helper(transaction, testDb);
@@ -162,6 +179,7 @@ TEST(ExternalLoginsEndpointTest, RemoveCanNotTouchAnotherPersonsLink) {
 }
 
 TEST(ExternalLoginsEndpointTest, RemoveNeedsAnId) {
+    TestServerMode serverMode;
     TestDatabaseUtil testDb;
     testDb.RunInTransaction("ExternalLoginsRemoveNoId", [&](Transaction& transaction) {
         EndpointTestHelper helper(transaction, testDb);

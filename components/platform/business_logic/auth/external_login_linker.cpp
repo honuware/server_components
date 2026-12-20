@@ -4,6 +4,7 @@
 #include <cctype>
 
 #include "business_logic/auth/auth_helper.h"
+#include "business_logic/auth/login_gate.h"
 #include "business_logic/auth/person.h"
 #include "db_schema/external_login_codes.h"
 #include "db_schema/people.h"
@@ -187,6 +188,15 @@ ExternalSignInResult ExternalLoginLinker::Finish(
         // not enough. The account's password, once.
         if (request.password.empty()) {
             result.outcome = ExternalSignInOutcome::PasswordRequired;
+            return result;
+        }
+        // LoginPerson counts a failure but does not refuse a locked account
+        // (the login endpoint does that through the gate), so the same gate
+        // runs here: a locked or over-tried account is refused whatever
+        // password arrives.
+        LoginGate gate(databaseHelper_);
+        if (gate.CheckBeforeLogin(transaction, secrets, email, "") != LoginGateResult::Allow) {
+            result.outcome = ExternalSignInOutcome::Refused;
             return result;
         }
         PersonHelper::LoginAttemptResult attempt = personHelper.LoginPerson(

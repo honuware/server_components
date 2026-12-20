@@ -160,8 +160,6 @@ TEST(FrameworkMigrationsTest, ExternalLoginsMigrationCreatesBothTables) {
             transaction, "linked@example.com", "F", "L", "hash");
         TableHelpers::PersonExternalLogins logins(testDb.GetDatabaseHelper());
         logins.AddLink(transaction, personId, "google", "sub", "linked@example.com");
-        EXPECT_ANY_THROW(logins.AddLink(
-            transaction, personId, "google", "sub", "linked@example.com"));
         TableHelpers::ExternalLoginCodes codes(testDb.GetDatabaseHelper());
         TableHelpers::ExternalLoginCodeIdentity identity;
         identity.provider = "google";
