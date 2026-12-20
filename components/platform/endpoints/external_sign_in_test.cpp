@@ -3,6 +3,7 @@
 #include <gtest/gtest.h>
 #include <gmock/gmock.h>
 
+#include "business_logic/auth/cookie_manager_test_util.h"
 #include "business_logic/auth/external_login_linker.h"
 #include "business_logic/auth/external_sign_in_helper.h"
 #include "business_logic/auth/form_encoding.h"
@@ -284,7 +285,7 @@ TEST(ExternalSignInEndpointTest, StartAnswersTheSameWhateverWasWrong) {
                  std::string(""),
                  "?provider=apple&site=" + site,
                  "?provider=microsoft&site=" + site,   // not turned on
-                 "?provider=google&site=no-such-site" }) {
+                 std::string("?provider=google&site=no-such-site") }) {
             crow::response resp = f.Send(crow::HTTPMethod::Get, "/api/external_sign_in/start", query);
             EXPECT_EQ(resp.code, 400) << query;
             EXPECT_THAT(resp.body, ::testing::Not(HasSubstr("site"))) << "tells nothing about which sites exist";
