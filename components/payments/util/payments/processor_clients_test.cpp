@@ -37,7 +37,7 @@ TEST(ProcessorClientsTest, ARenewalChargesTheProcessorThatHoldsTheCard) {
     EXPECT_EQ(result.status, "COMPLETED");
     ASSERT_EQ(studio.square->GetCreatePaymentCalls().size(), 1u);
     EXPECT_TRUE(studio.stripe->GetCreatePaymentCalls().empty());
-    const Test::CreatePaymentArgs& call = studio.square->GetCreatePaymentCalls()[0];
+    const Payments::Test::CreatePaymentArgs& call = studio.square->GetCreatePaymentCalls()[0];
     EXPECT_EQ(call.sourceId, "ccof:sq1");
     EXPECT_EQ(call.customerId, "cust_sq");
     EXPECT_EQ(call.amountCents, 4900);

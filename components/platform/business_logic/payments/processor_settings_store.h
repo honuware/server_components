@@ -39,7 +39,7 @@ std::string VerifiedSecretName(const ProcessorMode& processorMode);
 
 // One box on the Payments page, as it is sent to the browser.
 struct KeyStatus {
-    KeyField field;
+    KeyField field = KeyField::SquareApplicationId;
     bool isSet = false;
     // A public key's value (the browser's card form uses it anyway); empty for
     // a secret.
