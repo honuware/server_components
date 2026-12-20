@@ -171,9 +171,17 @@ ExternalSignInResult ExternalLoginLinker::Finish(
                 // address's owner. Google has now shown the owner is here, so
                 // the address is verified, and the password that was set
                 // before is cleared (and every session ended) so that a
-                // squatter who set it can't use it.
+                // squatter who set it can't use it. Links made while the
+                // account was unverified go too: a Microsoft tenant's admin
+                // chooses the address it claims, so such a link is just as
+                // much the squatter's way back in as the password.
                 people_.UpdatePassword(transaction, personId, "");
                 personHelper.LogoutPerson(transaction, personId);
+                for (const KeyValueTable& old : logins_.ListForPerson(transaction, personId)) {
+                    logins_.RemoveForPerson(
+                        transaction, personId,
+                        std::stoll(Column(old, DbSchema::kPersonExternalLoginsId)));
+                }
                 people_.VerifyPersonEmail(transaction, email);
             }
             logins_.AddLink(transaction, personId, provider, subject, email);

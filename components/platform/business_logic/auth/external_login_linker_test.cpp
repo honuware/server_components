@@ -219,6 +219,32 @@ TEST(ExternalLoginLinkerTest, GoogleVerifyingAnUnverifiedAccountTakesAwayThePass
     });
 }
 
+TEST(ExternalLoginLinkerTest, GoogleVerifyingAnUnverifiedAccountTakesAwayTheLinksSomeoneElseMade) {
+    WithFixture("LinkerGoogleSquatterLinks", [](Fixture& f) {
+        // A Microsoft tenant's admin claimed the owner's address, signed in
+        // and gave a name: an unverified account with their link.
+        const std::string squatterCode = f.MakeCode("microsoft", "tid.squatter", "owner@example.com", false);
+        ExternalSignInResult made = f.Finish(squatterCode, "", "Mallory", "Squat");
+        ASSERT_EQ(made.outcome, Outcome::VerifyEmail);
+        const int64_t personId = made.personId;
+        ASSERT_EQ(f.LinkCount(personId), 1);
+
+        // The owner turns up with Google, which vouches for the address.
+        ExternalSignInResult owner =
+            f.Finish(f.MakeCode("google", "g-owner", "owner@example.com", true));
+        EXPECT_EQ(owner.outcome, Outcome::SignedIn);
+        EXPECT_EQ(owner.personId, personId);
+
+        // Only the owner's own link is left, and the squatter's is not a way in.
+        EXPECT_EQ(f.LinkCount(personId), 1);
+        EXPECT_TRUE(f.logins.FindBySubject(f.transaction, "microsoft", "tid.squatter").empty());
+        ExternalSignInResult again = f.Finish(
+            f.MakeCode("microsoft", "tid.squatter", "owner@example.com", false));
+        EXPECT_NE(again.outcome, Outcome::SignedIn);
+        EXPECT_EQ(again.outcome, Outcome::PasswordRequired);
+    });
+}
+
 TEST(ExternalLoginLinkerTest, AGoogleEmailGoogleDidNotVouchForAsksForThePassword) {
     WithFixture("LinkerGoogleUnvouched", [](Fixture& f) {
         const int64_t personId = f.AddPerson("alice@example.com");
