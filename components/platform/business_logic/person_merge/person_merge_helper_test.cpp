@@ -126,6 +126,73 @@ TEST(PersonMergeHelperTest, MergeMovesEveryRowOfATableWithNoRule) {
     });
 }
 
+// The merge the plan's Phase 12 describes, on seeded people, with tables shaped
+// like an application's bookings, purchases, skills and saved cards: nothing is
+// left pointing at the duplicate, and what the kept account already had stays
+// its own.
+TEST(PersonMergeHelperTest, ASeededMergeMovesBookingsPurchasesSkillsAndSavedCardsAndLeavesNothingBehind) {
+    TestDatabaseUtil testDb;
+    testDb.RunInTransaction("SeededMerge", [&](Transaction& transaction) {
+        transaction.RunSqlStatement(
+            "CREATE TABLE seeded_bookings (id bigserial PRIMARY KEY, "
+            "person_id bigint NOT NULL REFERENCES people(id), class_name text NOT NULL)");
+        transaction.RunSqlStatement(
+            "CREATE TABLE seeded_purchases (id bigserial PRIMARY KEY, "
+            "person_id bigint NOT NULL REFERENCES people(id), product text NOT NULL, "
+            "refunded_by bigint REFERENCES people(id))");
+        transaction.RunSqlStatement(
+            "CREATE TABLE seeded_skills (id bigserial PRIMARY KEY, "
+            "person_id bigint NOT NULL REFERENCES people(id), skill text NOT NULL, "
+            "UNIQUE (person_id, skill))");
+        transaction.RunSqlStatement(
+            "CREATE TABLE seeded_saved_cards (id bigserial PRIMARY KEY, "
+            "person_id bigint NOT NULL REFERENCES people(id), last_four text NOT NULL, "
+            "is_default boolean NOT NULL DEFAULT false, UNIQUE (person_id, last_four))");
+        Fixture people = MakeTwoPeople(transaction, testDb);
+        const std::string kept = std::to_string(people.kept);
+        const std::string duplicate = std::to_string(people.duplicate);
+        transaction.RunSqlStatement(
+            "INSERT INTO seeded_bookings (person_id, class_name) VALUES "
+            "($1::bigint, 'Flow'), ($1::bigint, 'Restore'), ($2::bigint, 'Flow')",
+            duplicate, kept);
+        // A purchase of the duplicate's, and one the kept account made that the
+        // duplicate refunded: both columns point at a person.
+        transaction.RunSqlStatement(
+            "INSERT INTO seeded_purchases (person_id, product, refunded_by) VALUES "
+            "($1::bigint, '10 pack', NULL), ($2::bigint, 'Drop-in', $1::bigint)",
+            duplicate, kept);
+        transaction.RunSqlStatement(
+            "INSERT INTO seeded_skills (person_id, skill) VALUES "
+            "($1::bigint, 'headstand'), ($1::bigint, 'crow'), ($2::bigint, 'crow')",
+            duplicate, kept);
+        transaction.RunSqlStatement(
+            "INSERT INTO seeded_saved_cards (person_id, last_four, is_default) VALUES "
+            "($1::bigint, '1111', true), ($2::bigint, '2222', true), ($2::bigint, '3333', false)",
+            kept, duplicate);
+        PersonMergeRules rules = PersonMergeRules::Framework();
+        rules.MoveRowsKeepingKeptFlag("seeded_saved_cards", "is_default");
+        PersonMergeHelper helper(testDb.GetDatabaseHelper(), rules);
+
+        MergeResult result = helper.Merge(transaction, people.kept, people.duplicate, std::nullopt);
+
+        ASSERT_TRUE(result.Ok()) << result.message;
+        auto count = [&](const std::string& sql) {
+            return std::stoll(transaction.RunSqlStatementReturningOneValue(sql, kept));
+        };
+        EXPECT_EQ(count("SELECT count(*) FROM seeded_bookings WHERE person_id = $1::bigint"), 3);
+        EXPECT_EQ(count("SELECT count(*) FROM seeded_purchases WHERE person_id = $1::bigint"), 2);
+        EXPECT_EQ(count("SELECT count(*) FROM seeded_purchases WHERE refunded_by = $1::bigint"), 1);
+        // The skill both had is one row, and the duplicate's other skill came over.
+        EXPECT_EQ(count("SELECT count(*) FROM seeded_skills WHERE person_id = $1::bigint"), 2);
+        // Three cards, and the kept account's own stays the default.
+        EXPECT_EQ(count("SELECT count(*) FROM seeded_saved_cards WHERE person_id = $1::bigint"), 3);
+        EXPECT_EQ(transaction.RunSqlStatementReturningOneValue(
+                      "SELECT last_four FROM seeded_saved_cards WHERE person_id = $1::bigint AND is_default", kept),
+                  "1111");
+        ExpectNothingPointsAt(transaction, helper, people.duplicate);
+    });
+}
+
 TEST(PersonMergeHelperTest, ARowTheKeptAccountAlreadyHasStaysTheKeptAccountsCopy) {
     TestDatabaseUtil testDb;
     testDb.RunInTransaction("MergeKeepsKeptCopy", [&](Transaction& transaction) {
