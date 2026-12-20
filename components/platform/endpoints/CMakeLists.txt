@@ -38,6 +38,9 @@ target_sources(honuware_platform
     manage_site_theme.cpp
     manage_site_fonts.h
     manage_site_fonts.cpp
+    # VAMP parity Phase 12: merging a duplicate account into the one kept.
+    merge_people.h
+    merge_people.cpp
     manage_site_theme_bundle.h
     manage_site_theme_bundle.cpp
     site_asset.h
@@ -164,6 +167,7 @@ target_sources(${HONUWARE_TESTS_TARGET}
     site_font_face_test.cpp
     manage_site_theme_test.cpp
     manage_site_fonts_test.cpp
+    merge_people_test.cpp
     manage_site_theme_bundle_test.cpp
     web_app_tenancy_test.cpp
     endpoint_auth_helper_tenancy_test.cpp

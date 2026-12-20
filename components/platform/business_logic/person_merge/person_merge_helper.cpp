@@ -1,0 +1,387 @@
+#include "business_logic/person_merge/person_merge_helper.h"
+
+#include <algorithm>
+#include <map>
+#include <set>
+#include <stdexcept>
+
+#include "db_schema/people.h"
+#include "sql_util/database_access/database_metadata.h"
+#include "sql_util/table_helpers/people.h"
+#include "sql_util/table_helpers/person_merges.h"
+#include "util/json_value.h"
+#include "util/types.h"
+
+namespace PersonMerge {
+
+namespace {
+
+// Table and column names come from the database's own catalog, but they are
+// quoted all the same: a name with a capital or a space is still one name.
+std::string Quote(std::string_view identifier) {
+    std::string quoted = "\"";
+    for (char character : identifier) {
+        if (character == '"') {
+            quoted += '"';
+        }
+        quoted += character;
+    }
+    quoted += '"';
+    return quoted;
+}
+
+int64_t Count(Transaction& transaction, const std::string& sql, const StringArray& params) {
+    // The helper takes its parameters as a pack, so the two lengths this file
+    // uses are spelled out.
+    switch (params.size()) {
+        case 1:
+            return std::stoll(transaction.RunSqlStatementReturningOneValue(sql, params[0]));
+        case 2:
+            return std::stoll(transaction.RunSqlStatementReturningOneValue(sql, params[0], params[1]));
+        default:
+            throw std::logic_error("Count takes one or two parameters");
+    }
+}
+
+bool Contains(const StringArray& columns, std::string_view column) {
+    return std::find(columns.begin(), columns.end(), column) != columns.end();
+}
+
+// The unique indexes that include this column.
+std::vector<DbMeta::UniqueIndexInfo> IndexesWithColumn(
+    const std::vector<DbMeta::UniqueIndexInfo>& indexes, std::string_view column) {
+    std::vector<DbMeta::UniqueIndexInfo> result;
+    for (const DbMeta::UniqueIndexInfo& index : indexes) {
+        if (Contains(index.columns, column)) {
+            result.push_back(index);
+        }
+    }
+    return result;
+}
+
+// Says why the default move can't be trusted for this column, or "" when it can.
+// A unique index with a WHERE clause or an expression holds only for some rows
+// or for something other than the columns, so two rows with equal columns may
+// or may not clash and the merge can't tell which to drop.
+std::string ColumnProblem(
+    const PersonMergeRules& rules,
+    std::string_view tableName,
+    std::string_view columnName,
+    const std::vector<DbMeta::UniqueIndexInfo>& indexes) {
+    if (rules.HasRule(tableName)) {
+        return {};
+    }
+    for (const DbMeta::UniqueIndexInfo& index : IndexesWithColumn(indexes, columnName)) {
+        if (!index.plain) {
+            return "Table " + std::string(tableName) + " has a unique index on " +
+                std::string(columnName) +
+                " with a condition or an expression, so its rows can't be moved by default: "
+                "give it a rule";
+        }
+    }
+    return {};
+}
+
+// True for a duplicate's row (aliased d) that the kept account already has a
+// copy of: some unique index made of the person column and others, where the
+// kept account has a row equal in all the others. $1 is the kept account.
+std::string ConflictPredicate(
+    std::string_view tableName,
+    std::string_view columnName,
+    const std::vector<DbMeta::UniqueIndexInfo>& indexes) {
+    std::string predicate;
+    for (const DbMeta::UniqueIndexInfo& index : IndexesWithColumn(indexes, columnName)) {
+        if (!index.plain) {
+            continue;
+        }
+        std::string exists = "EXISTS (SELECT 1 FROM " + Quote(tableName) + " AS k WHERE k." +
+            Quote(columnName) + " = $1::bigint";
+        for (const std::string& other : index.columns) {
+            if (other != columnName) {
+                exists += " AND k." + Quote(other) + " = d." + Quote(other);
+            }
+        }
+        exists += ")";
+        predicate += (predicate.empty() ? "" : " OR ") + exists;
+    }
+    return predicate;
+}
+
+
+}  // namespace
+
+int64_t MergeResult::TotalMoved() const {
+    int64_t total = 0;
+    for (const TableChange& change : tables) total += change.moved;
+    return total;
+}
+
+int64_t MergeResult::TotalDeleted() const {
+    int64_t total = 0;
+    for (const TableChange& change : tables) total += change.deleted;
+    return total;
+}
+
+int64_t MergeResult::TotalDroppedAsDuplicate() const {
+    int64_t total = 0;
+    for (const TableChange& change : tables) total += change.droppedAsDuplicate;
+    return total;
+}
+
+std::string MergedAwayEmail(int64_t duplicatePersonId) {
+    return "merged-" + std::to_string(duplicatePersonId) + "@merged.invalid";
+}
+
+std::string CountsJson(const MergeResult& result) {
+    Json::JsonArray tables;
+    for (const TableChange& change : result.tables) {
+        tables.push_back(Json::Value(Json::JsonObject{
+            {"table", Json::Value(change.tableName)},
+            {"column", Json::Value(change.columnName)},
+            {"action", Json::Value(std::string(
+                change.action == RowAction::Delete ? "delete" : "move"))},
+            {"moved", Json::Value(change.moved)},
+            {"deleted", Json::Value(change.deleted)},
+            {"dropped_as_duplicate", Json::Value(change.droppedAsDuplicate)},
+            {"flags_cleared", Json::Value(change.flagsCleared)},
+        }));
+    }
+    return Json::Value(Json::JsonObject{
+        {"tables", Json::Value(tables)},
+        {"moved", Json::Value(result.TotalMoved())},
+        {"deleted", Json::Value(result.TotalDeleted())},
+        {"dropped_as_duplicate", Json::Value(result.TotalDroppedAsDuplicate())},
+    }).ToString();
+}
+
+PersonMergeHelper::PersonMergeHelper(DatabaseHelper databaseHelper, PersonMergeRules rules)
+    : databaseHelper_(databaseHelper), rules_(std::move(rules)) {}
+
+std::vector<PersonColumn> PersonMergeHelper::ListPersonColumns(Transaction& transaction) const {
+    std::vector<PersonColumn> result;
+    std::map<std::string, std::vector<DbMeta::UniqueIndexInfo>> indexesByTable;
+    for (const DbMeta::ForeignKeyColumn& column : DbMeta::ListForeignKeyColumnsReferencing(
+             transaction, DbSchema::kPeopleTable, DbSchema::kPeopleId)) {
+        auto indexes = indexesByTable.find(column.tableName);
+        if (indexes == indexesByTable.end()) {
+            indexes = indexesByTable.emplace(
+                column.tableName, DbMeta::ListUniqueIndexes(transaction, column.tableName)).first;
+        }
+        PersonColumn personColumn;
+        personColumn.tableName = column.tableName;
+        personColumn.columnName = column.columnName;
+        personColumn.hasRule = rules_.HasRule(column.tableName);
+        personColumn.problem =
+            ColumnProblem(rules_, column.tableName, column.columnName, indexes->second);
+        result.push_back(std::move(personColumn));
+    }
+    // A flag rule whose owner column isn't one of the table's person columns
+    // would never be applied, and the kept account's default would be lost
+    // without a word: the table needs its rule fixed.
+    for (PersonColumn& personColumn : result) {
+        const TableRule rule = rules_.RuleFor(personColumn.tableName);
+        if (!personColumn.problem.empty() || rule.keepKeptFlagColumn.empty()) {
+            continue;
+        }
+        const bool ownerIsAPersonColumn = std::any_of(
+            result.begin(), result.end(), [&](const PersonColumn& other) {
+                return other.tableName == personColumn.tableName &&
+                    other.columnName == rule.flagOwnerColumn;
+            });
+        if (!ownerIsAPersonColumn) {
+            personColumn.problem = "Table " + personColumn.tableName + " keeps the flag " +
+                rule.keepKeptFlagColumn + " by " + rule.flagOwnerColumn +
+                ", which is not a column of it that points at a person: fix its rule";
+        }
+    }
+    return result;
+}
+
+std::vector<std::string> PersonMergeHelper::ListRulesWithoutATable(Transaction& transaction) const {
+    std::set<std::string> tablesWithAPersonColumn;
+    for (const PersonColumn& column : ListPersonColumns(transaction)) {
+        tablesWithAPersonColumn.insert(column.tableName);
+    }
+    std::vector<std::string> result;
+    for (const auto& entry : rules_.Rules()) {
+        if (tablesWithAPersonColumn.count(entry.first) == 0) {
+            result.push_back(entry.first);
+        }
+    }
+    return result;
+}
+
+MergeResult PersonMergeHelper::Preview(
+    Transaction& transaction, int64_t keptPersonId, int64_t duplicatePersonId) {
+    return Plan(transaction, keptPersonId, duplicatePersonId, /*apply=*/false);
+}
+
+MergeResult PersonMergeHelper::Merge(
+    Transaction& transaction,
+    int64_t keptPersonId,
+    int64_t duplicatePersonId,
+    std::optional<int64_t> mergedByPersonId) {
+    MergeResult result = Plan(transaction, keptPersonId, duplicatePersonId, /*apply=*/true);
+    if (!result.Ok()) {
+        return result;
+    }
+    TableHelpers::People(databaseHelper_).Deactivate(
+        transaction, duplicatePersonId, MergedAwayEmail(duplicatePersonId));
+    result.mergeId = TableHelpers::PersonMerges(databaseHelper_).AddMerge(
+        transaction, keptPersonId, duplicatePersonId, result.duplicateEmail,
+        result.duplicateFirstName, result.duplicateLastName, mergedByPersonId,
+        CountsJson(result));
+    return result;
+}
+
+MergeResult PersonMergeHelper::Plan(
+    Transaction& transaction, int64_t keptPersonId, int64_t duplicatePersonId, bool apply) {
+    MergeResult result;
+    auto refuse = [&](MergeProblem problem, std::string message) {
+        result.problem = problem;
+        result.message = std::move(message);
+        return result;
+    };
+
+    if (keptPersonId == duplicatePersonId) {
+        return refuse(MergeProblem::SameAccount, "Pick two different accounts to merge");
+    }
+
+    const std::string kept = StringFromInt(keptPersonId);
+    const std::string duplicate = StringFromInt(duplicatePersonId);
+    if (apply) {
+        // Both rows, in id order whichever way round they were named, so two
+        // merges that name the same pair can't wait on each other.
+        transaction.RunSqlStatementReturningKeyValueTableArray(
+            "SELECT id FROM people WHERE id = $1::bigint OR id = $2::bigint ORDER BY id FOR UPDATE",
+            kept, duplicate);
+    }
+
+    TableHelpers::People people(databaseHelper_);
+    TableHelpers::PersonMerges merges(databaseHelper_);
+    KeyValueTable keptRow = people.GetPersonById(transaction, keptPersonId);
+    KeyValueTable duplicateRow = people.GetPersonById(transaction, duplicatePersonId);
+    if (keptRow.empty()) {
+        return refuse(MergeProblem::KeptPersonNotFound, "The account to keep doesn't exist");
+    }
+    if (duplicateRow.empty()) {
+        return refuse(MergeProblem::DuplicatePersonNotFound, "The account to merge away doesn't exist");
+    }
+    result.keptEmail = keptRow.at(std::string(DbSchema::kPeopleEmail));
+    result.keptFirstName = keptRow.at(std::string(DbSchema::kPeopleFirstName));
+    result.keptLastName = keptRow.at(std::string(DbSchema::kPeopleLastName));
+    result.duplicateEmail = duplicateRow.at(std::string(DbSchema::kPeopleEmail));
+    result.duplicateFirstName = duplicateRow.at(std::string(DbSchema::kPeopleFirstName));
+    result.duplicateLastName = duplicateRow.at(std::string(DbSchema::kPeopleLastName));
+    if (!merges.GetMergeOfDuplicate(transaction, keptPersonId).empty()) {
+        return refuse(MergeProblem::KeptPersonAlreadyMerged,
+                      "The account to keep was itself merged into another account");
+    }
+    if (!merges.GetMergeOfDuplicate(transaction, duplicatePersonId).empty()) {
+        return refuse(MergeProblem::DuplicatePersonAlreadyMerged,
+                      "The account to merge away was already merged into another account");
+    }
+
+    // Everything that points at a person, and whether each can be handled,
+    // before the first row changes.
+    std::vector<PersonColumn> columns = ListPersonColumns(transaction);
+    for (const PersonColumn& column : columns) {
+        if (!column.Covered()) {
+            return refuse(MergeProblem::TableNeedsARule, column.problem);
+        }
+    }
+
+    std::map<std::string, std::vector<DbMeta::UniqueIndexInfo>> indexesByTable;
+    for (const PersonColumn& column : columns) {
+        auto indexes = indexesByTable.find(column.tableName);
+        if (indexes == indexesByTable.end()) {
+            indexes = indexesByTable.emplace(
+                column.tableName, DbMeta::ListUniqueIndexes(transaction, column.tableName)).first;
+        }
+        const TableRule rule = rules_.RuleFor(column.tableName);
+        const std::string table = Quote(column.tableName);
+        const std::string personColumn = Quote(column.columnName);
+
+        TableChange change;
+        change.tableName = column.tableName;
+        change.columnName = column.columnName;
+        change.action = rule.action;
+
+        const int64_t rowsOfDuplicate = Count(
+            transaction, "SELECT count(*) FROM " + table + " WHERE " + personColumn + " = $1::bigint",
+            { duplicate });
+        if (rowsOfDuplicate > 0 && rule.action == RowAction::Delete) {
+            if (apply) {
+                change.deleted = Count(
+                    transaction,
+                    "WITH gone AS (DELETE FROM " + table + " WHERE " + personColumn +
+                        " = $1::bigint RETURNING 1) SELECT count(*) FROM gone",
+                    { duplicate });
+            } else {
+                change.deleted = rowsOfDuplicate;
+            }
+        } else if (rowsOfDuplicate > 0) {
+            const std::string conflict =
+                ConflictPredicate(column.tableName, column.columnName, indexes->second);
+            if (!conflict.empty()) {
+                if (apply) {
+                    change.droppedAsDuplicate = Count(
+                        transaction,
+                        "WITH gone AS (DELETE FROM " + table + " AS d WHERE d." + personColumn +
+                            " = $2::bigint AND (" + conflict + ") RETURNING 1) "
+                            "SELECT count(*) FROM gone",
+                        { kept, duplicate });
+                } else {
+                    change.droppedAsDuplicate = Count(
+                        transaction,
+                        "SELECT count(*) FROM " + table + " AS d WHERE d." + personColumn +
+                            " = $2::bigint AND (" + conflict + ")",
+                        { kept, duplicate });
+                }
+            }
+            if (!rule.keepKeptFlagColumn.empty() && column.columnName == rule.flagOwnerColumn) {
+                const std::string flag = Quote(rule.keepKeptFlagColumn);
+                const bool keptHasFlag = Count(
+                    transaction,
+                    "SELECT count(*) FROM " + table + " WHERE " + personColumn +
+                        " = $1::bigint AND " + flag + " IS TRUE",
+                    { kept }) > 0;
+                if (keptHasFlag) {
+                    if (apply) {
+                        change.flagsCleared = Count(
+                            transaction,
+                            "WITH cleared AS (UPDATE " + table + " SET " + flag + " = false WHERE " +
+                                personColumn + " = $1::bigint AND " + flag + " IS TRUE RETURNING 1) "
+                                "SELECT count(*) FROM cleared",
+                            { duplicate });
+                    } else {
+                        // What is left of the duplicate's rows once the ones the
+                        // kept account already has are dropped.
+                        change.flagsCleared = Count(
+                            transaction,
+                            "SELECT count(*) FROM " + table + " AS d WHERE d." + personColumn +
+                                " = $2::bigint AND d." + flag + " IS TRUE" +
+                                (conflict.empty() ? "" : " AND NOT (" + conflict + ")"),
+                            { kept, duplicate });
+                    }
+                }
+            }
+            if (apply) {
+                change.moved = Count(
+                    transaction,
+                    "WITH moved AS (UPDATE " + table + " SET " + personColumn +
+                        " = $1::bigint WHERE " + personColumn + " = $2::bigint RETURNING 1) "
+                        "SELECT count(*) FROM moved",
+                    { kept, duplicate });
+            } else {
+                change.moved = rowsOfDuplicate - change.droppedAsDuplicate;
+            }
+        }
+        if (change.Affected() > 0) {
+            result.tables.push_back(std::move(change));
+        }
+    }
+    return result;
+}
+
+}  // namespace PersonMerge

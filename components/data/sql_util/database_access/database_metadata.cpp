@@ -360,6 +360,79 @@ WHERE table_name = $1 AND column_name = $2 AND table_schema = 'public'
         return keyValueTableArray[0].at("is_nullable") == "YES";
     }
 
+    // pg_constraint rather than information_schema: constraint_column_usage
+    // lists a constraint's referenced columns by table only, which can't tell
+    // which column a foreign key points at.
+    constexpr std::string_view kListForeignKeyColumnsReferencingSql = R"SQL(
+SELECT child.relname AS table_name, child_column.attname AS column_name
+FROM pg_constraint AS foreign_key
+  JOIN pg_class AS child ON child.oid = foreign_key.conrelid
+  JOIN pg_attribute AS child_column
+    ON child_column.attrelid = foreign_key.conrelid
+      AND child_column.attnum = foreign_key.conkey[1]
+  JOIN pg_attribute AS parent_column
+    ON parent_column.attrelid = foreign_key.confrelid
+      AND parent_column.attnum = foreign_key.confkey[1]
+WHERE foreign_key.contype = 'f'
+  AND cardinality(foreign_key.conkey) = 1
+  AND foreign_key.confrelid = to_regclass(quote_ident($1::text))
+  AND parent_column.attname = $2::text
+ORDER BY child.relname, child_column.attname
+)SQL";
+
+    std::vector<ForeignKeyColumn> ListForeignKeyColumnsReferencing(
+        Transaction& transaction,
+        std::string_view parentTable,
+        std::string_view parentColumn) {
+        std::vector<ForeignKeyColumn> result;
+        for (const KeyValueTable& row :
+             transaction.RunSqlStatementReturningKeyValueTableArray(
+                 kListForeignKeyColumnsReferencingSql, parentTable, parentColumn)) {
+            result.push_back(ForeignKeyColumn{
+                row.at("table_name"), row.at("column_name") });
+        }
+        return result;
+    }
+
+    // One row per (index, key column). An expression's key has attnum 0 and joins
+    // to no column: it adds no column to the list, but its index is not plain.
+    // The INCLUDE columns of a covering index come after the key columns in
+    // indkey and are not part of what is unique, so they are left out.
+    constexpr std::string_view kListUniqueIndexesSql = R"SQL(
+SELECT idx.indexrelid::text AS index_id,
+       (idx.indpred IS NULL AND idx.indexprs IS NULL)::text AS is_plain,
+       col.attname::text AS column_name
+FROM pg_index AS idx
+  CROSS JOIN LATERAL unnest(idx.indkey) WITH ORDINALITY AS index_key(attnum, key_position)
+  LEFT JOIN pg_attribute AS col
+    ON col.attrelid = idx.indrelid AND col.attnum = index_key.attnum
+WHERE idx.indisunique
+  AND idx.indrelid = to_regclass(quote_ident($1::text))
+  AND index_key.key_position <= idx.indnkeyatts
+ORDER BY idx.indexrelid, index_key.key_position
+)SQL";
+
+    std::vector<UniqueIndexInfo> ListUniqueIndexes(
+        Transaction& transaction,
+        std::string_view tableName) {
+        std::vector<UniqueIndexInfo> result;
+        std::string currentIndexId;
+        for (const KeyValueTable& row :
+             transaction.RunSqlStatementReturningKeyValueTableArray(
+                 kListUniqueIndexesSql, tableName)) {
+            if (result.empty() || row.at("index_id") != currentIndexId) {
+                currentIndexId = row.at("index_id");
+                result.push_back(UniqueIndexInfo{});
+                result.back().plain = row.at("is_plain") == "true";
+            }
+            auto column = row.find("column_name");
+            if (column != row.end() && !column->second.empty()) {
+                result.back().columns.push_back(column->second);
+            }
+        }
+        return result;
+    }
+
     constexpr std::string_view kListTableUniqueConstraintsSql = R"SQL(
 SELECT
     tc.constraint_name,

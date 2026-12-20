@@ -18,12 +18,14 @@
 #include "db_schema/permissions.h"
 #include "db_schema/role_assignments.h"
 #include "db_schema/role_permissions.h"
+#include "db_schema/person_merges.h"
 #include "db_schema/roles.h"
 #include "db_schema/site_assets.h"
 #include "db_schema/work_items.h"
 #include "migration_namespace.h"
 #include "migration_runner.h"
 #include "sql_util/database_access/db_and_table_operations.h"
+#include "sql_util/table_helpers/person_merges.h"
 #include "sql_util/schema/database_info.h"
 #include "sql_util/table_helpers/admin_column_data_info.h"
 #include "sql_util/table_helpers/admin_column_redactions.h"
@@ -445,6 +447,53 @@ TEST(FrameworkMigrationsTest, WorkItemsMigrationCreatesTheTable) {
     });
 }
 
+// VAMP parity Phase 12: a database installed before the merge audit existed
+// gets person_merges from `--migrate`.
+TEST(FrameworkMigrationsTest, PersonMergesMigrationCreatesTheTable) {
+    TestDatabaseUtil testDb;
+    testDb.RunInTransaction("PersonMergesMigration", [&](Transaction& transaction) {
+        DbOps::DropTable(transaction, DbSchema::kPersonMergesTable);
+
+        const std::vector<Migration> migrations = BuildFrameworkMigrations();
+        const Migration* personMerges = nullptr;
+        for (const Migration& migration : migrations) {
+            if (migration.id == NamespacedMigrationId(
+                    kFrameworkMigrationNamespace, "0008_person_merges")) {
+                personMerges = &migration;
+            }
+        }
+        ASSERT_NE(personMerges, nullptr) << "the person_merges migration is missing from the chain";
+
+        personMerges->apply(transaction);
+
+        // Usable, not merely present: the unique duplicate is what makes a
+        // second merge of the same account refuse.
+        TableHelpers::PersonMerges merges(testDb.GetDatabaseHelper());
+        merges.AddMerge(transaction, 1, 2, "a@example.com", "A", "A", std::nullopt, "{}");
+        EXPECT_FALSE(merges.GetMergeOfDuplicate(transaction, 2).empty());
+        EXPECT_THROW(
+            merges.AddMerge(transaction, 3, 2, "a@example.com", "A", "A", std::nullopt, "{}"),
+            std::exception);
+    });
+}
+
+TEST(FrameworkMigrationsTest, PersonMergesMigrationLeavesAnExistingTableAndItsRowsAlone) {
+    TestDatabaseUtil testDb;
+    testDb.RunInTransaction("PersonMergesMigrationTwice", [&](Transaction& transaction) {
+        TableHelpers::PersonMerges merges(testDb.GetDatabaseHelper());
+        merges.AddMerge(transaction, 1, 2, "a@example.com", "A", "A", std::nullopt, "{}");
+
+        for (const Migration& migration : BuildFrameworkMigrations()) {
+            if (migration.id == NamespacedMigrationId(
+                    kFrameworkMigrationNamespace, "0008_person_merges")) {
+                EXPECT_NO_THROW(migration.apply(transaction));
+            }
+        }
+
+        EXPECT_FALSE(merges.GetMergeOfDuplicate(transaction, 2).empty());
+    });
+}
+
 TEST(FrameworkMigrationsTest, TheChainIsSafeOnAFreshDatabaseThatAlreadyHasEverything) {
     // The case a migration chain is easiest to get wrong: `--recreate_database`
     // builds every table and records NOTHING in schema_migrations, so the next
@@ -469,6 +518,7 @@ TEST(FrameworkMigrationsTest, RunningTheChainTwiceIsSafe) {
         DbOps::DropTable(transaction, DbSchema::kSiteAssets);
         DbOps::DropTable(transaction, DbSchema::kPasswordResetTokensTable);
         DbOps::DropTable(transaction, DbSchema::kWorkItemsTable);
+        DbOps::DropTable(transaction, DbSchema::kPersonMergesTable);
         MigrationRunner runner(testDb.GetDatabaseHelper());
         const std::vector<Migration> migrations = BuildFrameworkMigrations();
         for (const Migration& migration : migrations) {

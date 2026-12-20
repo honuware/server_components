@@ -73,6 +73,42 @@ namespace DbMeta {
         std::string_view databaseName,
         const StringArray& allowedTables);
 
+    // A column, in some table, that holds a foreign key.
+    struct ForeignKeyColumn {
+        std::string tableName;
+        std::string columnName;
+
+        bool operator==(const ForeignKeyColumn& rhs) const {
+            return tableName == rhs.tableName && columnName == rhs.columnName;
+        }
+    };
+
+    // Every column, in any table (the parent's own included), whose
+    // single-column foreign key points at parentTable.parentColumn, in table
+    // then column order. Read from the database's own catalog, so a table added
+    // later is listed without anyone having to remember it (Phase 12 of the
+    // VAMP parity plan: merging two people).
+    std::vector<ForeignKeyColumn> ListForeignKeyColumnsReferencing(
+        Transaction& transaction,
+        std::string_view parentTable,
+        std::string_view parentColumn);
+
+    // One unique index of a table, the primary key's included.
+    struct UniqueIndexInfo {
+        // The columns it is made of, in index order. An expression in the
+        // index has no column, so it adds none.
+        StringArray columns;
+        // False when the index has a WHERE clause or an expression: it then
+        // holds only for some rows, or for something other than the columns
+        // themselves, so equal column values don't tell whether two rows clash.
+        bool plain = true;
+    };
+
+    // Every unique index of the table.
+    std::vector<UniqueIndexInfo> ListUniqueIndexes(
+        Transaction& transaction,
+        std::string_view tableName);
+
     // List all multi-column unique constraints for a table
     DbSchema::TableUniqueValuesArray ListTableUniqueValuesArrayForTable(
         Transaction& transaction,

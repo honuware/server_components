@@ -34,6 +34,7 @@
 #include "roles.h"
 #include "schema_migrations.h"
 #include "sessions.h"
+#include "person_merges.h"
 #include "work_items.h"
 
 namespace DbSchema {
@@ -112,6 +113,10 @@ namespace DbSchema {
 		// H14: the small work queue for jobs that wait on the network
 		// (WorkQueue). No foreign keys.
 		MakeWorkItemsTable(databaseInfo);
+
+		// VAMP parity Phase 12: the audit of one person merged into another
+		// (PersonMergeHelper). No foreign keys, by design.
+		MakePersonMergesTable(databaseInfo);
 	}
 
 }  // namespace DbSchema

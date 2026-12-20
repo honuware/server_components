@@ -18,6 +18,7 @@
 #include "db_schema/permissions.h"
 #include "db_schema/role_assignments.h"
 #include "db_schema/role_permissions.h"
+#include "db_schema/person_merges.h"
 #include "db_schema/roles.h"
 #include "db_schema/work_items.h"
 #include "sql_util/schema/database_info.h"
@@ -296,6 +297,34 @@ TEST(CreateFrameworkTablesTest, WorkItemsIsBuiltAndKeptOutOfTheAdminLists) {
             PopulateFrameworkTables(transaction, testDb.GetDatabaseHelper(), info);
 
             const std::string table(DbSchema::kWorkItemsTable);
+            for (const char* listTable : {
+                     "admin_top_level_tables", "admin_nested_tables",
+                     "allowed_tables" }) {
+                EXPECT_EQ(
+                    transaction.RunSqlStatementReturningOneValue(
+                        std::string("SELECT count(*) FROM ") + listTable +
+                            " WHERE name = $1",
+                        table),
+                    "0")
+                    << listTable;
+            }
+        });
+}
+
+// VAMP parity Phase 12: the merge audit's table is built for every new
+// database, and holds names and an email address, so it appears in none of the
+// lists the generic CRUD endpoints take their tables from.
+TEST(CreateFrameworkTablesTest, PersonMergesIsBuiltAndKeptOutOfTheAdminLists) {
+    const auto& order = FrameworkTableCreationOrder();
+    ASSERT_NE(std::find(order.begin(), order.end(), DbSchema::kPersonMergesTable), order.end());
+
+    TestDatabaseUtil testDb;
+    testDb.RunInTransaction(
+        "PersonMergesKeptOutOfAdminLists", [&](Transaction& transaction) {
+            DbSchema::DatabaseInfo info("framework_test");
+            PopulateFrameworkTables(transaction, testDb.GetDatabaseHelper(), info);
+
+            const std::string table(DbSchema::kPersonMergesTable);
             for (const char* listTable : {
                      "admin_top_level_tables", "admin_nested_tables",
                      "allowed_tables" }) {

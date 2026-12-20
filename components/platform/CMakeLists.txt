@@ -34,6 +34,8 @@ add_subdirectory(business_logic/scheduled_jobs)
 add_subdirectory(business_logic/tenancy)
 # H14: the small work queue for jobs that wait on the network (work_items).
 add_subdirectory(business_logic/work_queue)
+# VAMP parity Phase 12: merging a duplicate account into the one being kept.
+add_subdirectory(business_logic/person_merge)
 
 # Phase 3.1.3: the framework schema + table-helpers + admin-metadata driver.
 #   db_schema/               — framework table DDL + column constants (people,

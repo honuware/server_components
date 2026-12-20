@@ -61,6 +61,8 @@ target_sources(honuware_platform
     site_assets.cpp
     site_fonts.h
     site_fonts.cpp
+    person_merges.h
+    person_merges.cpp
     role_assignments.h
     role_assignments.cpp
     role_permissions.h
@@ -114,6 +116,7 @@ target_sources(${HONUWARE_TESTS_TARGET}
     scaled_photos_test.cpp
     photo_support_tables_test.cpp
     table_item_photos_test.cpp
+    person_merges_test.cpp
     work_items_test.cpp
 )
 

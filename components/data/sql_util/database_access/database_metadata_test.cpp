@@ -541,5 +541,137 @@ namespace DbMeta {
                 });
         }
 
+        TEST(DatabaseMetadataTest, ListForeignKeyColumnsReferencingNamesTheTableAndTheColumn)
+        {
+            TestDatabaseUtil testDatabaseUtil;
+            testDatabaseUtil.RunInTransaction("ListForeignKeyColumnsReferencing", [&](Transaction& transaction) {
+                MakePeopleTable(transaction, testDatabaseUtil);
+                MakeOrdersTable(transaction, testDatabaseUtil);
+
+                // A second column of the same table pointing at the same
+                // person is its own entry.
+                auto databaseInfo = testDatabaseUtil.GetDatabaseInfo();
+                constexpr std::string_view kNotes = "test_notes";
+                databaseInfo.AddTable(kNotes);
+                databaseInfo.AddColumnPrimaryKey(kNotes, "note_id", DB_TYPE_SERIAL);
+                databaseInfo.AddColumnForeignKeyRef("test_people", "person_id", kNotes, "writer_id");
+                databaseInfo.AddColumnForeignKeyRef("test_people", "person_id", kNotes, "reader_id");
+                DbOps::CreateTable(transaction, databaseInfo, kNotes);
+
+                EXPECT_THAT(
+                    ListForeignKeyColumnsReferencing(transaction, "test_people", "person_id"),
+                    ElementsAre(
+                        ForeignKeyColumn{ "test_notes", "reader_id" },
+                        ForeignKeyColumn{ "test_notes", "writer_id" },
+                        ForeignKeyColumn{ "test_orders", "parent_person_id" }));
+                });
+        }
+
+        TEST(DatabaseMetadataTest, ListForeignKeyColumnsReferencingIgnoresOtherColumnsAndTables)
+        {
+            TestDatabaseUtil testDatabaseUtil;
+            testDatabaseUtil.RunInTransaction("ListForeignKeyColumnsReferencingOther", [&](Transaction& transaction) {
+                MakePeopleTable(transaction, testDatabaseUtil);
+                MakeOrdersTable(transaction, testDatabaseUtil);
+
+                // The orders table points at people, not the other way round,
+                // and people has no such column.
+                EXPECT_THAT(
+                    ListForeignKeyColumnsReferencing(transaction, "test_orders", "order_id"),
+                    ::testing::IsEmpty());
+                EXPECT_THAT(
+                    ListForeignKeyColumnsReferencing(transaction, "test_people", "email"),
+                    ::testing::IsEmpty());
+                EXPECT_THAT(
+                    ListForeignKeyColumnsReferencing(transaction, "no_such_table", "id"),
+                    ::testing::IsEmpty());
+                });
+        }
+
+        TEST(DatabaseMetadataTest, ListUniqueIndexesIncludesPrimaryKeyUniqueColumnAndCompositeConstraint)
+        {
+            TestDatabaseUtil testDatabaseUtil;
+            testDatabaseUtil.RunInTransaction("ListUniqueIndexes", [&](Transaction& transaction) {
+                MakePeopleTable(transaction, testDatabaseUtil);
+
+                auto databaseInfo = testDatabaseUtil.GetDatabaseInfo();
+                constexpr std::string_view kPairs = "test_pairs";
+                databaseInfo.AddTable(kPairs);
+                databaseInfo.AddColumnPrimaryKey(kPairs, "pair_id", DB_TYPE_SERIAL);
+                databaseInfo.AddColumnForeignKeyRef("test_people", "person_id", kPairs, "first_id");
+                databaseInfo.AddColumnSimple(kPairs, "kind", DB_TYPE_STRING);
+                databaseInfo.AddUniqueConstraint(kPairs, "first_id", "kind");
+                DbOps::CreateTable(transaction, databaseInfo, kPairs);
+
+                std::vector<UniqueIndexInfo> indexes = ListUniqueIndexes(transaction, kPairs);
+                std::vector<StringArray> columns;
+                for (const UniqueIndexInfo& index : indexes) {
+                    EXPECT_TRUE(index.plain);
+                    columns.push_back(index.columns);
+                }
+                EXPECT_THAT(columns, UnorderedElementsAre(
+                    StringArray{ "pair_id" },
+                    StringArray{ "first_id", "kind" }));
+                });
+        }
+
+        TEST(DatabaseMetadataTest, ListUniqueIndexesMarksPartialAndExpressionIndexesNotPlain)
+        {
+            TestDatabaseUtil testDatabaseUtil;
+            testDatabaseUtil.RunInTransaction("ListUniqueIndexesPartial", [&](Transaction& transaction) {
+                MakePeopleTable(transaction, testDatabaseUtil);
+                MakeOrdersTable(transaction, testDatabaseUtil);
+                transaction.RunSqlStatement(
+                    "CREATE UNIQUE INDEX test_orders_partial ON test_orders (parent_person_id) WHERE amount > 5");
+                transaction.RunSqlStatement(
+                    "CREATE UNIQUE INDEX test_orders_expression ON test_orders (lower(item))");
+
+                int notPlain = 0;
+                bool partialNamesTheColumn = false;
+                for (const UniqueIndexInfo& index : ListUniqueIndexes(transaction, "test_orders")) {
+                    if (!index.plain) {
+                        ++notPlain;
+                        if (index.columns == StringArray{ "parent_person_id" }) {
+                            partialNamesTheColumn = true;
+                        }
+                    }
+                }
+                EXPECT_EQ(notPlain, 2);
+                EXPECT_TRUE(partialNamesTheColumn);
+                });
+        }
+
+        TEST(DatabaseMetadataTest, ListUniqueIndexesLeavesOutTheIncludedColumnsOfACoveringIndex)
+        {
+            TestDatabaseUtil testDatabaseUtil;
+            testDatabaseUtil.RunInTransaction("ListUniqueIndexesInclude", [&](Transaction& transaction) {
+                MakePeopleTable(transaction, testDatabaseUtil);
+                MakeOrdersTable(transaction, testDatabaseUtil);
+                // Unique on the person alone; item rides along in the index.
+                transaction.RunSqlStatement(
+                    "CREATE UNIQUE INDEX test_orders_covering ON test_orders (parent_person_id) INCLUDE (item)");
+
+                bool found = false;
+                for (const UniqueIndexInfo& index : ListUniqueIndexes(transaction, "test_orders")) {
+                    if (index.columns == StringArray{ "parent_person_id" }) {
+                        found = true;
+                        EXPECT_TRUE(index.plain);
+                    }
+                    EXPECT_THAT(index.columns, ::testing::Not(Contains("item")));
+                }
+                EXPECT_TRUE(found);
+                });
+        }
+
+        TEST(DatabaseMetadataTest, ListUniqueIndexesOfATableWithNoneIsEmpty)
+        {
+            TestDatabaseUtil testDatabaseUtil;
+            testDatabaseUtil.RunInTransaction("ListUniqueIndexesNone", [&](Transaction& transaction) {
+                EXPECT_THAT(
+                    ListUniqueIndexes(transaction, "no_such_table"),
+                    ::testing::IsEmpty());
+                });
+        }
+
     } // namespace
 }  // namespace DbMeta

@@ -626,6 +626,39 @@ TEST(PeopleTableTest, ClearLoginLockoutZeroesTheCountAndLiftsTheLock) {
         });
 }
 
+// Deactivate (VAMP parity Phase 12): a merged-away duplicate can't be signed
+// in to, and its email address is free for the account that was kept.
+TEST(PeopleTableTest, DeactivateReplacesTheEmailLocksThePasswordAndUnverifies) {
+    TestDatabaseUtil testDatabaseUtil;
+    testDatabaseUtil.RunInTransaction("DeactivatePerson", [&](Transaction& transaction) {
+        People people(testDatabaseUtil.GetDatabaseHelper());
+        int64_t duplicate = people.AddPerson(
+            transaction, "dup@hotmail.com", "Dee", "Dupe", "hash1");
+        int64_t other = people.AddPerson(
+            transaction, "other@hotmail.com", "Other", "Person", "hash2");
+        people.VerifyPersonEmail(transaction, "dup@hotmail.com");
+        people.VerifyPersonEmail(transaction, "other@hotmail.com");
+
+        people.Deactivate(transaction, duplicate, "merged-1@merged.invalid");
+
+        KeyValueTable row = people.GetPersonById(transaction, duplicate);
+        EXPECT_EQ(row[std::string(DbSchema::kPeopleEmail)], "merged-1@merged.invalid");
+        EXPECT_EQ(row[std::string(DbSchema::kPeoplePasswordHash)], "!");
+        EXPECT_EQ(row[std::string(DbSchema::kPeopleEmailVerifiedAt)], "");
+        // The names stay, so a list that still shows the row shows who it was.
+        EXPECT_EQ(row[std::string(DbSchema::kPeopleFirstName)], "Dee");
+        EXPECT_EQ(row[std::string(DbSchema::kPeopleLastName)], "Dupe");
+        // The old address no longer finds anyone, so it can be used again.
+        EXPECT_TRUE(people.LookupPersonByEmail(transaction, "dup@hotmail.com").empty());
+        EXPECT_NO_THROW(people.AddPerson(transaction, "dup@hotmail.com", "New", "Owner", "hash3"));
+        // Nobody else was touched.
+        KeyValueTable untouched = people.GetPersonById(transaction, other);
+        EXPECT_EQ(untouched[std::string(DbSchema::kPeopleEmail)], "other@hotmail.com");
+        EXPECT_EQ(untouched[std::string(DbSchema::kPeoplePasswordHash)], "hash2");
+        EXPECT_NE(untouched[std::string(DbSchema::kPeopleEmailVerifiedAt)], "");
+        });
+}
+
 // must_change_password is an auth flag — the generic profile update must
 // keep rejecting it (the dedicated setter above is the only write path).
 TEST(PeopleTableTest, UpdatePersonStillRejectsMustChangePassword) {

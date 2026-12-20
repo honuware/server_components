@@ -175,6 +175,19 @@ void People::ClearLoginLockout(Transaction& transaction, int64_t personId) {
         StringFromInt(personId));
 }
 
+// "!" is not a valid Argon2 hash string, so no password verifies against it.
+void People::Deactivate(
+    Transaction& transaction,
+    int64_t personId,
+    std::string_view replacementEmail) {
+    transaction.RunSqlStatement(
+        "UPDATE people "
+        "SET email = $2, password_hash = '!', email_verified_at = NULL, "
+        "must_change_password = false, updated_at = now_us() "
+        "WHERE id = $1",
+        StringFromInt(personId), std::string(replacementEmail));
+}
+
 void People::DeletePerson(Transaction& transaction, int64_t personId) {
     DbCrud::DeleteRow(
         transaction,
