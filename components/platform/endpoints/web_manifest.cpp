@@ -136,9 +136,13 @@ std::string GetWebManifest(WebApp& webApp, EndpointAuthHelper& endpointAuthHelpe
         GetCachedSiteInfo(webApp, endpointAuthHelper, /*fresh=*/false);
     const Json::Value siteInfo = Json::Value::FromText(answer.body);
     Branding::WebManifestInput input = Branding::ManifestInputFromSiteInfo(siteInfo);
-    input.hasIcons = LoadLogoImage(
-        endpointAuthHelper, Branding::LogoAssetNameFromSiteInfo(siteInfo),
-        /*withBytes=*/false).has_value();
+    // Icons are listed only when the icon route can serve them: a logo of the
+    // right type that the server can't decode would otherwise be named in the
+    // manifest and 404, and Chrome drops a manifest whose icons don't load.
+    // The icon is kept in the cache (an undecodable logo too, as nothing), so
+    // asking costs one decode per logo, not one per request.
+    input.hasIcons =
+        !GetSiteIconPng(webApp, endpointAuthHelper, Branding::kManifestIconSizes[0]).empty();
     return Branding::BuildWebManifest(input).ToString();
 }
 
@@ -179,7 +183,9 @@ std::string GetSiteIconPng(
         icon.body.assign(png.begin(), png.end());
     }
     catch (const std::exception&) {
-        // A file that isn't the image its type says: no icon, not a 500.
+        // A file that isn't the image its type says: no icon, not a 500. Kept
+        // as an empty answer, so the next request doesn't decode it again.
+        cache.Store(key, generation, Branding::CachedAnswer{});
         return std::string();
     }
     icon.etag = Branding::MakeEtag(icon.body);

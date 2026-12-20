@@ -343,5 +343,34 @@ TEST(WebManifestEndpointTest, AFileThatIsNotTheImageItsTypeSaysIsNoIconRatherTha
     Auth::ServerConfig::Shutdown();
 }
 
+// The manifest names icons only when the icon route will serve them: a PNG
+// asset the server can't decode would otherwise be listed and 404, and Chrome
+// then drops the manifest's icons and doesn't offer Install.
+TEST(WebManifestEndpointTest, ALogoThatCantBeDecodedIsNotListedAsAnIcon) {
+    Auth::ServerConfig::Shutdown();
+    Auth::ServerConfig::InitializeTestMode();
+    TestDatabaseUtil testDb;
+    testDb.RunInTransaction("ManifestUndecodableLogo", [&](Transaction& transaction) {
+        EndpointTestHelper endpointHelper(transaction, testDb);
+        SetLogo(endpointHelper, testDb, transaction, "logo.png", "png", "not really a png");
+
+        crow::response manifest = Get(endpointHelper, "/manifest.webmanifest");
+        ASSERT_EQ(manifest.code, 200) << manifest.body;
+        EXPECT_EQ(IconCount(Json::Value::FromText(manifest.body)), 0u);
+        EXPECT_EQ(Get(endpointHelper, "/api/site_icon/192").code, 404);
+        EXPECT_EQ(Get(endpointHelper, "/api/site_icon/512").code, 404);
+
+        // Asking again answers the same, and a logo replaced by one that does
+        // decode brings the icons back.
+        EXPECT_EQ(IconCount(Json::Value::FromText(
+                      Get(endpointHelper, "/manifest.webmanifest").body)), 0u);
+        SetLogo(endpointHelper, testDb, transaction, "logo.png", "png",
+                MakePng(64, 64, boost::gil::rgb8_pixel_t(10, 120, 60)));
+        EXPECT_EQ(IconCount(Json::Value::FromText(
+                      Get(endpointHelper, "/manifest.webmanifest").body)), 2u);
+    });
+    Auth::ServerConfig::Shutdown();
+}
+
 }  // namespace
 }  // namespace Endpoints

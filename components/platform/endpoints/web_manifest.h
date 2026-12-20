@@ -18,8 +18,8 @@ namespace Endpoints {
 //
 // The icons need a logo the server can resize: a PNG or JPEG site asset (what a
 // theme import or the Site Theme page stores). With any other logo (none, an
-// address elsewhere, an SVG) the manifest simply has no `icons`, and the icon
-// route answers 404.
+// address elsewhere, an SVG, or a PNG that can't be decoded) the manifest simply
+// has no `icons`, and the icon route answers 404.
 std::string GetWebManifest(WebApp& webApp, EndpointAuthHelper& endpointAuthHelper);
 
 // The PNG for `size`, or an empty string when the site has nothing to make one
