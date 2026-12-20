@@ -133,7 +133,13 @@ Json::Value Run(
             return;
         }
 
-        Json::Value body = Json::Value::FromText(req.body);
+        // An empty or unreadable body is the caller's mistake, not a server error.
+        Json::Value body;
+        try {
+            body = Json::Value::FromText(req.body);
+        } catch (const std::exception&) {
+            body = Json::Value();
+        }
         int64_t keptPersonId = 0;
         int64_t duplicatePersonId = 0;
         if (!ReadPersonId(body, "kept_person_id", keptPersonId) ||

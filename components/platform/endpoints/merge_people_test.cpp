@@ -167,7 +167,7 @@ TEST(MergePeopleTest, RefusesAMissingOrMalformedId) {
         SignIn(transaction, testDb, endpointHelper, /*makeAdmin=*/true);
 
         for (const char* body : {
-                 "", "{}", R"({"kept_person_id":1})", R"({"duplicate_person_id":2})",
+                 "", "not json", "{}", R"({"kept_person_id":1})", R"({"duplicate_person_id":2})",
                  R"({"kept_person_id":"abc","duplicate_person_id":2})",
                  R"({"kept_person_id":0,"duplicate_person_id":2})",
                  R"({"kept_person_id":-3,"duplicate_person_id":2})" }) {
