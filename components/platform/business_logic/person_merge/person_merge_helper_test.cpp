@@ -520,6 +520,27 @@ TEST(PersonMergeHelperTest, ListPersonColumnsFindsEveryTableThatPointsAtAPerson)
     });
 }
 
+// The coverage test every application repeats with its own rules (VAMP parity
+// 12.2): walk the schema, and fail on a table with a person foreign key that
+// nothing handles, or a rule for a table that isn't there. This is the
+// framework's own: with only the framework's rules, every framework table that
+// points at a person is handled.
+TEST(PersonMergeHelperTest, EveryFrameworkTableThatPointsAtAPersonIsCovered) {
+    TestDatabaseUtil testDb;
+    testDb.RunInTransaction("FrameworkCoverage", [&](Transaction& transaction) {
+        PersonMergeHelper helper(testDb.GetDatabaseHelper(), PersonMergeRules::Framework());
+
+        std::vector<PersonColumn> columns = helper.ListPersonColumns(transaction);
+
+        EXPECT_FALSE(columns.empty());
+        for (const PersonColumn& column : columns) {
+            EXPECT_TRUE(column.Covered())
+                << column.tableName << "." << column.columnName << ": " << column.problem;
+        }
+        EXPECT_THAT(helper.ListRulesWithoutATable(transaction), ::testing::IsEmpty());
+    });
+}
+
 TEST(PersonMergeHelperTest, ListRulesWithoutATableNamesARuleForATableThatIsNotThere) {
     TestDatabaseUtil testDb;
     testDb.RunInTransaction("StaleRules", [&](Transaction& transaction) {
