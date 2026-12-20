@@ -122,7 +122,7 @@ void WithWebhook(const char* name, Body body) {
     Auth::ServerConfig::Shutdown();
 }
 
-TEST(PostPayPalWebhookTest, AnEventPayPalVouchesForReachesTheHandler) {
+TEST(PayPalWebhookEndpointTest, AnEventPayPalVouchesForReachesTheHandler) {
     WithWebhook("PayPalWebhookVerified", [](Transaction& transaction, TestDatabaseUtil& testDb,
                                             EndpointTestHelper& endpointHelper, RecordingHandler& handler,
                                             FakePayPal& paypal) {
@@ -144,7 +144,7 @@ TEST(PostPayPalWebhookTest, AnEventPayPalVouchesForReachesTheHandler) {
     });
 }
 
-TEST(PostPayPalWebhookTest, TheLiveAppIsTriedFirstAndTheTestAppAfter) {
+TEST(PayPalWebhookEndpointTest, TheLiveAppIsTriedFirstAndTheTestAppAfter) {
     WithWebhook("PayPalWebhookBothApps", [](Transaction& transaction, TestDatabaseUtil& testDb,
                                             EndpointTestHelper& endpointHelper, RecordingHandler& handler,
                                             FakePayPal& paypal) {
@@ -160,7 +160,7 @@ TEST(PostPayPalWebhookTest, TheLiveAppIsTriedFirstAndTheTestAppAfter) {
     });
 }
 
-TEST(PostPayPalWebhookTest, LiveKeysPayPalRefusesDoNotStopTheTestAppFromVerifying) {
+TEST(PayPalWebhookEndpointTest, LiveKeysPayPalRefusesDoNotStopTheTestAppFromVerifying) {
     WithWebhook("PayPalWebhookLiveKeysBad", [](Transaction& transaction, TestDatabaseUtil& testDb,
                                                EndpointTestHelper& endpointHelper, RecordingHandler& handler,
                                                FakePayPal& paypal) {
@@ -176,7 +176,7 @@ TEST(PostPayPalWebhookTest, LiveKeysPayPalRefusesDoNotStopTheTestAppFromVerifyin
     });
 }
 
-TEST(PostPayPalWebhookTest, AnEventPayPalDoesNotVouchForIsRefusedAndNothingIsHandled) {
+TEST(PayPalWebhookEndpointTest, AnEventPayPalDoesNotVouchForIsRefusedAndNothingIsHandled) {
     WithWebhook("PayPalWebhookNotVerified", [](Transaction& transaction, TestDatabaseUtil& testDb,
                                                EndpointTestHelper& endpointHelper, RecordingHandler& handler,
                                                FakePayPal& paypal) {
@@ -190,7 +190,7 @@ TEST(PostPayPalWebhookTest, AnEventPayPalDoesNotVouchForIsRefusedAndNothingIsHan
     });
 }
 
-TEST(PostPayPalWebhookTest, ARequestMissingAHeaderIsRefusedWithoutAskingPayPal) {
+TEST(PayPalWebhookEndpointTest, ARequestMissingAHeaderIsRefusedWithoutAskingPayPal) {
     WithWebhook("PayPalWebhookMissingHeader", [](Transaction& transaction, TestDatabaseUtil& testDb,
                                                  EndpointTestHelper& endpointHelper, RecordingHandler& handler,
                                                  FakePayPal& paypal) {
@@ -207,7 +207,7 @@ TEST(PostPayPalWebhookTest, ARequestMissingAHeaderIsRefusedWithoutAskingPayPal) 
     });
 }
 
-TEST(PostPayPalWebhookTest, ACertificateThatIsNotPayPalsIsRefusedWithoutAskingPayPal) {
+TEST(PayPalWebhookEndpointTest, ACertificateThatIsNotPayPalsIsRefusedWithoutAskingPayPal) {
     WithWebhook("PayPalWebhookForeignCert", [](Transaction& transaction, TestDatabaseUtil& testDb,
                                                EndpointTestHelper& endpointHelper, RecordingHandler& handler,
                                                FakePayPal& paypal) {
@@ -221,7 +221,7 @@ TEST(PostPayPalWebhookTest, ACertificateThatIsNotPayPalsIsRefusedWithoutAskingPa
     });
 }
 
-TEST(PostPayPalWebhookTest, ABodyThatIsNotAnEventIsRefusedWithoutAskingPayPal) {
+TEST(PayPalWebhookEndpointTest, ABodyThatIsNotAnEventIsRefusedWithoutAskingPayPal) {
     WithWebhook("PayPalWebhookNotAnEvent", [](Transaction& transaction, TestDatabaseUtil& testDb,
                                               EndpointTestHelper& endpointHelper, RecordingHandler& handler,
                                               FakePayPal& paypal) {
@@ -233,7 +233,7 @@ TEST(PostPayPalWebhookTest, ABodyThatIsNotAnEventIsRefusedWithoutAskingPayPal) {
     });
 }
 
-TEST(PostPayPalWebhookTest, AStudioWithNoPayPalKeysAcceptsNothing) {
+TEST(PayPalWebhookEndpointTest, AStudioWithNoPayPalKeysAcceptsNothing) {
     WithWebhook("PayPalWebhookNoKeys", [](Transaction&, TestDatabaseUtil&, EndpointTestHelper& endpointHelper,
                                           RecordingHandler& handler, FakePayPal& paypal) {
         paypal.genuine = {"WEBHOOKIDTEST"};
@@ -243,7 +243,7 @@ TEST(PostPayPalWebhookTest, AStudioWithNoPayPalKeysAcceptsNothing) {
     });
 }
 
-TEST(PostPayPalWebhookTest, AStudioMissingItsWebhookIdAcceptsNothing) {
+TEST(PayPalWebhookEndpointTest, AStudioMissingItsWebhookIdAcceptsNothing) {
     WithWebhook("PayPalWebhookNoWebhookId", [](Transaction& transaction, TestDatabaseUtil& testDb,
                                                EndpointTestHelper& endpointHelper, RecordingHandler& handler,
                                                FakePayPal& paypal) {
@@ -258,7 +258,7 @@ TEST(PostPayPalWebhookTest, AStudioMissingItsWebhookIdAcceptsNothing) {
     });
 }
 
-TEST(PostPayPalWebhookTest, AHandlerThatFailsMakesPayPalSendItAgain) {
+TEST(PayPalWebhookEndpointTest, AHandlerThatFailsMakesPayPalSendItAgain) {
     WithWebhook("PayPalWebhookHandlerFails", [](Transaction& transaction, TestDatabaseUtil& testDb,
                                                 EndpointTestHelper& endpointHelper, RecordingHandler& handler,
                                                 FakePayPal& paypal) {
@@ -272,7 +272,7 @@ TEST(PostPayPalWebhookTest, AHandlerThatFailsMakesPayPalSendItAgain) {
     });
 }
 
-TEST(PostPayPalWebhookTest, WithNoHandlerRegisteredAVerifiedEventIsAcknowledged) {
+TEST(PayPalWebhookEndpointTest, WithNoHandlerRegisteredAVerifiedEventIsAcknowledged) {
     Auth::ServerConfig::Shutdown();
     Auth::ServerConfig::InitializeTestMode();
     TestDatabaseUtil testDb;

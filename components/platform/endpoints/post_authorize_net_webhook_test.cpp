@@ -71,7 +71,7 @@ void WithWebhook(const char* name, Body body) {
     Auth::ServerConfig::Shutdown();
 }
 
-TEST(PostAuthorizeNetWebhookTest, ASignedEventReachesTheHandler) {
+TEST(AuthorizeNetWebhookEndpointTest, ASignedEventReachesTheHandler) {
     WithWebhook("AnetWebhookSigned", [](Transaction& transaction, TestDatabaseUtil& testDb,
                                         EndpointTestHelper& endpointHelper, RecordingHandler& handler) {
         SaveSignatureKey(transaction, testDb, Payments::Mode::Test, kTestKey);
@@ -85,7 +85,7 @@ TEST(PostAuthorizeNetWebhookTest, ASignedEventReachesTheHandler) {
     });
 }
 
-TEST(PostAuthorizeNetWebhookTest, AnEventSignedWithTheLiveKeyIsAccepted) {
+TEST(AuthorizeNetWebhookEndpointTest, AnEventSignedWithTheLiveKeyIsAccepted) {
     WithWebhook("AnetWebhookLive", [](Transaction& transaction, TestDatabaseUtil& testDb,
                                       EndpointTestHelper& endpointHelper, RecordingHandler& handler) {
         SaveSignatureKey(transaction, testDb, Payments::Mode::Test, kTestKey);
@@ -96,7 +96,7 @@ TEST(PostAuthorizeNetWebhookTest, AnEventSignedWithTheLiveKeyIsAccepted) {
     });
 }
 
-TEST(PostAuthorizeNetWebhookTest, ABadSignatureIsRefusedAndNothingIsHandled) {
+TEST(AuthorizeNetWebhookEndpointTest, ABadSignatureIsRefusedAndNothingIsHandled) {
     WithWebhook("AnetWebhookBadSignature", [](Transaction& transaction, TestDatabaseUtil& testDb,
                                               EndpointTestHelper& endpointHelper, RecordingHandler& handler) {
         SaveSignatureKey(transaction, testDb, Payments::Mode::Test, kTestKey);
@@ -112,7 +112,7 @@ TEST(PostAuthorizeNetWebhookTest, ABadSignatureIsRefusedAndNothingIsHandled) {
     });
 }
 
-TEST(PostAuthorizeNetWebhookTest, ARequestWithNoSignatureIsRefused) {
+TEST(AuthorizeNetWebhookEndpointTest, ARequestWithNoSignatureIsRefused) {
     WithWebhook("AnetWebhookNoSignature", [](Transaction& transaction, TestDatabaseUtil& testDb,
                                              EndpointTestHelper& endpointHelper, RecordingHandler& handler) {
         SaveSignatureKey(transaction, testDb, Payments::Mode::Test, kTestKey);
@@ -121,7 +121,7 @@ TEST(PostAuthorizeNetWebhookTest, ARequestWithNoSignatureIsRefused) {
     });
 }
 
-TEST(PostAuthorizeNetWebhookTest, AStudioWithNoSignatureKeyAcceptsNothing) {
+TEST(AuthorizeNetWebhookEndpointTest, AStudioWithNoSignatureKeyAcceptsNothing) {
     WithWebhook("AnetWebhookNoKey", [](Transaction&, TestDatabaseUtil&, EndpointTestHelper& endpointHelper,
                                        RecordingHandler& handler) {
         // Signed with an empty key: must not count as verified.
@@ -130,7 +130,7 @@ TEST(PostAuthorizeNetWebhookTest, AStudioWithNoSignatureKeyAcceptsNothing) {
     });
 }
 
-TEST(PostAuthorizeNetWebhookTest, ASignedBodyThatIsNotANotificationIsRefused) {
+TEST(AuthorizeNetWebhookEndpointTest, ASignedBodyThatIsNotANotificationIsRefused) {
     WithWebhook("AnetWebhookNotAnEvent", [](Transaction& transaction, TestDatabaseUtil& testDb,
                                             EndpointTestHelper& endpointHelper, RecordingHandler& handler) {
         SaveSignatureKey(transaction, testDb, Payments::Mode::Test, kTestKey);
@@ -140,7 +140,7 @@ TEST(PostAuthorizeNetWebhookTest, ASignedBodyThatIsNotANotificationIsRefused) {
     });
 }
 
-TEST(PostAuthorizeNetWebhookTest, AHandlerThatFailsMakesAuthorizeNetSendItAgain) {
+TEST(AuthorizeNetWebhookEndpointTest, AHandlerThatFailsMakesAuthorizeNetSendItAgain) {
     WithWebhook("AnetWebhookHandlerFails", [](Transaction& transaction, TestDatabaseUtil& testDb,
                                               EndpointTestHelper& endpointHelper, RecordingHandler& handler) {
         SaveSignatureKey(transaction, testDb, Payments::Mode::Test, kTestKey);
@@ -151,7 +151,7 @@ TEST(PostAuthorizeNetWebhookTest, AHandlerThatFailsMakesAuthorizeNetSendItAgain)
     });
 }
 
-TEST(PostAuthorizeNetWebhookTest, WithNoHandlerRegisteredAVerifiedEventIsAcknowledged) {
+TEST(AuthorizeNetWebhookEndpointTest, WithNoHandlerRegisteredAVerifiedEventIsAcknowledged) {
     Auth::ServerConfig::Shutdown();
     Auth::ServerConfig::InitializeTestMode();
     TestDatabaseUtil testDb;

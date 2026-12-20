@@ -6,11 +6,11 @@ namespace AuthorizeNet {
 namespace Test {
 namespace {
 
-TEST(TestAuthorizeNetClientTest, ReportsItselfAsAuthorizeNet) {
+TEST(AuthorizeNetTestClientTest, ReportsItselfAsAuthorizeNet) {
     EXPECT_EQ(MakeTestAuthorizeNetClient()->GetProcessor(), Payments::Processor::AuthorizeNet);
 }
 
-TEST(TestAuthorizeNetClientTest, ADeclineIsAPaymentDeclinedException) {
+TEST(AuthorizeNetTestClientTest, ADeclineIsAPaymentDeclinedException) {
     TestAuthorizeNetClient client;
     client.QueueCardDeclined();
     try {
@@ -22,13 +22,13 @@ TEST(TestAuthorizeNetClientTest, ADeclineIsAPaymentDeclinedException) {
     }
 }
 
-TEST(TestAuthorizeNetClientTest, ASavedCardsIdCarriesItsCustomerProfile) {
+TEST(AuthorizeNetTestClientTest, ASavedCardsIdCarriesItsCustomerProfile) {
     TestAuthorizeNetClient client;
     Payments::CardResult card = client.CreateCard("k", "nonce", "50000");
     EXPECT_NE(card.cardId.find(':'), std::string::npos);
 }
 
-TEST(TestAuthorizeNetClientTest, NamesTheSandboxDeclineZip) {
+TEST(AuthorizeNetTestClientTest, NamesTheSandboxDeclineZip) {
     EXPECT_STREQ(TestAuthorizeNetClient::kDeclinedZip, "46282");
 }
 

@@ -8,18 +8,18 @@ namespace PayPal {
 namespace Test {
 namespace {
 
-TEST(TestPayPalClientTest, ReportsItselfAsPayPal) {
+TEST(PayPalTestClientTest, ReportsItselfAsPayPal) {
     TestPayPalClientPtr client = MakeTestPayPalClient();
     EXPECT_EQ(client->GetProcessor(), Payments::Processor::PayPal);
 }
 
-TEST(TestPayPalClientTest, IsBothHalvesOfAPayPalClient) {
+TEST(PayPalTestClientTest, IsBothHalvesOfAPayPalClient) {
     TestPayPalClientPtr client = MakeTestPayPalClient();
     Payments::ProcessorClientPtr asProcessor = client;
     EXPECT_NE(AsPayPalExtras(asProcessor), nullptr);
 }
 
-TEST(TestPayPalClientTest, MakesOrdersAndRecordsThem) {
+TEST(PayPalTestClientTest, MakesOrdersAndRecordsThem) {
     TestPayPalClient client;
     PayPalExtras::OrderResult first = client.CreateOrder(2500, "USD", "idem-1", "Drop-in");
     PayPalExtras::OrderResult second = client.CreateOrder(900, "USD", "idem-2", "");
@@ -30,7 +30,7 @@ TEST(TestPayPalClientTest, MakesOrdersAndRecordsThem) {
     EXPECT_EQ(client.GetCreateOrderCalls()[0].note, "Drop-in");
 }
 
-TEST(TestPayPalClientTest, VerifiesWebhooksUntilToldNotTo) {
+TEST(PayPalTestClientTest, VerifiesWebhooksUntilToldNotTo) {
     TestPayPalClient client;
     PayPalExtras::WebhookHeaders headers;
     headers.transmissionId = "tid";
@@ -42,18 +42,18 @@ TEST(TestPayPalClientTest, VerifiesWebhooksUntilToldNotTo) {
     EXPECT_EQ(client.GetVerifyWebhookCalls()[0].headers.transmissionId, "tid");
 }
 
-TEST(TestPayPalClientTest, ADeclineIsAPaymentDeclinedException) {
+TEST(PayPalTestClientTest, ADeclineIsAPaymentDeclinedException) {
     TestPayPalClient client;
     client.QueueCardDeclined();
     EXPECT_THROW(client.CreatePayment("ORDER1", 100, "USD", "k", "", "", Payments::RetryPolicy::Default(), false),
                  Payments::PaymentDeclinedException);
 }
 
-TEST(TestPayPalClientTest, NamesTheSandboxDeclineTrigger) {
+TEST(PayPalTestClientTest, NamesTheSandboxDeclineTrigger) {
     EXPECT_NE(std::string(TestPayPalClient::kDeclineMockResponse).find("INSTRUMENT_DECLINED"), std::string::npos);
 }
 
-TEST(TestPayPalClientTest, IdsLookLikePayPalsNotStripes) {
+TEST(PayPalTestClientTest, IdsLookLikePayPalsNotStripes) {
     TestPayPalClient client;
     Payments::PaymentResult payment =
         client.CreatePayment("ORDER1", 100, "USD", "k", "", "", Payments::RetryPolicy::Default(), false);
