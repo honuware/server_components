@@ -256,7 +256,31 @@ void TestSquareClient::QueueRefundError(std::exception_ptr error) {
     refundResponses_.push(error);
 }
 
+std::vector<LocationInfo> TestSquareClient::ListLocations() {
+    ++listLocationsCalls_;
+    if (locationResponses_.empty()) {
+        return {};
+    }
+    auto next = std::move(locationResponses_.front());
+    locationResponses_.pop();
+    if (std::holds_alternative<std::exception_ptr>(next)) {
+        std::rethrow_exception(std::get<std::exception_ptr>(next));
+    }
+    return std::get<std::vector<LocationInfo>>(std::move(next));
+}
+
+void TestSquareClient::QueueLocations(std::vector<LocationInfo> locations) {
+    locationResponses_.push(std::move(locations));
+}
+
+void TestSquareClient::QueueListLocationsError(std::exception_ptr error) {
+    locationResponses_.push(error);
+}
+
 void TestSquareClient::ClearQueuedResponses() {
+    std::queue<std::variant<std::vector<LocationInfo>, std::exception_ptr>> emptyLocations;
+    locationResponses_.swap(emptyLocations);
+
     std::queue<std::variant<PaymentResult, std::exception_ptr>> emptyPayments;
     queuedResponses_.swap(emptyPayments);
 

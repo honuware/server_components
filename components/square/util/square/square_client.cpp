@@ -360,6 +360,35 @@ public:
             });
     }
 
+    std::vector<LocationInfo> ListLocations() override {
+        return ExecuteGetWithRetry(
+            "/locations",
+            RetryPolicy::Default(),
+            [](const Json::Value& response) {
+                std::vector<LocationInfo> locations;
+                const Json::Value* locationsArray = nullptr;
+                if (!response.HasChild("locations", &locationsArray) ||
+                    !locationsArray->IsArray()) {
+                    return locations;
+                }
+                for (const auto& locationJson : locationsArray->GetArray()) {
+                    LocationInfo location;
+                    const Json::Value* val = nullptr;
+                    if (locationJson.HasChild("id", &val)) {
+                        location.locationId = val->ToSimpleString();
+                    }
+                    if (locationJson.HasChild("name", &val)) {
+                        location.name = val->ToSimpleString();
+                    }
+                    if (locationJson.HasChild("status", &val)) {
+                        location.status = val->ToSimpleString();
+                    }
+                    locations.push_back(std::move(location));
+                }
+                return locations;
+            });
+    }
+
 private:
     Http::HttpClientPtr httpClient_;
     std::string accessToken_;

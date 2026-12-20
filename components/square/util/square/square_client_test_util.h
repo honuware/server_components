@@ -148,6 +148,11 @@ public:
         return refundPaymentCalls_.size();
     }
 
+    std::vector<LocationInfo> ListLocations() override;
+    size_t GetListLocationsCallCount() const { return listLocationsCalls_; }
+    void QueueLocations(std::vector<LocationInfo> locations);
+    void QueueListLocationsError(std::exception_ptr error);
+
     void ClearCalls();
 
     // Set up fake responses — Payments
@@ -200,6 +205,9 @@ private:
 
     std::vector<DisableCardArgs> disableCardCalls_;
     std::queue<std::variant<int, std::exception_ptr>> disableCardResponses_;
+
+    size_t listLocationsCalls_ = 0;
+    std::queue<std::variant<std::vector<LocationInfo>, std::exception_ptr>> locationResponses_;
 
     std::vector<RefundPaymentArgs> refundPaymentCalls_;
     std::queue<std::variant<RefundResult, std::exception_ptr>> refundResponses_;

@@ -10,6 +10,8 @@ target_sources(honuware_square
     square_errors.h
     square_client.h
     square_client.cpp
+    square_processor_client.h
+    square_processor_client.cpp
 )
 
 # Phase 2.6: the Square client test double ships in honuware_testing; its own
@@ -24,6 +26,7 @@ target_sources(${HONUWARE_TESTS_TARGET}
     PUBLIC
     square_client_test.cpp
     square_client_test_util_test.cpp
+    square_processor_client_test.cpp
 )
 
-target_link_libraries(honuware_square PUBLIC honuware_foundation)
+target_link_libraries(honuware_square PUBLIC honuware_payments honuware_foundation)

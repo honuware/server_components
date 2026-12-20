@@ -300,4 +300,23 @@ TEST(TestSquareClientTest, ClearCallsResetsAllHistories) {
     EXPECT_EQ(testClient->GetDisableCardCallCount(), 0);
 }
 
+TEST(TestSquareClientTest, ListLocationsAnswersQueuedLocationsThenErrors) {
+    auto testClient = Square::Test::MakeTestSquareClient();
+
+    EXPECT_TRUE(testClient->ListLocations().empty());
+
+    Square::LocationInfo location;
+    location.locationId = "LOC1";
+    location.name = "Main";
+    testClient->QueueLocations({location});
+    auto locations = testClient->ListLocations();
+    ASSERT_EQ(locations.size(), 1u);
+    EXPECT_EQ(locations[0].locationId, "LOC1");
+
+    testClient->QueueListLocationsError(
+        std::make_exception_ptr(Square::AuthenticationException("UNAUTHORIZED", "bad token")));
+    EXPECT_THROW(testClient->ListLocations(), Square::AuthenticationException);
+    EXPECT_EQ(testClient->GetListLocationsCallCount(), 3u);
+}
+
 }  // namespace
