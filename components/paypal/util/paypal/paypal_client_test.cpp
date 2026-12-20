@@ -269,13 +269,33 @@ TEST(PayPalClientTest, AnOrderTheCardWasNeverConfirmedForIsRefused) {
     EXPECT_EQ(f.apiRequests.size(), 1u);
 }
 
-TEST(PayPalClientTest, AnOrderAlreadyCapturedIsAnsweredWithoutCapturingAgain) {
+TEST(PayPalClientTest, ARetryOfACapturedOrderGetsTheSameCaptureBack) {
     Fixture f;
     f.Answer(200, kCapturedOrder);
+    // PayPal answers a repeated PayPal-Request-Id with the response it kept.
+    f.Answer(201, kCapturedOrder);
     Payments::PaymentResult result =
         f.client->CreatePayment("ORDER17CHARS000001", 2500, "USD", "k", "", "", RetryPolicy::NoRetry(), false);
     EXPECT_EQ(result.paymentId, "CAPTURE9");
-    EXPECT_EQ(f.apiRequests.size(), 1u);
+    ASSERT_EQ(f.apiRequests.size(), 2u);
+    EXPECT_EQ(f.apiRequests[1].method, "POST");
+    EXPECT_EQ(f.apiRequests[1].headers.at("PayPal-Request-Id"), "k");
+}
+
+TEST(PayPalClientTest, AnOrderAlreadyCapturedIsNotAnotherPurchasesPayment) {
+    Fixture f;
+    f.Answer(200, kCapturedOrder);
+    // A different PayPal-Request-Id: PayPal refuses a second capture.
+    f.Answer(422, R"({"name": "UNPROCESSABLE_ENTITY", "message": "The requested action could not be performed.",
+        "details": [{"issue": "ORDER_ALREADY_CAPTURED", "description": "Order already captured."}]})");
+    try {
+        f.client->CreatePayment("ORDER17CHARS000001", 2500, "USD", "other-key", "", "", RetryPolicy::NoRetry(), false);
+        FAIL() << "a second purchase must not be answered with the first one's capture";
+    } catch (const Payments::InvalidRequestException& e) {
+        EXPECT_EQ(e.GetCode(), "ORDER_ALREADY_CAPTURED");
+    }
+    ASSERT_EQ(f.apiRequests.size(), 2u);
+    EXPECT_EQ(f.apiRequests[1].headers.at("PayPal-Request-Id"), "other-key");
 }
 
 TEST(PayPalClientTest, ADeclinedCaptureIsAPaymentDeclinedException) {

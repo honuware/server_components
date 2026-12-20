@@ -508,16 +508,16 @@ private:
         }
 
         const std::string status = StringOf(order, "status");
-        if (status == "COMPLETED") {
-            // Captured already (a retry of a request that did get through).
-            return ResultOfOrder(order, amountCents, currency);
-        }
+        // An order that is COMPLETED was captured by some call. Only a retry of
+        // that call, with its PayPal-Request-Id, gets the same capture back
+        // from the POST below; any other call is refused (ORDER_ALREADY_CAPTURED),
+        // so one order never answers for a second purchase.
         if (status == "PAYER_ACTION_REQUIRED") {
             throw Payments::PaymentDeclinedException(
                 "authentication_required",
                 "This card needs the customer to confirm the payment with their bank.");
         }
-        if (status != "APPROVED") {
+        if (status != "APPROVED" && status != "COMPLETED") {
             throw Payments::InvalidRequestException(
                 "order_not_approved", "The card was not confirmed, so nothing was charged.", "source");
         }
