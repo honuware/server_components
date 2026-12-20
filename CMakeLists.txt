@@ -119,7 +119,12 @@ include(${CMAKE_CURRENT_LIST_DIR}/cmake/honuware_layering.cmake)
 #   honuware_data       = sql_util core (database_access, schema, json, procs)
 #   honuware_services   = util/secrets + util/mail + the config_secrets storage
 #                         table (the secrets service owns it); links data
-#   honuware_square     = util/square Square API client; links foundation only
+#   honuware_payments   = util/payments ProcessorClient interface + settings
+#                         types (Phase 13); links foundation only
+#   honuware_square     = util/square Square API client + its ProcessorClient
+#                         adapter; links payments + foundation
+#   honuware_stripe     = util/stripe Stripe REST client + webhook signature
+#                         check; links payments + foundation
 #   honuware_scheduler  = generic scheduled-jobs engine; links foundation only
 #   honuware_platform   = framework db_schema + table_helpers, business_logic
 #                         auth/images/migration engine, web core; links services
@@ -130,7 +135,9 @@ include(${CMAKE_CURRENT_LIST_DIR}/cmake/honuware_layering.cmake)
 honuware_add_component(NAME honuware_foundation)
 honuware_add_component(NAME honuware_data)
 honuware_add_component(NAME honuware_services)
+honuware_add_component(NAME honuware_payments)
 honuware_add_component(NAME honuware_square)
+honuware_add_component(NAME honuware_stripe)
 honuware_add_component(NAME honuware_scheduler)
 honuware_add_component(NAME honuware_platform)
 honuware_add_component(NAME honuware_testing)
@@ -205,7 +212,9 @@ target_include_directories(honuware_testing PUBLIC ${CMAKE_CURRENT_LIST_DIR})
 add_subdirectory(components/foundation)
 add_subdirectory(components/data)
 add_subdirectory(components/services)
+add_subdirectory(components/payments)
 add_subdirectory(components/square)
+add_subdirectory(components/stripe)
 add_subdirectory(components/scheduler)
 add_subdirectory(components/platform)
 add_subdirectory(components/testing)
@@ -222,6 +231,8 @@ add_subdirectory(components/testing)
 # fails to resolve. These run in BOTH modes — in consumed mode the app removed its
 # own copies of these edges and relies on us to declare them.
 target_link_libraries(honuware_platform PUBLIC
+    honuware_stripe
+    honuware_payments
     honuware_services
     honuware_data
     honuware_foundation)
@@ -229,6 +240,8 @@ target_link_libraries(honuware_platform PUBLIC
 target_link_libraries(honuware_testing PUBLIC
     honuware_platform
     honuware_square
+    honuware_stripe
+    honuware_payments
     ${GTEST_LIB}
     ${PQXX_LIB}
     ${CROW_LIB})

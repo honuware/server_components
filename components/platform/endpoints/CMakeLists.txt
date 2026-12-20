@@ -30,6 +30,11 @@ target_sources(honuware_platform
     # Beta feedback 13.1: the page's tags for the browser; robots + sitemap.
     get_page_head.h
     get_page_head.cpp
+    # Phase 13: /api/payment_config and the Stripe webhook.
+    get_payment_config.h
+    get_payment_config.cpp
+    post_stripe_webhook.h
+    post_stripe_webhook.cpp
     robots_and_sitemap.h
     robots_and_sitemap.cpp
     site_font_face.h
@@ -163,6 +168,8 @@ target_sources(${HONUWARE_TESTS_TARGET}
     site_info_test.cpp
     page_route_test.cpp
     get_page_head_test.cpp
+    get_payment_config_test.cpp
+    post_stripe_webhook_test.cpp
     robots_and_sitemap_test.cpp
     site_font_face_test.cpp
     manage_site_theme_test.cpp

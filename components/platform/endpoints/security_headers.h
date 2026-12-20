@@ -1,11 +1,15 @@
 #pragma once
 
+#include <functional>
+#include <optional>
 #include <string>
 #include <string_view>
 #include <utility>
 
 #include <crow/http_request.h>
 #include <crow/http_response.h>
+
+#include "util/payments/processor_settings.h"
 
 // Phase 7.1 of the security review: SecurityHeaders middleware.
 //
@@ -37,6 +41,13 @@ namespace Endpoints {
 // it is already listed (case-insensitive) or the value is `*`.
 std::string AddToVary(std::string_view existing, std::string_view token);
 
+// Phase 13.3: the Content-Security-Policy, with one payment processor's card
+// form allowed in. `payment` empty gives the base policy, unchanged. Each
+// source is added to its own directive only (a processor's script to
+// script-src, its frames to frame-src, and so on), never to default-src, so
+// letting Stripe in does not let it do anything else.
+std::string BuildContentSecurityPolicy(const std::optional<Payments::CspSources>& payment);
+
 class SecurityHeaders {
 public:
     struct context {};
@@ -60,9 +71,20 @@ public:
     void SetServerBanner(std::string banner) { serverBanner_ = std::move(banner); }
     const std::string& GetServerBanner() const { return serverBanner_; }
 
+    // Phase 13.3: which processor's card form this response's page may load.
+    // The answer depends on the studio (each has its own processor and mode),
+    // so it is asked per request. Unset (the default), or answering nothing,
+    // the policy allows no payment processor at all.
+    using PaymentSourcesProvider =
+        std::function<std::optional<Payments::CspSources>(const crow::request&)>;
+    void SetPaymentSourcesProvider(PaymentSourcesProvider provider) {
+        paymentSourcesProvider_ = std::move(provider);
+    }
+
 private:
     bool enabled_ = true;
     std::string serverBanner_;
+    PaymentSourcesProvider paymentSourcesProvider_;
 };
 
 }  // namespace Endpoints

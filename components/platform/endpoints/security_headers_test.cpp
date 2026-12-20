@@ -4,6 +4,9 @@
 #include <crow/http_response.h>
 #include <gtest/gtest.h>
 
+#include <optional>
+#include <stdexcept>
+
 #include "business_logic/auth/server_config.h"
 #include "endpoints/endpoint_test_helper.h"
 #include "test/src/util/database_test_helper.h"
@@ -288,6 +291,107 @@ TEST(SecurityHeadersTest, ProdModeEmitsHstsAndCsp) {
         // Always-on fires too — not exclusive with prod headers.
         EXPECT_EQ(GetHeader(res, "X-Content-Type-Options"), "nosniff");
         EXPECT_EQ(GetHeader(res, "Server"), "Knotty Yoga");
+    });
+
+    Auth::ServerConfig::Shutdown();
+}
+
+// ---- Phase 13.3: one payment processor's card form, and no other ----
+
+TEST(SecurityHeadersTest, BaseCspIsUnchangedWithNoPaymentSources) {
+    EXPECT_EQ(BuildContentSecurityPolicy(std::nullopt),
+        "default-src 'self'; script-src 'self'; style-src 'self' 'unsafe-inline'; "
+        "img-src 'self' data:; connect-src 'self'; frame-src https://www.google.com; "
+        "frame-ancestors 'none'; base-uri 'none'");
+}
+
+TEST(SecurityHeadersTest, StripeSourcesWidenOnlyTheDirectivesACardFormNeeds) {
+    std::string csp = BuildContentSecurityPolicy(
+        Payments::CspSourcesFor({Payments::Processor::Stripe, Payments::Mode::Live}));
+
+    EXPECT_NE(csp.find("script-src 'self' https://js.stripe.com;"), std::string::npos) << csp;
+    EXPECT_NE(csp.find("frame-src https://www.google.com https://js.stripe.com https://hooks.stripe.com;"),
+        std::string::npos) << csp;
+    EXPECT_NE(csp.find("connect-src 'self' https://api.stripe.com;"), std::string::npos) << csp;
+    // Nothing else about the policy moved.
+    EXPECT_NE(csp.find("default-src 'self';"), std::string::npos);
+    EXPECT_NE(csp.find("frame-ancestors 'none'"), std::string::npos);
+    EXPECT_NE(csp.find("base-uri 'none'"), std::string::npos);
+    // And Square is not trusted.
+    EXPECT_EQ(csp.find("square"), std::string::npos) << csp;
+}
+
+TEST(SecurityHeadersTest, SquareSourcesDoNotTrustStripe) {
+    std::string csp = BuildContentSecurityPolicy(
+        Payments::CspSourcesFor({Payments::Processor::Square, Payments::Mode::Test}));
+    EXPECT_NE(csp.find("script-src 'self' https://sandbox.web.squarecdn.com;"), std::string::npos) << csp;
+    EXPECT_NE(csp.find("font-src 'self' "), std::string::npos) << csp;
+    EXPECT_EQ(csp.find("stripe"), std::string::npos) << csp;
+}
+
+TEST(SecurityHeadersTest, ProdModeCspFollowsTheStudiosProcessorPerRequest) {
+    Auth::ServerConfig::Shutdown();
+
+    TestDatabaseUtil testDb;
+    testDb.RunInTransaction("ProdCspFollowsProcessor", [&](Transaction& tx) {
+        EndpointTestHelper endpointHelper(tx, testDb);
+        auto secrets = endpointHelper.GetSecretsHelper();
+        secrets->AddSecret(tx, Secrets::kServerProductionMode, "true");
+        secrets->AddSecret(tx, Secrets::kWebsiteAddress, "knottyyoga.example");
+        Auth::ServerConfig::Initialize(tx, secrets, &endpointHelper.GetWebApp());
+        ASSERT_TRUE(Auth::ServerConfig::GetInstance().IsProdMode());
+
+        Payments::Processor current = Payments::Processor::Stripe;
+        SecurityHeaders mw;
+        mw.SetPaymentSourcesProvider([&](const crow::request&) {
+            return std::optional<Payments::CspSources>(
+                Payments::CspSourcesFor({current, Payments::Mode::Live}));
+        });
+
+        crow::request req;
+        {
+            crow::response res;
+            SecurityHeaders::context ctx;
+            mw.after_handle(req, res, ctx);
+            std::string csp = GetHeader(res, "Content-Security-Policy");
+            EXPECT_NE(csp.find("js.stripe.com"), std::string::npos);
+            EXPECT_EQ(csp.find("squarecdn"), std::string::npos);
+        }
+        // The studio switches processors: the very next response follows.
+        current = Payments::Processor::Square;
+        {
+            crow::response res;
+            SecurityHeaders::context ctx;
+            mw.after_handle(req, res, ctx);
+            std::string csp = GetHeader(res, "Content-Security-Policy");
+            EXPECT_NE(csp.find("squarecdn"), std::string::npos);
+            EXPECT_EQ(csp.find("stripe"), std::string::npos);
+        }
+    });
+
+    Auth::ServerConfig::Shutdown();
+}
+
+TEST(SecurityHeadersTest, AFailingProviderFallsBackToTheBasePolicy) {
+    Auth::ServerConfig::Shutdown();
+
+    TestDatabaseUtil testDb;
+    testDb.RunInTransaction("ProdCspProviderFails", [&](Transaction& tx) {
+        EndpointTestHelper endpointHelper(tx, testDb);
+        auto secrets = endpointHelper.GetSecretsHelper();
+        secrets->AddSecret(tx, Secrets::kServerProductionMode, "true");
+        secrets->AddSecret(tx, Secrets::kWebsiteAddress, "knottyyoga.example");
+        Auth::ServerConfig::Initialize(tx, secrets, &endpointHelper.GetWebApp());
+
+        SecurityHeaders mw;
+        mw.SetPaymentSourcesProvider([](const crow::request&) -> std::optional<Payments::CspSources> {
+            throw std::runtime_error("database is down");
+        });
+        crow::request req;
+        crow::response res;
+        SecurityHeaders::context ctx;
+        mw.after_handle(req, res, ctx);
+        EXPECT_EQ(GetHeader(res, "Content-Security-Policy"), BuildContentSecurityPolicy(std::nullopt));
     });
 
     Auth::ServerConfig::Shutdown();

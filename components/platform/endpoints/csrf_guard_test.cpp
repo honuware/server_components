@@ -118,6 +118,26 @@ TEST(CsrfGuardTest, LoginPathBypasses) {
     EXPECT_FALSE(WasRejected(res));
 }
 
+// Phase 13.2: Stripe's servers have no cookie; the webhook's signature is its
+// authentication.
+TEST(CsrfGuardTest, StripeWebhookPathBypasses) {
+    CsrfGuard guard;
+    auto req = MakeReq(crow::HTTPMethod::Post, "/api/stripe/webhook");
+    crow::response res;
+    CsrfGuard::context ctx;
+    guard.before_handle(req, res, ctx);
+    EXPECT_FALSE(WasRejected(res));
+}
+
+TEST(CsrfGuardTest, OtherStripePathsDoNotBypass) {
+    CsrfGuard guard;
+    auto req = MakeReq(crow::HTTPMethod::Post, "/api/stripe/anything_else");
+    crow::response res;
+    CsrfGuard::context ctx;
+    guard.before_handle(req, res, ctx);
+    EXPECT_TRUE(WasRejected(res));
+}
+
 TEST(CsrfGuardTest, RegisterPathBypasses) {
     CsrfGuard guard;
     auto req = MakeReq(crow::HTTPMethod::Post, "/api/register");

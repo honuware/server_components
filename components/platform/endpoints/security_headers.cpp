@@ -2,6 +2,7 @@
 
 #include <cctype>
 #include <string_view>
+#include <vector>
 
 #include "business_logic/auth/server_config.h"
 
@@ -106,8 +107,36 @@ void SecurityHeaders::before_handle(
     // the response object.
 }
 
+std::string BuildContentSecurityPolicy(const std::optional<Payments::CspSources>& payment) {
+    if (!payment.has_value()) {
+        return std::string(kCsp);
+    }
+    auto directive = [](std::string_view name, std::string_view base,
+                        const std::vector<std::string>& extra) {
+        std::string text(name);
+        text += " ";
+        text += base;
+        for (const std::string& source : extra) {
+            text += " ";
+            text += source;
+        }
+        return text;
+    };
+    // The same directives, in the same order, as kCsp: only the ones a card
+    // form needs are widened.
+    return "default-src 'self'; " +
+        directive("script-src", "'self'", payment->script) + "; " +
+        directive("style-src", "'self' 'unsafe-inline'", payment->style) + "; " +
+        "img-src 'self' data:; " +
+        directive("connect-src", "'self'", payment->connect) + "; " +
+        directive("frame-src", "https://www.google.com", payment->frame) + "; " +
+        (payment->font.empty() ? std::string() : directive("font-src", "'self'", payment->font) + "; ") +
+        "frame-ancestors 'none'; "
+        "base-uri 'none'";
+}
+
 void SecurityHeaders::after_handle(
-    crow::request& /*req*/,
+    crow::request& req,
     crow::response& res,
     context& /*ctx*/) {
     if (!enabled_) return;
@@ -152,7 +181,17 @@ void SecurityHeaders::after_handle(
 
     if (isProd) {
         res.set_header("Strict-Transport-Security", std::string(kHsts));
-        res.set_header("Content-Security-Policy", std::string(kCsp));
+        std::optional<Payments::CspSources> payment;
+        if (paymentSourcesProvider_) {
+            // A provider that fails (the database is down) must not take the
+            // whole response with it: fall back to the policy with no processor.
+            try {
+                payment = paymentSourcesProvider_(req);
+            } catch (const std::exception&) {
+                payment.reset();
+            }
+        }
+        res.set_header("Content-Security-Policy", BuildContentSecurityPolicy(payment));
     }
 }
 

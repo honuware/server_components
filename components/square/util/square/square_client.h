@@ -2,6 +2,7 @@
 
 #include <chrono>
 #include <memory>
+#include <stdexcept>
 #include <string>
 #include <vector>
 
@@ -46,6 +47,13 @@ struct CardInfo {
     int64_t expMonth = 0;
     int64_t expYear = 0;
     bool enabled = false;
+};
+
+// One of the studio's Square locations (Phase 13.5: what Test connection reads).
+struct LocationInfo {
+    std::string locationId;
+    std::string name;
+    std::string status;
 };
 
 struct RetryPolicy {
@@ -113,7 +121,15 @@ public:
         const std::string& reason = "",
         const RetryPolicy& retryPolicy = RetryPolicy::Default()) = 0;
 
+    // Phase 13.5: the harmless call Test connection makes, GET /v2/locations.
+    // Not pure, so a SquareClient written before it existed still compiles; one
+    // that doesn't override it refuses.
+    virtual std::vector<LocationInfo> ListLocations() {
+        throw std::logic_error("This SquareClient does not list locations");
+    }
+
 protected:
+
     SquareClient() = default;
     SquareClient(const SquareClient&) = default;
     SquareClient& operator=(const SquareClient&) = default;

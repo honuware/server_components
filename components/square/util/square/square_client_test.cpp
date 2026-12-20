@@ -589,4 +589,52 @@ TEST(SquareClientTest, RefundPaymentInvalidRequest) {
     }, Square::InvalidRequestException);
 }
 
+// ListLocations tests (Phase 13.5: what Test connection reads)
+
+TEST(SquareClientTest, ListLocationsReadsEachLocation) {
+    auto testHttpClient = Http::Test::MakeTestHttpClient();
+    auto squareClient = Square::MakeSquareClient(
+        testHttpClient, "test-token", /*sandbox=*/true);
+
+    testHttpClient->SetNextResponse(200, R"({
+        "locations": [
+            {"id": "LOC1", "name": "Main studio", "status": "ACTIVE"},
+            {"id": "LOC2", "name": "Annex", "status": "INACTIVE"}
+        ]
+    })");
+
+    auto locations = squareClient->ListLocations();
+
+    ASSERT_EQ(locations.size(), 2u);
+    EXPECT_EQ(locations[0].locationId, "LOC1");
+    EXPECT_EQ(locations[0].name, "Main studio");
+    EXPECT_EQ(locations[1].status, "INACTIVE");
+    ASSERT_EQ(testHttpClient->GetRequestCount(), 1);
+    EXPECT_EQ(testHttpClient->GetRequests()[0].url,
+        "https://connect.squareupsandbox.com/v2/locations");
+    EXPECT_EQ(testHttpClient->GetRequests()[0].method, "GET");
+}
+
+TEST(SquareClientTest, ListLocationsAnswersEmptyWhenThereAreNone) {
+    auto testHttpClient = Http::Test::MakeTestHttpClient();
+    auto squareClient = Square::MakeSquareClient(
+        testHttpClient, "test-token", /*sandbox=*/true);
+    testHttpClient->SetNextResponse(200, "{}");
+    EXPECT_TRUE(squareClient->ListLocations().empty());
+}
+
+TEST(SquareClientTest, ListLocationsWithABadTokenIsAnAuthenticationError) {
+    auto testHttpClient = Http::Test::MakeTestHttpClient();
+    auto squareClient = Square::MakeSquareClient(
+        testHttpClient, "wrong-token", /*sandbox=*/true);
+    testHttpClient->SetNextResponse(401, R"({
+        "errors": [{
+            "category": "AUTHENTICATION_ERROR",
+            "code": "UNAUTHORIZED",
+            "detail": "The `Authorization` http header of your request was incorrect."
+        }]
+    })");
+    EXPECT_THROW(squareClient->ListLocations(), Square::AuthenticationException);
+}
+
 }  // namespace
