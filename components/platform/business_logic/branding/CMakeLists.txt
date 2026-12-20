@@ -27,6 +27,9 @@ target_sources(honuware_platform PRIVATE
     # Beta feedback 13.1 — robots.txt and sitemap.xml.
     site_index.h
     site_index.cpp
+    # VAMP 16 — the web app manifest behind Add to Home Screen.
+    web_manifest.h
+    web_manifest.cpp
     # Phase 9 — a whole look as a portable artifact (theme bundles).
     theme_bundle.h
     theme_bundle_assets.h
@@ -63,6 +66,7 @@ target_sources(${HONUWARE_TESTS_TARGET} PUBLIC
     page_head_test.cpp
     page_shell_source_test.cpp
     site_index_test.cpp
+    web_manifest_test.cpp
     theme_bundle_assets_test.cpp
     theme_bundle_sections_test.cpp
     theme_bundle_migrations_test.cpp
