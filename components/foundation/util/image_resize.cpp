@@ -10,9 +10,13 @@
 #include <boost/iostreams/device/back_inserter.hpp>
 #include <boost/iostreams/stream.hpp>
 
+#include <png.h>
+
 #include <algorithm>
 #include <cmath>
+#include <cstring>
 #include <stdexcept>
+#include <string>
 
 namespace ImageResize {
 
@@ -69,6 +73,44 @@ namespace ImageResize {
             const auto colourType =
                 static_cast<unsigned char>(srcImage[kColourTypeOffset]);
             return (colourType & kAlphaFlag) != 0;
+        }
+
+        // Any PNG as straight (non-premultiplied) 8-bit RGBA, by libpng's own
+        // simplified reader. It knows every colour type: palette PNGs with a
+        // tRNS chunk, grayscale with or without alpha or tRNS, 16-bit,
+        // interlaced. GIL's reader needs a pixel type chosen to match the file
+        // (and an opt-in macro for gray+alpha), and a wrong guess either
+        // multiplies the colour by the alpha (see-through pixels come out
+        // black) or throws. A home-screen icon can come from any logo an admin
+        // uploaded, so it asks libpng for RGBA and lets it do the converting.
+        void ReadPngAsRgba(const std::vector<char>& srcImage, boost::gil::rgba8_image_t& out) {
+            png_image png;
+            std::memset(&png, 0, sizeof(png));
+            png.version = PNG_IMAGE_VERSION;
+            if (!png_image_begin_read_from_memory(&png, srcImage.data(), srcImage.size())) {
+                const std::string message = png.message;
+                png_image_free(&png);
+                throw std::runtime_error("Not a readable PNG: " + message);
+            }
+            png.format = PNG_FORMAT_RGBA;
+            if (png.width < 1 || png.height < 1) {
+                png_image_free(&png);
+                throw std::invalid_argument("The image has no pixels");
+            }
+            std::vector<png_byte> pixels(PNG_IMAGE_SIZE(png));
+            if (!png_image_finish_read(&png, nullptr, pixels.data(), 0, nullptr)) {
+                const std::string message = png.message;
+                png_image_free(&png);
+                throw std::runtime_error("Not a readable PNG: " + message);
+            }
+            out.recreate(static_cast<int>(png.width), static_cast<int>(png.height));
+            auto view = boost::gil::view(out);
+            const png_byte* in = pixels.data();
+            for (int y = 0; y < view.height(); ++y) {
+                for (int x = 0; x < view.width(); ++x, in += 4) {
+                    view(x, y) = boost::gil::rgba8_pixel_t(in[0], in[1], in[2], in[3]);
+                }
+            }
         }
 
         template <typename Device, typename View>
@@ -175,14 +217,12 @@ namespace ImageResize {
         }
 
         // Everything is brought to RGBA first, so one path serves every source.
-        // The alpha-bearing PNG is read as RGBA; anything else is read as RGB
-        // (see PngHasAlphaChannel for why the two are not interchangeable) and
-        // given an opaque alpha by hand.
+        // A PNG is read as RGBA by libpng whatever its colour type (see
+        // ReadPngAsRgba); a JPEG or BMP is read as RGB and given an opaque
+        // alpha by hand.
         boost::gil::rgba8_image_t imgSrc;
-        if (imageType == IMAGE_TYPE_PNG && PngHasAlphaChannel(srcImage)) {
-            ArraySource source(srcImage.data(), srcImage.size());
-            ArrayStream input(source);
-            boost::gil::read_and_convert_image(input, imgSrc, boost::gil::png_tag());
+        if (imageType == IMAGE_TYPE_PNG) {
+            ReadPngAsRgba(srcImage, imgSrc);
         }
         else {
             boost::gil::rgb8_image_t imgRgb;
