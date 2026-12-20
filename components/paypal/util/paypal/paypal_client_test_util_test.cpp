@@ -43,12 +43,14 @@ TEST(TestPayPalClientTest, VerifiesWebhooksUntilToldNotTo) {
 TEST(TestPayPalClientTest, ADeclineIsAPaymentDeclinedException) {
     TestPayPalClient client;
     client.QueueCardDeclined();
-    EXPECT_THROW(client.CreatePayment("ORDER1", 100, "USD", "k"), Payments::PaymentDeclinedException);
+    EXPECT_THROW(client.CreatePayment("ORDER1", 100, "USD", "k", "", "", Payments::RetryPolicy::Default(), false),
+                 Payments::PaymentDeclinedException);
 }
 
 TEST(TestPayPalClientTest, IdsLookLikePayPalsNotStripes) {
     TestPayPalClient client;
-    Payments::PaymentResult payment = client.CreatePayment("ORDER1", 100, "USD", "k");
+    Payments::PaymentResult payment =
+        client.CreatePayment("ORDER1", 100, "USD", "k", "", "", Payments::RetryPolicy::Default(), false);
     EXPECT_EQ(payment.paymentId.rfind("CAPTURE", 0), 0u);
     EXPECT_EQ(client.BeginCardSave("k", "mc_1").setupId.rfind("SETUPTOKEN", 0), 0u);
 }

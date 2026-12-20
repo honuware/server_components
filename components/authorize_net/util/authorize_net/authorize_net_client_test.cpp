@@ -231,7 +231,7 @@ TEST(AuthorizeNetClientTest, CreateCustomerMakesAProfileWithIdsThatBelongToTheKe
 
     const Http::HttpRequest& request = f.Request();
     Json::Value body = Json::Value::FromText(request.body);
-    const Json::Value& profile = body["createCustomerProfileRequest"]["profile"];
+    Json::Value profile = body["createCustomerProfileRequest"]["profile"];
     EXPECT_LE(profile["merchantCustomerId"].Get<std::string>().size(), 20u);
     EXPECT_TRUE(Contains(profile["description"].Get<std::string>(), "Ada Lovelace ("));
     // The email isn't sent: two people who share one stay two profiles.

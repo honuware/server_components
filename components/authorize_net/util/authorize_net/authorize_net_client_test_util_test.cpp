@@ -14,7 +14,7 @@ TEST(TestAuthorizeNetClientTest, ADeclineIsAPaymentDeclinedException) {
     TestAuthorizeNetClient client;
     client.QueueCardDeclined();
     try {
-        client.CreatePayment("nonce", 100, "USD", "k");
+        client.CreatePayment("nonce", 100, "USD", "k", "", "", Payments::RetryPolicy::Default(), false);
         FAIL() << "expected a decline";
     } catch (const Payments::PaymentDeclinedException& e) {
         EXPECT_EQ(e.GetCode(), "2");
