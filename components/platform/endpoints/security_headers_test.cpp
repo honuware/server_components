@@ -329,6 +329,35 @@ TEST(SecurityHeadersTest, SquareSourcesDoNotTrustStripe) {
     EXPECT_EQ(csp.find("stripe"), std::string::npos) << csp;
 }
 
+// Phase 26: PayPal's and Authorize.Net's card forms, and nobody else's.
+TEST(SecurityHeadersTest, PayPalSourcesWidenOnlyTheDirectivesACardFormNeeds) {
+    std::string csp = BuildContentSecurityPolicy(
+        Payments::CspSourcesFor({Payments::Processor::PayPal, Payments::Mode::Live}));
+    EXPECT_NE(csp.find("script-src 'self' https://*.paypal.com"), std::string::npos) << csp;
+    EXPECT_NE(csp.find("frame-src https://www.google.com https://*.paypal.com"), std::string::npos) << csp;
+    EXPECT_NE(csp.find("connect-src 'self' https://*.paypal.com"), std::string::npos) << csp;
+    EXPECT_NE(csp.find("default-src 'self';"), std::string::npos);
+    EXPECT_NE(csp.find("frame-ancestors 'none'"), std::string::npos);
+    EXPECT_EQ(csp.find("square"), std::string::npos) << csp;
+    EXPECT_EQ(csp.find("stripe"), std::string::npos) << csp;
+    EXPECT_EQ(csp.find("authorize.net"), std::string::npos) << csp;
+}
+
+TEST(SecurityHeadersTest, AuthorizeNetSandboxAndLiveAreKeptApart) {
+    std::string test = BuildContentSecurityPolicy(
+        Payments::CspSourcesFor({Payments::Processor::AuthorizeNet, Payments::Mode::Test}));
+    EXPECT_NE(test.find("script-src 'self' https://jstest.authorize.net;"), std::string::npos) << test;
+    EXPECT_EQ(test.find("https://js.authorize.net"), std::string::npos) << test;
+    EXPECT_EQ(test.find("accept.authorize.net"), std::string::npos) << test;
+    EXPECT_EQ(test.find("paypal"), std::string::npos) << test;
+
+    std::string live = BuildContentSecurityPolicy(
+        Payments::CspSourcesFor({Payments::Processor::AuthorizeNet, Payments::Mode::Live}));
+    EXPECT_NE(live.find("script-src 'self' https://js.authorize.net;"), std::string::npos) << live;
+    EXPECT_EQ(live.find("jstest"), std::string::npos) << live;
+    EXPECT_EQ(live.find("apitest"), std::string::npos) << live;
+}
+
 TEST(SecurityHeadersTest, ProdModeCspFollowsTheStudiosProcessorPerRequest) {
     Auth::ServerConfig::Shutdown();
 

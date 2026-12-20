@@ -5,6 +5,8 @@
 
 #include <memory>
 #include <stdexcept>
+#include <tuple>
+#include <vector>
 
 #include "test/src/util/database_test_helper.h"
 #include "util/secrets/secrets_at_rest.h"
@@ -15,6 +17,9 @@ namespace {
 
 const ProcessorMode kStripeTest{Processor::Stripe, Mode::Test};
 const ProcessorMode kStripeLive{Processor::Stripe, Mode::Live};
+const ProcessorMode kPayPalTest{Processor::PayPal, Mode::Test};
+const ProcessorMode kAuthorizeNetTest{Processor::AuthorizeNet, Mode::Test};
+const ProcessorMode kAuthorizeNetLive{Processor::AuthorizeNet, Mode::Live};
 const ProcessorMode kSquareTest{Processor::Square, Mode::Test};
 const ProcessorMode kSquareLive{Processor::Square, Mode::Live};
 
@@ -34,6 +39,19 @@ void SaveAllStripeKeys(ProcessorSettings& settings, Transaction& transaction, co
     settings.SetKey(transaction, mode, KeyField::StripePublishableKey, "pk_" + kind + "_PUBLISHABLE", kNow);
     settings.SetKey(transaction, mode, KeyField::StripeSecretKey, "sk_" + kind + "_SECRETVALUE1234", kNow);
     settings.SetKey(transaction, mode, KeyField::StripeWebhookSecret, "whsec_WEBHOOKVALUE5678", kNow);
+}
+
+void SaveAllPayPalKeys(ProcessorSettings& settings, Transaction& transaction) {
+    settings.SetKey(transaction, kPayPalTest, KeyField::PayPalClientId, "AYCLIENTIDPUBLIC", kNow);
+    settings.SetKey(transaction, kPayPalTest, KeyField::PayPalClientSecret, "EPAYPALSECRETVALUE", kNow);
+    settings.SetKey(transaction, kPayPalTest, KeyField::PayPalWebhookId, "WEBHOOKIDVALUE99", kNow);
+}
+
+void SaveAllAuthorizeNetKeys(ProcessorSettings& settings, Transaction& transaction, const ProcessorMode& mode) {
+    settings.SetKey(transaction, mode, KeyField::AuthorizeNetApiLoginId, "LOGINIDPUBLIC", kNow);
+    settings.SetKey(transaction, mode, KeyField::AuthorizeNetTransactionKey, "TXKEYSECRETVALUE", kNow);
+    settings.SetKey(transaction, mode, KeyField::AuthorizeNetClientKey, "CLIENTKEYPUBLIC", kNow);
+    settings.SetKey(transaction, mode, KeyField::AuthorizeNetSignatureKey, "ABCDEF0123456789", kNow);
 }
 
 TEST(ProcessorSettingsStoreTest, ANewStudioIsOnSquareInTestMode) {
@@ -142,6 +160,134 @@ TEST(ProcessorSettingsStoreTest, ASwitchNeedsEveryKeyOfTheTarget) {
 
             EXPECT_EQ(settings.SwitchTo(transaction, kStripeTest), SwitchResult::KeysIncomplete);
             EXPECT_EQ(settings.GetCurrent(transaction), kSquareTest);
+        });
+}
+
+// Phase 26.3: a studio missing a key can't switch to that processor.
+TEST(ProcessorSettingsStoreTest, AStudioMissingAPayPalKeyCannotSwitchToPayPal) {
+    TestDatabaseUtil testDatabaseUtil;
+    testDatabaseUtil.RunInTransaction("ProcessorSettingsStoreTest.AStudioMissingAPayPalKeyCannotSwitchToPayPal",
+        [&](Transaction& transaction) {
+            ProcessorSettings settings(Secrets::MakeSecretsHelper(testDatabaseUtil.GetDatabaseHelper()));
+            // Everything but the webhook ID.
+            settings.SetKey(transaction, kPayPalTest, KeyField::PayPalClientId, "AYCLIENTIDPUBLIC", kNow);
+            settings.SetKey(transaction, kPayPalTest, KeyField::PayPalClientSecret, "EPAYPALSECRETVALUE", kNow);
+            settings.RecordConnectionPassed(transaction, kPayPalTest);
+
+            EXPECT_EQ(settings.SwitchTo(transaction, kPayPalTest), SwitchResult::KeysIncomplete);
+            EXPECT_EQ(settings.GetCurrent(transaction), kSquareTest);
+
+            settings.SetKey(transaction, kPayPalTest, KeyField::PayPalWebhookId, "WEBHOOKIDVALUE99", kNow);
+            settings.RecordConnectionPassed(transaction, kPayPalTest);
+            EXPECT_EQ(settings.SwitchTo(transaction, kPayPalTest), SwitchResult::Switched);
+            EXPECT_EQ(settings.GetCurrent(transaction), kPayPalTest);
+        });
+}
+
+TEST(ProcessorSettingsStoreTest, AStudioMissingAnAuthorizeNetKeyCannotSwitchToAuthorizeNet) {
+    TestDatabaseUtil testDatabaseUtil;
+    testDatabaseUtil.RunInTransaction(
+        "ProcessorSettingsStoreTest.AStudioMissingAnAuthorizeNetKeyCannotSwitchToAuthorizeNet",
+        [&](Transaction& transaction) {
+            ProcessorSettings settings(Secrets::MakeSecretsHelper(testDatabaseUtil.GetDatabaseHelper()));
+            // Everything but the signature key.
+            settings.SetKey(transaction, kAuthorizeNetTest, KeyField::AuthorizeNetApiLoginId, "LOGINIDPUBLIC", kNow);
+            settings.SetKey(transaction, kAuthorizeNetTest, KeyField::AuthorizeNetTransactionKey, "TXKEYSECRETVALUE", kNow);
+            settings.SetKey(transaction, kAuthorizeNetTest, KeyField::AuthorizeNetClientKey, "CLIENTKEYPUBLIC", kNow);
+            settings.RecordConnectionPassed(transaction, kAuthorizeNetTest);
+
+            EXPECT_EQ(settings.SwitchTo(transaction, kAuthorizeNetTest), SwitchResult::KeysIncomplete);
+            EXPECT_EQ(settings.GetCurrent(transaction), kSquareTest);
+        });
+}
+
+TEST(ProcessorSettingsStoreTest, PayPalAndAuthorizeNetSwitchOnlyAfterTestConnectionPasses) {
+    TestDatabaseUtil testDatabaseUtil;
+    testDatabaseUtil.RunInTransaction(
+        "ProcessorSettingsStoreTest.PayPalAndAuthorizeNetSwitchOnlyAfterTestConnectionPasses",
+        [&](Transaction& transaction) {
+            ProcessorSettings settings(Secrets::MakeSecretsHelper(testDatabaseUtil.GetDatabaseHelper()));
+            SaveAllPayPalKeys(settings, transaction);
+            SaveAllAuthorizeNetKeys(settings, transaction, kAuthorizeNetTest);
+            SaveAllAuthorizeNetKeys(settings, transaction, kAuthorizeNetLive);
+
+            EXPECT_EQ(settings.SwitchTo(transaction, kPayPalTest), SwitchResult::ConnectionNotTested);
+            EXPECT_EQ(settings.SwitchTo(transaction, kAuthorizeNetTest), SwitchResult::ConnectionNotTested);
+
+            // A pass for the sandbox is not a pass for live.
+            settings.RecordConnectionPassed(transaction, kAuthorizeNetTest);
+            EXPECT_EQ(settings.SwitchTo(transaction, kAuthorizeNetLive), SwitchResult::ConnectionNotTested);
+            EXPECT_EQ(settings.SwitchTo(transaction, kAuthorizeNetTest), SwitchResult::Switched);
+
+            // A key changed after the test: only a pass recorded for the new keys counts.
+            settings.SetKey(transaction, kAuthorizeNetTest, KeyField::AuthorizeNetTransactionKey, "ANOTHERTXKEY0001", kNow + 1);
+            EXPECT_EQ(settings.SwitchTo(transaction, kPayPalTest), SwitchResult::ConnectionNotTested);
+            settings.RecordConnectionPassed(transaction, kPayPalTest);
+            EXPECT_EQ(settings.SwitchTo(transaction, kPayPalTest), SwitchResult::Switched);
+        });
+}
+
+TEST(ProcessorSettingsStoreTest, PayPalAndAuthorizeNetSecretsAreEncryptedAndNeverShownWhole) {
+    TestDatabaseUtil testDatabaseUtil;
+    testDatabaseUtil.RunInTransaction(
+        "ProcessorSettingsStoreTest.PayPalAndAuthorizeNetSecretsAreEncryptedAndNeverShownWhole",
+        [&](Transaction& transaction) {
+            DatabaseHelper databaseHelper = testDatabaseUtil.GetDatabaseHelper();
+            ProcessorSettings settings(Secrets::MakeSecretsHelper(databaseHelper, MakeAtRest()));
+            SaveAllPayPalKeys(settings, transaction);
+            SaveAllAuthorizeNetKeys(settings, transaction, kAuthorizeNetTest);
+
+            ProcessorKeys payPal = settings.GetKeys(transaction, kPayPalTest);
+            EXPECT_EQ(payPal[KeyField::PayPalClientSecret], "EPAYPALSECRETVALUE");
+            EXPECT_EQ(payPal[KeyField::PayPalClientId], "AYCLIENTIDPUBLIC");
+            ProcessorKeys authorizeNet = settings.GetKeys(transaction, kAuthorizeNetTest);
+            EXPECT_EQ(authorizeNet[KeyField::AuthorizeNetTransactionKey], "TXKEYSECRETVALUE");
+            EXPECT_EQ(authorizeNet[KeyField::AuthorizeNetSignatureKey], "ABCDEF0123456789");
+
+            // What the page shows back: the last four of a secret, never the whole.
+            for (const KeyStatus& status : settings.GetKeyStatuses(transaction, kPayPalTest)) {
+                EXPECT_TRUE(status.isSet);
+                if (status.field == KeyField::PayPalClientSecret || status.field == KeyField::PayPalWebhookId) {
+                    EXPECT_TRUE(status.publicValue.empty());
+                    EXPECT_EQ(status.lastFour.size(), 4u);
+                } else {
+                    EXPECT_EQ(status.publicValue, "AYCLIENTIDPUBLIC");
+                }
+            }
+            for (const KeyStatus& status : settings.GetKeyStatuses(transaction, kAuthorizeNetTest)) {
+                if (status.field == KeyField::AuthorizeNetTransactionKey ||
+                    status.field == KeyField::AuthorizeNetSignatureKey) {
+                    EXPECT_TRUE(status.publicValue.empty());
+                    EXPECT_FALSE(Contains(status.lastFour, "SECRET"));
+                }
+            }
+
+            // The rows hold ciphertext, not the secrets.
+            TableHelpers::ConfigSecrets configSecrets(databaseHelper);
+            for (const auto& [pair, field, plain] : std::vector<std::tuple<ProcessorMode, KeyField, std::string>>{
+                     {kPayPalTest, KeyField::PayPalClientSecret, "PAYPALSECRETVALUE"},
+                     {kAuthorizeNetTest, KeyField::AuthorizeNetTransactionKey, "TXKEYSECRETVALUE"},
+                     {kAuthorizeNetTest, KeyField::AuthorizeNetSignatureKey, "ABCDEF0123456789"}}) {
+                std::string raw = configSecrets.LookupSecret(transaction, KeySecretName(pair, field));
+                EXPECT_TRUE(Secrets::SecretsAtRest::IsEncrypted(raw));
+                EXPECT_FALSE(Contains(raw, plain));
+            }
+        });
+}
+
+TEST(ProcessorSettingsStoreTest, AnAuthorizeNetSignatureKeyThatIsNotHexIsRefused) {
+    TestDatabaseUtil testDatabaseUtil;
+    testDatabaseUtil.RunInTransaction(
+        "ProcessorSettingsStoreTest.AnAuthorizeNetSignatureKeyThatIsNotHexIsRefused",
+        [&](Transaction& transaction) {
+            ProcessorSettings settings(Secrets::MakeSecretsHelper(testDatabaseUtil.GetDatabaseHelper()));
+            EXPECT_THROW(
+                settings.SetKey(transaction, kAuthorizeNetTest, KeyField::AuthorizeNetSignatureKey, "not hex", kNow),
+                std::invalid_argument);
+            EXPECT_THROW(
+                settings.SetKey(transaction, kPayPalTest, KeyField::PayPalClientSecret, "has a space", kNow),
+                std::invalid_argument);
+            EXPECT_TRUE(settings.GetKeys(transaction, kAuthorizeNetTest).empty());
         });
 }
 

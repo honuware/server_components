@@ -28,7 +28,11 @@ constexpr std::string_view kCsrfHeaderName = "X-CSRF-Token";
 // session and no cookie. It is authenticated by its Stripe-Signature (an HMAC
 // of the body under the studio's webhook secret), which a forged request
 // cannot produce, so the CSRF check has nothing left to add.
-constexpr std::array<std::string_view, 7> kBootstrapPaths = {
+//
+// Phase 26: the same holds for /api/paypal/webhook (PayPal itself verifies the
+// event's signature before we act on it) and /api/authorize_net/webhook (an
+// HMAC-SHA512 of the body under the studio's signature key).
+constexpr std::array<std::string_view, 9> kBootstrapPaths = {
     "/api/login",
     "/api/register",
     "/api/remember",
@@ -36,6 +40,8 @@ constexpr std::array<std::string_view, 7> kBootstrapPaths = {
     "/api/forgot_password",
     "/api/reset_password",
     "/api/stripe/webhook",
+    "/api/paypal/webhook",
+    "/api/authorize_net/webhook",
 };
 
 constexpr std::chrono::minutes kRejectLogThrottle{1};

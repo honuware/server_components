@@ -85,6 +85,66 @@ TEST(GetPaymentConfigTest, AnswersTheCurrentProcessorsPublicKeysAndNoSecret) {
     Auth::ServerConfig::Shutdown();
 }
 
+TEST(GetPaymentConfigTest, PayPalAnswersItsClientIdAndNoSecret) {
+    Auth::ServerConfig::Shutdown();
+    Auth::ServerConfig::InitializeTestMode();
+    TestDatabaseUtil testDb;
+    testDb.RunInTransaction("PaymentConfigPayPal", [&](Transaction& transaction) {
+        EndpointTestHelper endpointHelper(transaction, testDb);
+        endpointHelper.UseDatabaseSecrets(transaction);
+        Payments::ProcessorSettings settings(Secrets::MakeSecretsHelper(testDb.GetDatabaseHelper()));
+        const Payments::ProcessorMode pair{Payments::Processor::PayPal, Payments::Mode::Test};
+        settings.SetKey(transaction, pair, Payments::KeyField::PayPalClientId, "AYCLIENTIDPUBLIC", 1);
+        settings.SetKey(transaction, pair, Payments::KeyField::PayPalClientSecret, "EPAYPALSECRETVALUE", 1);
+        settings.SetKey(transaction, pair, Payments::KeyField::PayPalWebhookId, "WEBHOOKIDVALUE99", 1);
+        settings.RecordConnectionPassed(transaction, pair);
+        ASSERT_EQ(settings.SwitchTo(transaction, pair), Payments::SwitchResult::Switched);
+
+        crow::response resp = AskPaymentConfig(endpointHelper);
+        ASSERT_EQ(resp.code, 200) << resp.body;
+        const Json::Value config = Json::Value::FromText(resp.body);
+        EXPECT_EQ(config["processor"].Get<std::string>(), "paypal");
+        EXPECT_EQ(config["mode"].Get<std::string>(), "test");
+        EXPECT_EQ(config["client_id"].Get<std::string>(), "AYCLIENTIDPUBLIC");
+        EXPECT_EQ(config["script_url"].Get<std::string>(), "https://www.paypal.com/sdk/js");
+        EXPECT_FALSE(Contains(resp.body, "EPAYPALSECRETVALUE"));
+        EXPECT_FALSE(Contains(resp.body, "WEBHOOKIDVALUE99"));
+        EXPECT_FALSE(Contains(resp.body, "client_secret"));
+    });
+    Auth::ServerConfig::Shutdown();
+}
+
+TEST(GetPaymentConfigTest, AuthorizeNetAnswersItsPublicKeysAndTheModesScriptNeverTheTransactionKey) {
+    Auth::ServerConfig::Shutdown();
+    Auth::ServerConfig::InitializeTestMode();
+    TestDatabaseUtil testDb;
+    testDb.RunInTransaction("PaymentConfigAuthorizeNet", [&](Transaction& transaction) {
+        EndpointTestHelper endpointHelper(transaction, testDb);
+        endpointHelper.UseDatabaseSecrets(transaction);
+        Payments::ProcessorSettings settings(Secrets::MakeSecretsHelper(testDb.GetDatabaseHelper()));
+        const Payments::ProcessorMode pair{Payments::Processor::AuthorizeNet, Payments::Mode::Test};
+        settings.SetKey(transaction, pair, Payments::KeyField::AuthorizeNetApiLoginId, "LOGINIDPUBLIC", 1);
+        settings.SetKey(transaction, pair, Payments::KeyField::AuthorizeNetTransactionKey, "TXKEYSECRETVALUE", 1);
+        settings.SetKey(transaction, pair, Payments::KeyField::AuthorizeNetClientKey, "CLIENTKEYPUBLIC", 1);
+        settings.SetKey(transaction, pair, Payments::KeyField::AuthorizeNetSignatureKey, "ABCDEF0123456789", 1);
+        settings.RecordConnectionPassed(transaction, pair);
+        ASSERT_EQ(settings.SwitchTo(transaction, pair), Payments::SwitchResult::Switched);
+
+        crow::response resp = AskPaymentConfig(endpointHelper);
+        ASSERT_EQ(resp.code, 200) << resp.body;
+        const Json::Value config = Json::Value::FromText(resp.body);
+        EXPECT_EQ(config["processor"].Get<std::string>(), "authorize_net");
+        EXPECT_EQ(config["api_login_id"].Get<std::string>(), "LOGINIDPUBLIC");
+        EXPECT_EQ(config["client_key"].Get<std::string>(), "CLIENTKEYPUBLIC");
+        EXPECT_EQ(config["script_url"].Get<std::string>(), "https://jstest.authorize.net/v3/AcceptUI.js");
+        EXPECT_FALSE(Contains(resp.body, "TXKEYSECRETVALUE"));
+        EXPECT_FALSE(Contains(resp.body, "ABCDEF0123456789"));
+        EXPECT_FALSE(Contains(resp.body, "transaction_key"));
+        EXPECT_FALSE(Contains(resp.body, "signature_key"));
+    });
+    Auth::ServerConfig::Shutdown();
+}
+
 TEST(GetPaymentConfigTest, SquareKeysSavedButNotCurrentAreNotSent) {
     Auth::ServerConfig::Shutdown();
     Auth::ServerConfig::InitializeTestMode();
