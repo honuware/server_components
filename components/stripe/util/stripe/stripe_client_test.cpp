@@ -120,6 +120,21 @@ TEST(StripeClientTest, APaymentThatNeedsTheCustomerToAuthenticateIsADecline) {
     }
 }
 
+TEST(StripeClientTest, AnOnSessionPaymentThatNeedsAuthenticationHandsBackTheClientSecret) {
+    Fixture f;
+    f.http->SetNextResponse(200, R"({"id":"pi_6","status":"requires_action","amount":4200,
+        "currency":"usd","client_secret":"pi_6_secret_abc","next_action":{"type":"use_stripe_sdk"}})");
+
+    Payments::PaymentResult result =
+        f.client->CreatePayment("pm_3ds", 4200, "USD", "idem-6", "", "cus_9", RetryPolicy::NoRetry(), false);
+
+    EXPECT_EQ(result.paymentId, "pi_6");
+    EXPECT_EQ(result.status, "REQUIRES_ACTION");
+    EXPECT_EQ(result.clientSecret, "pi_6_secret_abc");
+    EXPECT_EQ(result.amountCents, 4200);
+    EXPECT_EQ(result.currency, "USD");
+}
+
 TEST(StripeClientTest, EachStripeStatusMapsToOurs) {
     struct Case { const char* stripe; const char* ours; };
     for (const Case& c : {Case{"succeeded", "COMPLETED"}, Case{"requires_capture", "APPROVED"},

@@ -171,6 +171,19 @@ public:
         Json::Value intent = Post("/payment_intents", form, idempotencyKey, retryPolicy);
 
         const std::string status = StringOf(intent, "status");
+        if (status == "requires_action" && !offSession) {
+            // The customer is at the checkout and can confirm with their bank
+            // (3-D Secure): hand back the PaymentIntent's client secret, which
+            // the browser's Stripe.js finishes. Nothing has been paid yet.
+            Payments::PaymentResult pending;
+            pending.paymentId = StringOf(intent, "id");
+            pending.status = "REQUIRES_ACTION";
+            pending.amountCents = IntOf(intent, "amount");
+            pending.currency = Upper(StringOf(intent, "currency"));
+            pending.clientSecret = StringOf(intent, "client_secret");
+            pending.rawJson = intent.ToString();
+            return pending;
+        }
         if (status == "requires_action" || status == "requires_payment_method") {
             // The customer's own authentication is needed and nobody is there
             // to give it (or the card was refused without an error).

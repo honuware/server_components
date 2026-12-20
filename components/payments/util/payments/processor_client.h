@@ -113,7 +113,12 @@ ErrorKind ClassifyError(const std::exception& error);
 
 struct PaymentResult {
     std::string paymentId;
+    // COMPLETED, APPROVED, PENDING, CANCELED or FAILED; or REQUIRES_ACTION,
+    // from an on-session Stripe payment whose card needs the customer to
+    // confirm with their bank. That one is not paid: the caller gives
+    // clientSecret to the browser and waits for the processor to confirm.
     std::string status;
+    std::string clientSecret;
     int64_t amountCents = 0;
     std::string currency;
     std::string rawJson;
@@ -200,7 +205,8 @@ public:
     // Charges `sourceId`. `customerId` is required to charge a saved card on
     // Stripe and optional on Square. `offSession` says the customer isn't
     // there (a renewal): Stripe then asks the card network for an exemption
-    // from the customer's own authentication.
+    // from the customer's own authentication. On-session, a card that needs
+    // that authentication comes back as REQUIRES_ACTION with a clientSecret.
     // Throws PaymentDeclinedException when the card is declined.
     virtual PaymentResult CreatePayment(
         const std::string& sourceId,
