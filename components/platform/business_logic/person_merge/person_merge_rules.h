@@ -1,0 +1,59 @@
+#pragma once
+
+#include <map>
+#include <string>
+#include <string_view>
+
+namespace PersonMerge {
+
+// What to do with one table's rows that belong to the account being merged
+// away. A table with no rule gets the default: its rows move to the account
+// being kept.
+enum class RowAction {
+    // The rows now belong to the kept account. Where the kept account already
+    // has the same row (a unique constraint on the person and something else,
+    // or on the person alone), the kept account's copy stays and the
+    // duplicate's is dropped.
+    Move,
+    // The rows are deleted. For what means nothing once the account is gone,
+    // such as its sign-in sessions.
+    Delete,
+};
+
+struct TableRule {
+    RowAction action = RowAction::Move;
+    // Move only. A yes/no column of which at most one row per person should be
+    // true, such as a default card. When the kept account has a row with it
+    // true, the moved rows are set false, so the kept account's choice stays.
+    std::string keepKeptFlagColumn;
+};
+
+// The rules for a database's tables, by table name. A framework table's rule is
+// here already (Framework()); an application adds its own for the tables it
+// owns. A rule applies to every column of the table that points at a person.
+class PersonMergeRules {
+public:
+    // The framework's own tables that point at a person: sign-in state is
+    // deleted (the duplicate's sessions, remembered devices and pending
+    // tokens), role assignments move.
+    static PersonMergeRules Framework();
+
+    // Each returns this, so an application can chain its rules.
+    PersonMergeRules& MoveRows(std::string_view tableName);
+    PersonMergeRules& DeleteRows(std::string_view tableName);
+    PersonMergeRules& MoveRowsKeepingKeptFlag(
+        std::string_view tableName, std::string_view flagColumn);
+
+    // Adds every rule of `other`, replacing a rule for the same table.
+    PersonMergeRules& Add(const PersonMergeRules& other);
+
+    bool HasRule(std::string_view tableName) const;
+    // The table's rule, or a plain Move when it has none.
+    TableRule RuleFor(std::string_view tableName) const;
+    const std::map<std::string, TableRule, std::less<>>& Rules() const { return rules_; }
+
+private:
+    std::map<std::string, TableRule, std::less<>> rules_;
+};
+
+}  // namespace PersonMerge

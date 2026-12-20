@@ -137,6 +137,8 @@ const RouteCensus::MatrixRowRegistrar g_frameworkMatrixRows({
     Row("PUT", "/api/manage/site_fonts", kAdminAccess),
     Row("POST", "/api/manage/site_font_face/<int>/<int>/<string>", kAdminAccess),
     Row("DELETE", "/api/manage/site_font_face/<int>", kAdminAccess),
+    Row("POST", "/api/manage/merge_people/preview", kAdminAccess),
+    Row("POST", "/api/manage/merge_people", kAdminAccess),
     Row("GET", "/api/admin/image_upload_settings", kAdminAccess),
     Row("PUT", "/api/admin/image_upload_settings", kAdminAccess),
     Row("POST", "/api/admin/cleanup_expired_tokens", kAdminAccess),

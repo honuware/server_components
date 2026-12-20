@@ -26,6 +26,7 @@
 #include "endpoints/manage_site_theme.h"
 #include "endpoints/manage_site_fonts.h"
 #include "endpoints/manage_site_theme_bundle.h"
+#include "endpoints/merge_people.h"
 #include "endpoints/update_item.h"
 // Phase 0.2a (H8): account/user + photo endpoints extracted from the app.
 #include "endpoints/account_activation.h"
@@ -122,6 +123,9 @@ void RegisterFrameworkEndpoints() {
     anchor = reinterpret_cast<AnchorFunc>(&GetManageSiteThemeBundle);
     anchor = reinterpret_cast<AnchorFunc>(&PostManageSiteThemeBundleValidate);
     anchor = reinterpret_cast<AnchorFunc>(&PostManageSiteThemeBundle);
+    // VAMP parity Phase 12 — merging a duplicate account into the one kept.
+    anchor = reinterpret_cast<AnchorFunc>(&PostMergePeoplePreview);
+    anchor = reinterpret_cast<AnchorFunc>(&PostMergePeople);
     anchor = reinterpret_cast<AnchorFunc>(&UpdateItem);
 
     // Phase 0.2a (H8): account/user + photo endpoints extracted from the app.
