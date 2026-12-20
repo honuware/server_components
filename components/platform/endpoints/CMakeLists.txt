@@ -88,6 +88,13 @@ target_sources(honuware_platform
     # Finishing website Phase 11.4: forgot password.
     forgot_password.h
     forgot_password.cpp
+    # VAMP Phase 22: sign in with Google and Microsoft.
+    external_sign_in.h
+    external_sign_in.cpp
+    external_logins.h
+    external_logins.cpp
+    stand_in_sign_in.h
+    stand_in_sign_in.cpp
     reset_password.h
     reset_password.cpp
     has_photo.h
@@ -179,6 +186,9 @@ target_sources(${HONUWARE_TESTS_TARGET}
     set_user_info_test.cpp
     update_user_password_test.cpp
     forgot_password_test.cpp
+    external_sign_in_test.cpp
+    external_logins_test.cpp
+    stand_in_sign_in_test.cpp
     reset_password_test.cpp
     has_photo_test.cpp
     upload_photo_test.cpp

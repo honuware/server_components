@@ -10,6 +10,17 @@ target_sources(honuware_platform
     auth_cookies.cpp
     auth_helper.h
     auth_helper.cpp
+    # VAMP Phase 22: sign in with Google and Microsoft.
+    external_login_linker.h
+    external_login_linker.cpp
+    external_sign_in_helper.h
+    external_sign_in_helper.cpp
+    form_encoding.h
+    form_encoding.cpp
+    id_token_verifier.h
+    id_token_verifier.cpp
+    stand_in_identity_provider.h
+    stand_in_identity_provider.cpp
     login_gate.h
     login_gate.cpp
     password_reset_helper.h
@@ -62,6 +73,11 @@ target_sources(${HONUWARE_TESTS_TARGET}
     PUBLIC
     auth_cookies_test.cpp
     auth_helper_test.cpp
+    external_login_linker_test.cpp
+    external_sign_in_helper_test.cpp
+    form_encoding_test.cpp
+    id_token_verifier_test.cpp
+    stand_in_identity_provider_test.cpp
     login_gate_test.cpp
     password_reset_helper_test.cpp
     password_reset_mail_test.cpp

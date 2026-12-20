@@ -23,13 +23,24 @@ constexpr std::string_view kCsrfHeaderName = "X-CSRF-Token";
 // is safe for the same reason as register/verify: a forged forgot_password
 // can only mail a link to the address's own inbox (and is capped), and a
 // forged reset_password would need the secret from that mail.
-constexpr std::array<std::string_view, 6> kBootstrapPaths = {
+//
+// VAMP Phase 22.5: /api/external_sign_in/finish swaps a one-time code for a
+// session, so the person has no session and no csrft cookie yet. The code is
+// the credential (it works once, for five minutes, on one site), and sign-in
+// by CSRF is no threat: a forged finish can only sign the victim's browser in
+// as the forger's own code's person. The stand-in provider's token routes are
+// called by the server itself, with no cookies at all, and answer 404 unless
+// a stand-in is registered (never in production).
+constexpr std::array<std::string_view, 9> kBootstrapPaths = {
     "/api/login",
     "/api/register",
     "/api/remember",
     "/api/verify",
     "/api/forgot_password",
     "/api/reset_password",
+    "/api/external_sign_in/finish",
+    "/api/stand_in_idp/google/token",
+    "/api/stand_in_idp/microsoft/token",
 };
 
 constexpr std::chrono::minutes kRejectLogThrottle{1};

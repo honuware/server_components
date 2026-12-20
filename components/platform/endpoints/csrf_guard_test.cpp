@@ -166,6 +166,33 @@ TEST(CsrfGuardTest, ResetPasswordPathBypasses) {
     EXPECT_FALSE(WasRejected(res));
 }
 
+// VAMP Phase 22.5: the person finishing a Google or Microsoft sign-in has no
+// session yet, so no csrft cookie; the stand-in's token swap is the server
+// calling itself, with no cookies at all.
+TEST(CsrfGuardTest, ExternalSignInFinishAndTheStandInTokenPathsBypass) {
+    for (const char* path : {
+             "/api/external_sign_in/finish",
+             "/api/stand_in_idp/google/token",
+             "/api/stand_in_idp/microsoft/token" }) {
+        CsrfGuard guard;
+        auto req = MakeReq(crow::HTTPMethod::Post, path);
+        crow::response res;
+        CsrfGuard::context ctx;
+        guard.before_handle(req, res, ctx);
+        EXPECT_FALSE(WasRejected(res)) << path;
+    }
+}
+
+// Removing a linked sign-in is a signed-in change: it needs the token.
+TEST(CsrfGuardTest, RemovingALinkedSignInStillNeedsTheToken) {
+    CsrfGuard guard;
+    auto req = MakeReq(crow::HTTPMethod::Post, "/api/external_logins/remove");
+    crow::response res;
+    CsrfGuard::context ctx;
+    guard.before_handle(req, res, ctx);
+    EXPECT_TRUE(WasRejected(res));
+}
+
 TEST(CsrfGuardTest, BootstrapPathWithQueryStringStillBypasses) {
     CsrfGuard guard;
     auto req = MakeReq(crow::HTTPMethod::Post, "/api/login?next=/account");
