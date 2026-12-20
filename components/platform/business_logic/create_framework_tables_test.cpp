@@ -11,7 +11,9 @@
 #include "db_schema/admin_column_data_info.h"
 #include "db_schema/device_tokens.h"
 #include "db_schema/make_framework_tables.h"
+#include "db_schema/external_login_codes.h"
 #include "db_schema/password_reset_tokens.h"
+#include "db_schema/person_external_logins.h"
 #include "db_schema/people.h"
 #include "db_schema/site_assets.h"
 #include "db_schema/permission_implications.h"
@@ -278,6 +280,51 @@ TEST(CreateFrameworkTablesTest, PasswordResetTokensIsBuiltAndKeptOutOfTheAdminLi
                     "WHERE table_name = $1 AND column_name = $2",
                     table,
                     std::string(DbSchema::kPasswordResetTokensTokenHash)),
+                "1");
+        });
+}
+
+// VAMP Phase 22.1: the linked sign-ins and the one-time codes are built for
+// every new database, and are in none of the lists the generic CRUD endpoints
+// take their tables from. The code hash is a credential, so it is redacted.
+TEST(CreateFrameworkTablesTest, ExternalLoginTablesAreBuiltAndKeptOutOfTheAdminLists) {
+    const auto& order = FrameworkTableCreationOrder();
+    const auto links = std::find(
+        order.begin(), order.end(), DbSchema::kPersonExternalLoginsTable);
+    ASSERT_NE(links, order.end());
+    ASSERT_NE(std::find(order.begin(), order.end(), DbSchema::kExternalLoginCodesTable),
+              order.end());
+    // The link's foreign key needs people to exist first.
+    EXPECT_LT(std::find(order.begin(), order.end(), DbSchema::kPeopleTable), links);
+
+    TestDatabaseUtil testDb;
+    testDb.RunInTransaction(
+        "ExternalLoginTablesKeptOutOfAdminLists", [&](Transaction& transaction) {
+            DbSchema::DatabaseInfo info("framework_test");
+            PopulateFrameworkTables(transaction, testDb.GetDatabaseHelper(), info);
+
+            for (std::string_view tableName : {
+                     DbSchema::kPersonExternalLoginsTable,
+                     DbSchema::kExternalLoginCodesTable }) {
+                const std::string table(tableName);
+                for (const char* listTable : {
+                         "admin_top_level_tables", "admin_nested_tables",
+                         "allowed_tables" }) {
+                    EXPECT_EQ(
+                        transaction.RunSqlStatementReturningOneValue(
+                            std::string("SELECT count(*) FROM ") + listTable +
+                                " WHERE name = $1",
+                            table),
+                        "0")
+                        << listTable << " " << table;
+                }
+            }
+            EXPECT_EQ(
+                transaction.RunSqlStatementReturningOneValue(
+                    "SELECT count(*) FROM admin_column_redactions "
+                    "WHERE table_name = $1 AND column_name = $2",
+                    std::string(DbSchema::kExternalLoginCodesTable),
+                    std::string(DbSchema::kExternalLoginCodesCodeHash)),
                 "1");
         });
 }

@@ -13,7 +13,9 @@
 #include "business_logic/work_queue/work_queue.h"
 #include "db_schema/admin_column_data_info.h"
 #include "db_schema/device_tokens.h"
+#include "db_schema/external_login_codes.h"
 #include "db_schema/password_reset_tokens.h"
+#include "db_schema/person_external_logins.h"
 #include "db_schema/people.h"
 #include "db_schema/permissions.h"
 #include "db_schema/role_assignments.h"
@@ -28,7 +30,9 @@
 #include "sql_util/table_helpers/admin_column_data_info.h"
 #include "sql_util/table_helpers/admin_column_redactions.h"
 #include "sql_util/table_helpers/device_tokens.h"
+#include "sql_util/table_helpers/external_login_codes.h"
 #include "sql_util/table_helpers/password_reset_tokens.h"
+#include "sql_util/table_helpers/person_external_logins.h"
 #include "sql_util/table_helpers/people.h"
 #include "sql_util/table_helpers/role_assignments.h"
 #include "sql_util/table_helpers/roles.h"
@@ -126,6 +130,50 @@ TEST(FrameworkMigrationsTest, PasswordResetTokensMigrationCreatesTheTable) {
 
         // And a second run (the next deploy) leaves it alone.
         EXPECT_NO_THROW(passwordReset->apply(transaction));
+    });
+}
+
+// VAMP Phase 22.1: a database installed before the sign-in tables existed gets
+// both from `--migrate`, and the link table's foreign key and unique pair came
+// with it.
+TEST(FrameworkMigrationsTest, ExternalLoginsMigrationCreatesBothTables) {
+    TestDatabaseUtil testDb;
+    testDb.RunInTransaction("ExternalLoginsMigration", [&](Transaction& transaction) {
+        DbOps::DropTable(transaction, DbSchema::kPersonExternalLoginsTable);
+        DbOps::DropTable(transaction, DbSchema::kExternalLoginCodesTable);
+
+        const std::vector<Migration> migrations = BuildFrameworkMigrations();
+        const Migration* externalLogins = nullptr;
+        for (const Migration& migration : migrations) {
+            if (migration.id == NamespacedMigrationId(
+                    kFrameworkMigrationNamespace, "0009_external_logins")) {
+                externalLogins = &migration;
+            }
+        }
+        ASSERT_NE(externalLogins, nullptr)
+            << "the external logins migration is missing from the chain";
+
+        externalLogins->apply(transaction);
+
+        TableHelpers::People people(testDb.GetDatabaseHelper());
+        int64_t personId = people.AddPerson(
+            transaction, "linked@example.com", "F", "L", "hash");
+        TableHelpers::PersonExternalLogins logins(testDb.GetDatabaseHelper());
+        logins.AddLink(transaction, personId, "google", "sub", "linked@example.com");
+        EXPECT_ANY_THROW(logins.AddLink(
+            transaction, personId, "google", "sub", "linked@example.com"));
+        TableHelpers::ExternalLoginCodes codes(testDb.GetDatabaseHelper());
+        TableHelpers::ExternalLoginCodeIdentity identity;
+        identity.provider = "google";
+        identity.subject = "sub";
+        EXPECT_GT(codes.AddCode(transaction, "hash", identity, "site", 1), 0);
+
+        // The foreign key came with it: deleting the person deletes the link.
+        people.DeletePerson(transaction, personId);
+        EXPECT_TRUE(logins.FindBySubject(transaction, "google", "sub").empty());
+
+        // And a second run (the next deploy) leaves both alone.
+        EXPECT_NO_THROW(externalLogins->apply(transaction));
     });
 }
 
@@ -468,6 +516,8 @@ TEST(FrameworkMigrationsTest, RunningTheChainTwiceIsSafe) {
     testDb.RunInTransaction("MigrationsTwice", [&](Transaction& transaction) {
         DbOps::DropTable(transaction, DbSchema::kSiteAssets);
         DbOps::DropTable(transaction, DbSchema::kPasswordResetTokensTable);
+        DbOps::DropTable(transaction, DbSchema::kPersonExternalLoginsTable);
+        DbOps::DropTable(transaction, DbSchema::kExternalLoginCodesTable);
         DbOps::DropTable(transaction, DbSchema::kWorkItemsTable);
         MigrationRunner runner(testDb.GetDatabaseHelper());
         const std::vector<Migration> migrations = BuildFrameworkMigrations();
