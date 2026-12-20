@@ -513,6 +513,29 @@ TEST(ExternalSignInHelperTest, TheStateCookieKeyIsMadeOnceAndKept) {
     });
 }
 
+TEST(ExternalSignInHelperTest, AServerWithNoTenancyStoresTheCodeUnderTheKeyItsFinishSees) {
+    WithFixture("SignInHelperNoTenancy", [](Fixture& f) {
+        // As MakeStudioLookup answers on a single-site server: its own site,
+        // whose key is empty, for whatever `site=` the caller sent.
+        SignInSite own = f.studio;
+        own.siteKey = "";
+        StudioLookup single = [own](std::string_view) -> std::optional<SignInSite> { return own; };
+
+        ExternalSignInStart start = f.helper.Start(f.platform, single, "google", "mysite");
+        ASSERT_TRUE(start.ok) << start.error;
+        const std::string redirect = f.standIn->Complete(
+            "google", Fixture::QueryOf(start.redirectUrl), Pat());
+        ExternalSignInReturn result = f.helper.Return(
+            f.platform, single, start.stateCookie, Fixture::QueryOf(redirect));
+
+        ASSERT_TRUE(result.ok) << result.error;
+        const std::string code = Fixture::CodeIn(result.redirectUrl);
+        // The finish endpoint looks the code up under the server's own (empty) key.
+        EXPECT_FALSE(f.CodeRow(code, "").empty());
+        EXPECT_TRUE(f.CodeRow(code, "mysite").empty());
+    });
+}
+
 TEST(ExternalSignInHelperTest, ACodeFromTheHelperIsOneTheLinkerAccepts) {
     WithFixture("SignInHelperThenLinker", [](Fixture& f) {
         Fixture::Started started = f.StartAndSignIn("google", Pat());

@@ -248,9 +248,9 @@ ExternalSignInStart ExternalSignInHelper::Start(
         payload["n"] = Json::Value(nonce);
         payload["v"] = Json::Value(verifier);
         payload["p"] = Json::Value(std::string(provider));
-        // The studio's own key for itself, which is what its finish endpoint sees.
-        const std::string studioKey = studio->siteKey.empty() ? std::string(siteKey) : studio->siteKey;
-        payload["k"] = Json::Value(studioKey);
+        // The studio's own key for itself, which is what its finish endpoint
+        // sees (empty on a server with no tenancy, whatever `site=` said).
+        payload["k"] = Json::Value(studio->siteKey);
         payload["e"] = Json::Value(Util::NowUs() / 1000000LL + kStateLifetimeSeconds);
         const std::string payloadPart = Base64UrlEncode(Json::Value(payload).ToString());
         platform.transactionProvider->RunInTransaction([&](Transaction& transaction) {
@@ -445,7 +445,7 @@ ExternalSignInReturn ExternalSignInHelper::Return(
             TableHelpers::ExternalLoginCodes codes(studio->databaseHelper);
             codes.AddCode(
                 transaction, HashExternalLoginCode(code), codeIdentity,
-                studio->siteKey.empty() ? siteKey : studio->siteKey,
+                studio->siteKey,
                 SqlNowUs(transaction) + kCodeLifetimeUs);
         });
 
