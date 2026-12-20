@@ -282,6 +282,39 @@ TEST(PersonMergeHelperTest, TheKeptAccountsDefaultCardStaysTheDefault) {
     });
 }
 
+// A unique index that carries a column along (INCLUDE) is unique on its key
+// columns alone: the duplicate's row is dropped whatever the carried column holds.
+TEST(PersonMergeHelperTest, ACoveringUniqueIndexIsUniqueOnItsKeyColumnsAlone) {
+    TestDatabaseUtil testDb;
+    testDb.RunInTransaction("MergeCoveringIndex", [&](Transaction& transaction) {
+        transaction.RunSqlStatement(
+            "CREATE TABLE merge_test_notes (id bigserial PRIMARY KEY, "
+            "person_id bigint NOT NULL REFERENCES people(id), note text NOT NULL)");
+        transaction.RunSqlStatement(
+            "CREATE UNIQUE INDEX merge_test_notes_person ON merge_test_notes (person_id) INCLUDE (note)");
+        Fixture people = MakeTwoPeople(transaction, testDb);
+        transaction.RunSqlStatement(
+            "INSERT INTO merge_test_notes (person_id, note) VALUES ($1::bigint, 'kept note'), "
+            "($2::bigint, 'duplicate note')",
+            std::to_string(people.kept), std::to_string(people.duplicate));
+        PersonMergeHelper helper(testDb.GetDatabaseHelper(), PersonMergeRules::Framework());
+
+        MergeResult preview = helper.Preview(transaction, people.kept, people.duplicate);
+        MergeResult result = helper.Merge(transaction, people.kept, people.duplicate, std::nullopt);
+
+        ASSERT_TRUE(preview.Ok()) << preview.message;
+        ASSERT_TRUE(result.Ok()) << result.message;
+        ASSERT_NE(Find(preview, "merge_test_notes"), nullptr);
+        EXPECT_EQ(Find(preview, "merge_test_notes")->droppedAsDuplicate, 1);
+        EXPECT_EQ(Find(result, "merge_test_notes")->droppedAsDuplicate, 1);
+        EXPECT_EQ(CountRows(transaction, "merge_test_notes", people.kept), 1);
+        EXPECT_EQ(transaction.RunSqlStatementReturningOneValue(
+                      "SELECT note FROM merge_test_notes WHERE person_id = $1::bigint",
+                      std::to_string(people.kept)),
+                  "kept note");
+    });
+}
+
 TEST(PersonMergeHelperTest, TheDuplicatesDefaultCardBecomesTheDefaultWhenTheKeptAccountHasNone) {
     TestDatabaseUtil testDb;
     testDb.RunInTransaction("MergeDefaultMoves", [&](Transaction& transaction) {

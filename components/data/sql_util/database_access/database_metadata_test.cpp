@@ -641,6 +641,28 @@ namespace DbMeta {
                 });
         }
 
+        TEST(DatabaseMetadataTest, ListUniqueIndexesLeavesOutTheIncludedColumnsOfACoveringIndex)
+        {
+            TestDatabaseUtil testDatabaseUtil;
+            testDatabaseUtil.RunInTransaction("ListUniqueIndexesInclude", [&](Transaction& transaction) {
+                MakePeopleTable(transaction, testDatabaseUtil);
+                MakeOrdersTable(transaction, testDatabaseUtil);
+                // Unique on the person alone; item rides along in the index.
+                transaction.RunSqlStatement(
+                    "CREATE UNIQUE INDEX test_orders_covering ON test_orders (parent_person_id) INCLUDE (item)");
+
+                bool found = false;
+                for (const UniqueIndexInfo& index : ListUniqueIndexes(transaction, "test_orders")) {
+                    if (index.columns == StringArray{ "parent_person_id" }) {
+                        found = true;
+                        EXPECT_TRUE(index.plain);
+                    }
+                    EXPECT_THAT(index.columns, ::testing::Not(Contains("item")));
+                }
+                EXPECT_TRUE(found);
+                });
+        }
+
         TEST(DatabaseMetadataTest, ListUniqueIndexesOfATableWithNoneIsEmpty)
         {
             TestDatabaseUtil testDatabaseUtil;

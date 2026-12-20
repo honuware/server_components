@@ -394,8 +394,10 @@ ORDER BY child.relname, child_column.attname
         return result;
     }
 
-    // One row per (index, column). An expression's key has attnum 0 and joins
+    // One row per (index, key column). An expression's key has attnum 0 and joins
     // to no column: it adds no column to the list, but its index is not plain.
+    // The INCLUDE columns of a covering index come after the key columns in
+    // indkey and are not part of what is unique, so they are left out.
     constexpr std::string_view kListUniqueIndexesSql = R"SQL(
 SELECT idx.indexrelid::text AS index_id,
        (idx.indpred IS NULL AND idx.indexprs IS NULL)::text AS is_plain,
@@ -406,6 +408,7 @@ FROM pg_index AS idx
     ON col.attrelid = idx.indrelid AND col.attnum = index_key.attnum
 WHERE idx.indisunique
   AND idx.indrelid = to_regclass(quote_ident($1::text))
+  AND index_key.key_position <= idx.indnkeyatts
 ORDER BY idx.indexrelid, index_key.key_position
 )SQL";
 
