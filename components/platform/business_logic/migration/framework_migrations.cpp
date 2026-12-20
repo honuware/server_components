@@ -13,6 +13,7 @@
 #include "db_schema/permissions.h"
 #include "db_schema/role_assignments.h"
 #include "db_schema/role_permissions.h"
+#include "db_schema/person_merges.h"
 #include "db_schema/roles.h"
 #include "db_schema/site_assets.h"
 #include "db_schema/work_items.h"
@@ -268,6 +269,26 @@ std::vector<Migration> BuildFrameworkMigrations() {
                 DbSchema::MakeWorkItemsTable(databaseInfo);
                 DbOps::CreateTable(
                     transaction, databaseInfo, DbSchema::kWorkItemsTable);
+            },
+        },
+        // VAMP parity Phase 12: the audit of one person merged into another.
+        // A new database gets the table from CreateFrameworkTables; this brings
+        // it to one installed before it existed. Skipped when present, as 0007
+        // is. No foreign keys, so a DatabaseInfo holding only this table
+        // describes it.
+        Migration{
+            NamespacedMigrationId(kFrameworkMigrationNamespace,
+                                  "0008_person_merges"),
+            [](Transaction& transaction) {
+                for (const std::string& table : DbMeta::ListTables(transaction)) {
+                    if (table == DbSchema::kPersonMergesTable) {
+                        return;
+                    }
+                }
+                DbSchema::DatabaseInfo databaseInfo("");
+                DbSchema::MakePersonMergesTable(databaseInfo);
+                DbOps::CreateTable(
+                    transaction, databaseInfo, DbSchema::kPersonMergesTable);
             },
         },
     };

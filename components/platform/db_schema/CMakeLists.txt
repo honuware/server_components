@@ -57,6 +57,8 @@ target_sources(honuware_platform
     site_assets.cpp
     site_fonts.h
     site_fonts.cpp
+    person_merges.h
+    person_merges.cpp
     role_assignments.h
     role_assignments.cpp
     role_permissions.h
@@ -80,6 +82,7 @@ target_sources(${HONUWARE_TESTS_TARGET}
     make_control_database_info_test.cpp
     password_reset_tokens_test.cpp
     people_test.cpp
+    person_merges_test.cpp
     role_assignments_test.cpp
     role_permissions_test.cpp
     sessions_test.cpp

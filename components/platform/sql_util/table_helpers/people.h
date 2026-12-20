@@ -57,6 +57,15 @@ public:
     // successful sign-in does. Finishing website Phase 11: a completed
     // password reset unlocks the account too.
     void ClearLoginLockout(Transaction& transaction, int64_t personId);
+    // VAMP parity Phase 12: turns the account into one nobody can sign in to,
+    // without deleting the row (a merged-away duplicate). Its email becomes
+    // `replacementEmail` (which frees the address for the account that was kept),
+    // its password hash becomes one nothing verifies against, and it is no longer
+    // verified. Names and the rest are left as they were.
+    void Deactivate(
+        Transaction& transaction,
+        int64_t personId,
+        std::string_view replacementEmail);
     void DeletePerson(Transaction& transaction, int64_t personId);
 
 private:
