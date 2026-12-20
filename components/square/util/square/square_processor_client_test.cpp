@@ -141,6 +141,7 @@ TEST(SquareProcessorClientTest, ListAndDisableCardsPassThrough) {
     EXPECT_EQ(cards[0].cardId, "ccof:1");
     EXPECT_TRUE(cards[0].enabled);
 
+    wrapped.square->QueueDisableCardSuccess();
     wrapped.client->DisableCard("ccof:1");
     ASSERT_EQ(wrapped.square->GetDisableCardCalls().size(), 1u);
     EXPECT_EQ(wrapped.square->GetDisableCardCalls()[0].cardId, "ccof:1");
