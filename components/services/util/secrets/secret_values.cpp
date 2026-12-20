@@ -136,6 +136,11 @@ inline constexpr std::string_view kAuthLoginAttemptsRetentionInMicrosValue = "25
 // microseconds: 60 * 60 * 1,000,000 = 3,600,000,000). Using a link: 30 wrong
 // tries per IP in 15 minutes, the same as verify.
 inline constexpr std::string_view kAuthPasswordResetTtlMinutesValue = "60";
+// VAMP Phase 22: sign-in with Google and Microsoft is off until a studio turns
+// it on. The credentials and the shared address have no default: a real client
+// secret never goes in this public repository (see CLAUDE.md here).
+inline constexpr std::string_view kExternalSignInValue = "off";
+inline constexpr std::string_view kExternalSignInEmptyValue = "";
 inline constexpr std::string_view kAuthPasswordResetMaxRequestsPerEmailPerWindowValue = "5";
 inline constexpr std::string_view kAuthPasswordResetMaxRequestsPerIpPerWindowValue = "20";
 inline constexpr std::string_view kAuthPasswordResetRequestWindowInMicrosValue = "3600000000";
@@ -207,6 +212,12 @@ void FillInSecretsStringView(std::function<void(std::string_view, std::string_vi
     addSecret(kAuthRememberFailureWindowInMicros, kAuthRememberFailureWindowInMicrosValue);
     addSecret(kAuthLoginAttemptsRetentionInMicros, kAuthLoginAttemptsRetentionInMicrosValue);
     addSecret(kAuthPasswordResetTtlMinutes, kAuthPasswordResetTtlMinutesValue);
+    addSecret(kExternalSignIn, kExternalSignInValue);
+    addSecret(kExternalSignInAddress, kExternalSignInEmptyValue);
+    addSecret(kExternalSignInGoogleClientId, kExternalSignInEmptyValue);
+    addSecret(kExternalSignInGoogleClientSecret, kExternalSignInEmptyValue);
+    addSecret(kExternalSignInMicrosoftClientId, kExternalSignInEmptyValue);
+    addSecret(kExternalSignInMicrosoftClientSecret, kExternalSignInEmptyValue);
     addSecret(kAuthPasswordResetMaxRequestsPerEmailPerWindow, kAuthPasswordResetMaxRequestsPerEmailPerWindowValue);
     addSecret(kAuthPasswordResetMaxRequestsPerIpPerWindow, kAuthPasswordResetMaxRequestsPerIpPerWindowValue);
     addSecret(kAuthPasswordResetRequestWindowInMicros, kAuthPasswordResetRequestWindowInMicrosValue);
