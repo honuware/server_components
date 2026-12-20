@@ -69,19 +69,34 @@ std::string ManifestShortName(std::string_view name) {
     while (!name.empty() && std::isspace(static_cast<unsigned char>(name.back()))) {
         name.remove_suffix(1);
     }
-    if (name.size() <= kShortNameLimit) {
+    // The limit is in characters, not bytes: a UTF-8 continuation byte
+    // (10xxxxxx) belongs to the character before it. `byteEnd` is where the
+    // limit-th character ends, or npos when the name has no more than that.
+    const auto isContinuation = [&](std::size_t i) {
+        return (static_cast<unsigned char>(name[i]) & 0xC0) == 0x80;
+    };
+    std::size_t characters = 0;
+    std::size_t byteEnd = std::string_view::npos;
+    for (std::size_t i = 0; i < name.size(); ++i) {
+        if (isContinuation(i)) {
+            continue;
+        }
+        if (characters == kShortNameLimit) {
+            byteEnd = i;
+            break;
+        }
+        ++characters;
+    }
+    if (byteEnd == std::string_view::npos) {
         return std::string(name);
     }
+    // A first word that fits within the limit (a space is one byte, so its
+    // byte position is below byteEnd exactly when the word is short enough).
     const std::size_t firstSpace = name.find_first_of(" \t");
-    if (firstSpace != std::string_view::npos && firstSpace > 0 && firstSpace <= kShortNameLimit) {
+    if (firstSpace != std::string_view::npos && firstSpace > 0 && firstSpace <= byteEnd) {
         return std::string(name.substr(0, firstSpace));
     }
-    // Back up off a UTF-8 continuation byte so a character is never cut in half.
-    std::size_t cut = kShortNameLimit;
-    while (cut > 0 && (static_cast<unsigned char>(name[cut]) & 0xC0) == 0x80) {
-        --cut;
-    }
-    return std::string(name.substr(0, cut));
+    return std::string(name.substr(0, byteEnd));
 }
 
 std::optional<ImageResize::RgbColor> ParseHexColor(std::string_view text) {

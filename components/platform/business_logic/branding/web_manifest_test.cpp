@@ -35,10 +35,23 @@ TEST(WebManifestTest, ShortNameKeepsAShortNameWhole) {
 TEST(WebManifestTest, ShortNameFallsBackToTheFirstWordThenTheFirstTwelveCharacters) {
     EXPECT_EQ(ManifestShortName("Sunrise Yoga and Wellness"), "Sunrise");
     EXPECT_EQ(ManifestShortName("Supercalifragilistic"), "Supercalifra");
-    // 'é' is two bytes; byte 12 here is the second half of one, so the cut
-    // backs up and the character is left out whole.
-    EXPECT_EQ(ManifestShortName("aééééééééé"), "aééééé");
+    // 'é' is two bytes. 'a' and twelve of them is thirteen characters, so
+    // the first twelve are kept, none cut in half.
+    EXPECT_EQ(ManifestShortName("aéééééééééééé"), "aééééééééééé");
     EXPECT_EQ(ManifestShortName(""), "");
+}
+
+// The limit is twelve characters, not twelve bytes: a name with macrons is
+// over twelve bytes well before it is over twelve characters.
+TEST(WebManifestTest, ShortNameCountsCharactersNotBytes) {
+    // 12 characters, 13 bytes.
+    EXPECT_EQ(ManifestShortName("Ōhana Studio"), "Ōhana Studio");
+    // 12 characters, 14 bytes.
+    EXPECT_EQ(ManifestShortName("Pōhaku Ālana"), "Pōhaku Ālana");
+    // 13 characters: now it is too long, and the first word is what is left.
+    EXPECT_EQ(ManifestShortName("Ōhana Studios"), "Ōhana");
+    // A first word of twelve characters (24 bytes) fits.
+    EXPECT_EQ(ManifestShortName("éééééééééééé yoga"), "éééééééééééé");
 }
 
 TEST(WebManifestTest, HexColoursReadInBothLengthsAndNothingElse) {
