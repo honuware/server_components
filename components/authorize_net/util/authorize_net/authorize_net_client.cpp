@@ -131,6 +131,22 @@ struct Failure {
     std::string text;
 };
 
+// E00039: the profile is already there. It is still an invalid request to
+// anyone who doesn't care, but keeps the answer's body: for a duplicate payment
+// profile the existing id is in the body's `customerPaymentProfileId`, not in
+// the message text ("A duplicate customer payment profile already exists.").
+class DuplicateRecordException : public Payments::InvalidRequestException {
+public:
+    DuplicateRecordException(std::string code, std::string detail, Json::Value body)
+        : Payments::InvalidRequestException(std::move(code), std::move(detail))
+        , body_(std::move(body)) {}
+
+    const Json::Value& GetBody() const { return body_; }
+
+private:
+    Json::Value body_;
+};
+
 // The first message of `messages`, whose resultCode isn't "Ok".
 Failure FirstMessage(const Json::Value& body) {
     Failure failure{"api_error", "Authorize.Net returned an error."};
@@ -212,6 +228,9 @@ void ThrowIfFailed(int statusCode, const Json::Value& body) {
             if (!text.empty()) reason = text;
         }
         throw Payments::PaymentDeclinedException(failure.code, reason);
+    }
+    if (failure.code == "E00039") {
+        throw DuplicateRecordException(failure.code, failure.text, body);
     }
     throw Payments::InvalidRequestException(failure.code, failure.text);
 }
@@ -567,15 +586,16 @@ private:
         return request;
     }
 
-    // Authorize.Net answers a profile it already made with E00039 and the id.
+    // Authorize.Net answers a profile it already made with E00039 and the id,
+    // in the message for a customer profile and in the body for a payment profile.
     // For a call made again with the same key that is the answer wanted.
     Json::Value CallAllowingDuplicate(
         const std::string& rootName, const OrderedObject& request, const std::string& idField) {
         try {
             return Call(rootName, request, kReadRetries);
-        } catch (const Payments::InvalidRequestException& e) {
-            if (e.GetCode() != "E00039") throw;
-            const std::string id = IdFromDuplicateText(e.GetDetail());
+        } catch (const DuplicateRecordException& e) {
+            std::string id = StringOf(e.GetBody(), idField);
+            if (id.empty()) id = IdFromDuplicateText(e.GetDetail());
             if (id.empty()) throw;
             return Json::Value(Json::JsonObject{
                 {idField, Json::Value(id)},

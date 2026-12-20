@@ -296,7 +296,9 @@ TEST(AuthorizeNetClientTest, CreateCardSavesTheNonceAndReadsTheCardBack) {
 
 TEST(AuthorizeNetClientTest, TheSameCardSavedTwiceAnswersTheProfileThatHoldsIt) {
     Fixture f;
-    f.Answer(ApiError("E00039", "A duplicate record with ID 9876543 already exists."));
+    // Authorize.Net words a duplicate payment profile without the id, and gives
+    // the id in the body.
+    f.Answer(R"({"customerPaymentProfileId":"9876543","messages":{"resultCode":"Error","message":[{"code":"E00039","text":"A duplicate customer payment profile already exists."}]}})");
     f.Answer(R"({"paymentProfile":{"customerPaymentProfileId":"9876543",
         "payment":{"creditCard":{"cardNumber":"XXXX1111","expirationDate":"2029-04","cardType":"MasterCard"}}},)" + kOk + "}");
     EXPECT_EQ(f.client->CreateCard("k", "NONCE2", "1234567").cardId, "1234567:9876543");
