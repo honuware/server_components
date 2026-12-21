@@ -10,6 +10,14 @@
 #include <boost/iostreams/device/back_inserter.hpp>
 #include <boost/iostreams/stream.hpp>
 
+#include <png.h>
+
+#include <algorithm>
+#include <cmath>
+#include <cstring>
+#include <stdexcept>
+#include <string>
+
 namespace ImageResize {
 
     namespace {
@@ -65,6 +73,44 @@ namespace ImageResize {
             const auto colourType =
                 static_cast<unsigned char>(srcImage[kColourTypeOffset]);
             return (colourType & kAlphaFlag) != 0;
+        }
+
+        // Any PNG as straight (non-premultiplied) 8-bit RGBA, by libpng's own
+        // simplified reader. It knows every colour type: palette PNGs with a
+        // tRNS chunk, grayscale with or without alpha or tRNS, 16-bit,
+        // interlaced. GIL's reader needs a pixel type chosen to match the file
+        // (and an opt-in macro for gray+alpha), and a wrong guess either
+        // multiplies the colour by the alpha (see-through pixels come out
+        // black) or throws. A home-screen icon can come from any logo an admin
+        // uploaded, so it asks libpng for RGBA and lets it do the converting.
+        void ReadPngAsRgba(const std::vector<char>& srcImage, boost::gil::rgba8_image_t& out) {
+            png_image png;
+            std::memset(&png, 0, sizeof(png));
+            png.version = PNG_IMAGE_VERSION;
+            if (!png_image_begin_read_from_memory(&png, srcImage.data(), srcImage.size())) {
+                const std::string message = png.message;
+                png_image_free(&png);
+                throw std::runtime_error("Not a readable PNG: " + message);
+            }
+            png.format = PNG_FORMAT_RGBA;
+            if (png.width < 1 || png.height < 1) {
+                png_image_free(&png);
+                throw std::invalid_argument("The image has no pixels");
+            }
+            std::vector<png_byte> pixels(PNG_IMAGE_SIZE(png));
+            if (!png_image_finish_read(&png, nullptr, pixels.data(), 0, nullptr)) {
+                const std::string message = png.message;
+                png_image_free(&png);
+                throw std::runtime_error("Not a readable PNG: " + message);
+            }
+            out.recreate(static_cast<int>(png.width), static_cast<int>(png.height));
+            auto view = boost::gil::view(out);
+            const png_byte* in = pixels.data();
+            for (int y = 0; y < view.height(); ++y) {
+                for (int x = 0; x < view.width(); ++x, in += 4) {
+                    view(x, y) = boost::gil::rgba8_pixel_t(in[0], in[1], in[2], in[3]);
+                }
+            }
         }
 
         template <typename Device, typename View>
@@ -161,6 +207,100 @@ namespace ImageResize {
         VectorStream outputStream(outputSink);
         WriteView(outputStream, boost::gil::const_view(imgDest), imageType);
         outputStream.flush();   // see the PNG branch above
+        return result;
+    }
+
+    std::vector<char> MakeSquareIcon(
+        const std::vector<char>& srcImage, ImageType imageType, int size, RgbColor background) {
+        if (size < 1) {
+            throw std::invalid_argument("An icon needs a size of at least 1 pixel");
+        }
+
+        // Everything is brought to RGBA first, so one path serves every source.
+        // A PNG is read as RGBA by libpng whatever its colour type (see
+        // ReadPngAsRgba); a JPEG or BMP is read as RGB and given an opaque
+        // alpha by hand.
+        boost::gil::rgba8_image_t imgSrc;
+        if (imageType == IMAGE_TYPE_PNG) {
+            ReadPngAsRgba(srcImage, imgSrc);
+        }
+        else {
+            boost::gil::rgb8_image_t imgRgb;
+            ArraySource source(srcImage.data(), srcImage.size());
+            ArrayStream input(source);
+            ReadImage(input, imgRgb, imageType);
+            imgSrc.recreate(imgRgb.dimensions());
+            const auto rgbView = boost::gil::const_view(imgRgb);
+            auto rgbaView = boost::gil::view(imgSrc);
+            for (int y = 0; y < rgbView.height(); ++y) {
+                for (int x = 0; x < rgbView.width(); ++x) {
+                    const auto& pixel = rgbView(x, y);
+                    rgbaView(x, y) = boost::gil::rgba8_pixel_t(
+                        boost::gil::get_color(pixel, boost::gil::red_t()),
+                        boost::gil::get_color(pixel, boost::gil::green_t()),
+                        boost::gil::get_color(pixel, boost::gil::blue_t()),
+                        255);
+                }
+            }
+        }
+        const int sourceWidth = static_cast<int>(imgSrc.width());
+        const int sourceHeight = static_cast<int>(imgSrc.height());
+        if (sourceWidth < 1 || sourceHeight < 1) {
+            throw std::invalid_argument("The image has no pixels");
+        }
+
+        // Fully see-through pixels are stored as 0,0,0,0; resampled beside a
+        // coloured edge they would drag it dark. Give them the background.
+        {
+            auto srcView = boost::gil::view(imgSrc);
+            for (int y = 0; y < sourceHeight; ++y) {
+                for (int x = 0; x < sourceWidth; ++x) {
+                    if (boost::gil::get_color(srcView(x, y), boost::gil::alpha_t()) == 0) {
+                        srcView(x, y) = boost::gil::rgba8_pixel_t(
+                            background.red, background.green, background.blue, 0);
+                    }
+                }
+            }
+        }
+
+        // Scale to fit the longer side, keeping the proportions.
+        const double scale = static_cast<double>(size) / std::max(sourceWidth, sourceHeight);
+        const int scaledWidth = std::max(1, static_cast<int>(std::lround(sourceWidth * scale)));
+        const int scaledHeight = std::max(1, static_cast<int>(std::lround(sourceHeight * scale)));
+        boost::gil::rgba8_image_t imgScaled(scaledWidth, scaledHeight);
+        boost::gil::resize_view(
+            boost::gil::const_view(imgSrc),
+            boost::gil::view(imgScaled),
+            boost::gil::bilinear_sampler{});
+
+        // The canvas, then the scaled image blended onto it, centred.
+        boost::gil::rgb8_image_t imgCanvas(size, size);
+        auto canvasView = boost::gil::view(imgCanvas);
+        boost::gil::fill_pixels(
+            canvasView,
+            boost::gil::rgb8_pixel_t(background.red, background.green, background.blue));
+        const auto scaledView = boost::gil::const_view(imgScaled);
+        const int offsetX = (size - scaledWidth) / 2;
+        const int offsetY = (size - scaledHeight) / 2;
+        const auto blend = [](int over, int under, int alpha) {
+            return static_cast<unsigned char>((over * alpha + under * (255 - alpha) + 127) / 255);
+        };
+        for (int y = 0; y < scaledHeight; ++y) {
+            for (int x = 0; x < scaledWidth; ++x) {
+                const auto& pixel = scaledView(x, y);
+                const int alpha = boost::gil::get_color(pixel, boost::gil::alpha_t());
+                canvasView(offsetX + x, offsetY + y) = boost::gil::rgb8_pixel_t(
+                    blend(boost::gil::get_color(pixel, boost::gil::red_t()), background.red, alpha),
+                    blend(boost::gil::get_color(pixel, boost::gil::green_t()), background.green, alpha),
+                    blend(boost::gil::get_color(pixel, boost::gil::blue_t()), background.blue, alpha));
+            }
+        }
+
+        std::vector<char> result;
+        VectorSink sink(result);
+        VectorStream output(sink);
+        boost::gil::write_view(output, boost::gil::const_view(imgCanvas), boost::gil::png_tag());
+        output.flush();   // see ResizeImage's PNG branch
         return result;
     }
 

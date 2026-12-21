@@ -23,6 +23,7 @@
 #include "endpoints/get_payment_config.h"
 #include "endpoints/post_stripe_webhook.h"
 #include "endpoints/robots_and_sitemap.h"
+#include "endpoints/web_manifest.h"
 #include "endpoints/site_font_face.h"
 #include "endpoints/site_asset.h"
 #include "endpoints/manage_site_theme.h"
@@ -117,6 +118,7 @@ void RegisterFrameworkEndpoints() {
     anchor = reinterpret_cast<AnchorFunc>(&GetPaymentConfig);
     anchor = reinterpret_cast<AnchorFunc>(&PostStripeWebhook);
     anchor = reinterpret_cast<AnchorFunc>(&GetRobotsTxt);
+    anchor = reinterpret_cast<AnchorFunc>(&GetWebManifest);
     anchor = reinterpret_cast<AnchorFunc>(&GetSiteFontFace);
     anchor = reinterpret_cast<AnchorFunc>(&GetManageSiteTheme);
     anchor = reinterpret_cast<AnchorFunc>(&PutManageSiteTheme);

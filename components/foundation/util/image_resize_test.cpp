@@ -12,7 +12,11 @@
 #include <boost/iostreams/device/back_inserter.hpp>
 #include <boost/iostreams/stream.hpp>
 
+#include <png.h>
+
+#include <cstring>
 #include <sstream>
+#include <stdexcept>
 #include <string>
 
 namespace ImageResize {
@@ -259,6 +263,206 @@ namespace ImageResize {
                 ArrayToPng(ResizeImage(rgbaBytes, 8, 8, IMAGE_TYPE_PNG)))(
                     7, 0)[3]), 0);
             EXPECT_NO_THROW(ResizeImage(rgbBytes, 8, 8, IMAGE_TYPE_PNG));
+        }
+
+        // ---- Home-screen icons ----
+
+        boost::gil::rgb8_image_t ReadOpaquePng(const std::vector<char>& vec) {
+            boost::gil::rgb8_image_t out;
+            ArraySource source(vec.data(), vec.size());
+            ArrayStream arrayStream(source);
+            boost::gil::read_image(arrayStream, out, boost::gil::png_tag());
+            return out;
+        }
+
+        // A wide logo is scaled to fit and centred, not stretched: the bands
+        // above and below it are the background colour.
+        TEST(ImageResizeTest, SquareIconKeepsTheProportionsAndLetterboxesOnTheBackground)
+        {
+            boost::gil::rgb8_image_t wide(200, 100);
+            MakeRedGreenImage(wide);
+
+            const auto icon = MakeSquareIcon(
+                OpaquePngToArray(wide), IMAGE_TYPE_PNG, 64, RgbColor{ 10, 20, 30 });
+            const auto out = ReadOpaquePng(icon);
+            const auto view = boost::gil::const_view(out);
+            ASSERT_EQ(view.width(), 64);
+            ASSERT_EQ(view.height(), 64);
+
+            // 200x100 fits 64 wide and 32 tall, so rows 16..47 hold the logo.
+            EXPECT_TRUE(EqualPixel(view(0, 2), boost::gil::rgb8_pixel_t(10, 20, 30)));
+            EXPECT_TRUE(EqualPixel(view(63, 61), boost::gil::rgb8_pixel_t(10, 20, 30)));
+            EXPECT_TRUE(EqualPixel(view(1, 20), boost::gil::rgb8_pixel_t(255, 0, 0)));
+            EXPECT_TRUE(EqualPixel(view(62, 44), boost::gil::rgb8_pixel_t(0, 255, 0)));
+        }
+
+        // Where the logo is see-through the icon shows the background, not the
+        // black that 0,0,0,0 would turn into.
+        TEST(ImageResizeTest, SquareIconPutsTransparencyOnTheBackgroundColour)
+        {
+            boost::gil::rgba8_image_t img(64, 64);
+            MakeHalfTransparentImage(img);
+
+            const auto icon = MakeSquareIcon(
+                PngToArray(img), IMAGE_TYPE_PNG, 32, RgbColor{ 255, 255, 255 });
+            const auto out = ReadOpaquePng(icon);
+            const auto view = boost::gil::const_view(out);
+            ASSERT_EQ(view.width(), 32);
+            ASSERT_EQ(view.height(), 32);
+            EXPECT_TRUE(EqualPixel(view(0, 0), boost::gil::rgb8_pixel_t(255, 0, 0)));
+            EXPECT_TRUE(EqualPixel(view(31, 0), boost::gil::rgb8_pixel_t(255, 255, 255)))
+                << "the see-through half should be the background colour";
+            EXPECT_TRUE(EqualPixel(view(31, 31), boost::gil::rgb8_pixel_t(255, 255, 255)));
+        }
+
+        TEST(ImageResizeTest, SquareIconScalesASmallImageUp)
+        {
+            boost::gil::rgb8_image_t img(16, 16);
+            MakeRedGreenImage(img);
+
+            const auto icon = MakeSquareIcon(
+                ImageToArray(img), IMAGE_TYPE_JPEG, 48, RgbColor{});
+            const auto out = ReadOpaquePng(icon);
+            EXPECT_EQ(boost::gil::const_view(out).width(), 48);
+            EXPECT_EQ(boost::gil::const_view(out).height(), 48);
+        }
+
+        // ---- PNGs that aren't plain RGB or RGBA ----
+        //
+        // Logos are saved by every tool there is: optimisers write palette PNGs
+        // with a tRNS chunk, and a one-colour logo on transparency is often
+        // grayscale with alpha. GIL can't write those, so these are made with
+        // libpng directly.
+
+        void AppendToVector(png_structp png, png_bytep data, png_size_t length) {
+            auto* out = static_cast<std::vector<char>*>(png_get_io_ptr(png));
+            out->insert(out->end(), reinterpret_cast<char*>(data),
+                        reinterpret_cast<char*>(data) + length);
+        }
+
+        template <typename Configure>
+        std::vector<char> EncodePng(
+            int width, int height, int colourType, int bytesPerPixel,
+            const std::vector<png_byte>& pixels, Configure configure) {
+            std::vector<char> result;
+            png_structp png = png_create_write_struct(PNG_LIBPNG_VER_STRING, nullptr, nullptr, nullptr);
+            png_infop info = png_create_info_struct(png);
+            png_set_write_fn(png, &result, &AppendToVector, nullptr);
+            png_set_IHDR(png, info, width, height, 8, colourType, PNG_INTERLACE_NONE,
+                         PNG_COMPRESSION_TYPE_DEFAULT, PNG_FILTER_TYPE_DEFAULT);
+            configure(png, info);
+            png_write_info(png, info);
+            for (int y = 0; y < height; ++y) {
+                png_write_row(png, const_cast<png_bytep>(&pixels[static_cast<size_t>(y) * width * bytesPerPixel]));
+            }
+            png_write_end(png, nullptr);
+            png_destroy_write_struct(&png, &info);
+            return result;
+        }
+
+        // Left half `left`, right half `right`, one byte (or two, for gray+alpha)
+        // per pixel.
+        std::vector<png_byte> HalvesOf(
+            int width, int height, std::vector<png_byte> left, std::vector<png_byte> right) {
+            std::vector<png_byte> pixels;
+            for (int y = 0; y < height; ++y) {
+                for (int x = 0; x < width; ++x) {
+                    const auto& pixel = x < width / 2 ? left : right;
+                    pixels.insert(pixels.end(), pixel.begin(), pixel.end());
+                }
+            }
+            return pixels;
+        }
+
+        void ExpectRedThenBackground(const std::vector<char>& png) {
+            const auto icon = MakeSquareIcon(png, IMAGE_TYPE_PNG, 32, RgbColor{ 255, 255, 255 });
+            const auto out = ReadOpaquePng(icon);
+            const auto view = boost::gil::const_view(out);
+            ASSERT_EQ(view.width(), 32);
+            EXPECT_TRUE(EqualPixel(view(0, 0), boost::gil::rgb8_pixel_t(255, 0, 0)));
+            EXPECT_TRUE(EqualPixel(view(31, 0), boost::gil::rgb8_pixel_t(255, 255, 255)))
+                << "the see-through half should be the background colour, not black";
+            EXPECT_TRUE(EqualPixel(view(31, 31), boost::gil::rgb8_pixel_t(255, 255, 255)));
+        }
+
+        // A palette PNG whose transparent entry is blue with a tRNS alpha of 0
+        // (what pngquant and friends write). Read through an RGB image its
+        // alpha multiplies the colour away to black before the background is
+        // ever applied.
+        TEST(ImageResizeTest, SquareIconPutsAPalettePngsTransparencyOnTheBackgroundColour)
+        {
+            const auto png = EncodePng(
+                16, 16, PNG_COLOR_TYPE_PALETTE, 1, HalvesOf(16, 16, { 0 }, { 1 }),
+                [](png_structp png, png_infop info) {
+                    png_color palette[2] = { { 255, 0, 0 }, { 0, 0, 255 } };
+                    png_set_PLTE(png, info, palette, 2);
+                    const png_byte alpha[2] = { 255, 0 };
+                    png_set_tRNS(png, info, alpha, 2, nullptr);
+                });
+            ExpectRedThenBackground(png);
+        }
+
+        // A palette PNG with no tRNS is opaque, and stays opaque.
+        TEST(ImageResizeTest, SquareIconKeepsAnOpaquePalettePngOpaque)
+        {
+            const auto png = EncodePng(
+                16, 16, PNG_COLOR_TYPE_PALETTE, 1, HalvesOf(16, 16, { 0 }, { 1 }),
+                [](png_structp png, png_infop info) {
+                    png_color palette[2] = { { 255, 0, 0 }, { 0, 0, 255 } };
+                    png_set_PLTE(png, info, palette, 2);
+                });
+            const auto icon = MakeSquareIcon(png, IMAGE_TYPE_PNG, 32, RgbColor{ 255, 255, 255 });
+            const auto out = ReadOpaquePng(icon);
+            const auto view = boost::gil::const_view(out);
+            EXPECT_TRUE(EqualPixel(view(0, 0), boost::gil::rgb8_pixel_t(255, 0, 0)));
+            EXPECT_TRUE(EqualPixel(view(31, 31), boost::gil::rgb8_pixel_t(0, 0, 255)));
+        }
+
+        // Grayscale with alpha: GIL doesn't read it unless a macro is defined.
+        TEST(ImageResizeTest, SquareIconReadsAGrayscalePngWithAlpha)
+        {
+            const auto png = EncodePng(
+                16, 16, PNG_COLOR_TYPE_GRAY_ALPHA, 2, HalvesOf(16, 16, { 100, 255 }, { 200, 0 }),
+                [](png_structp, png_infop) {});
+            const auto icon = MakeSquareIcon(png, IMAGE_TYPE_PNG, 32, RgbColor{ 255, 255, 255 });
+            const auto out = ReadOpaquePng(icon);
+            const auto view = boost::gil::const_view(out);
+            EXPECT_TRUE(EqualPixel(view(0, 0), boost::gil::rgb8_pixel_t(100, 100, 100)));
+            EXPECT_TRUE(EqualPixel(view(31, 0), boost::gil::rgb8_pixel_t(255, 255, 255)));
+        }
+
+        // Grayscale whose tRNS names the one transparent gray.
+        TEST(ImageResizeTest, SquareIconReadsAGrayscalePngWithATransparentColour)
+        {
+            const auto png = EncodePng(
+                16, 16, PNG_COLOR_TYPE_GRAY, 1, HalvesOf(16, 16, { 100 }, { 200 }),
+                [](png_structp png, png_infop info) {
+                    png_color_16 transparent;
+                    std::memset(&transparent, 0, sizeof(transparent));
+                    transparent.gray = 200;
+                    png_set_tRNS(png, info, nullptr, 0, &transparent);
+                });
+            const auto icon = MakeSquareIcon(png, IMAGE_TYPE_PNG, 32, RgbColor{ 255, 255, 255 });
+            const auto out = ReadOpaquePng(icon);
+            const auto view = boost::gil::const_view(out);
+            EXPECT_TRUE(EqualPixel(view(0, 0), boost::gil::rgb8_pixel_t(100, 100, 100)));
+            EXPECT_TRUE(EqualPixel(view(31, 0), boost::gil::rgb8_pixel_t(255, 255, 255)));
+        }
+
+        TEST(ImageResizeTest, SquareIconThrowsForABrokenPng)
+        {
+            const std::vector<char> notAPng = { 'n', 'o', 'p', 'e' };
+            EXPECT_THROW(
+                MakeSquareIcon(notAPng, IMAGE_TYPE_PNG, 32, RgbColor{}), std::runtime_error);
+        }
+
+        TEST(ImageResizeTest, SquareIconRefusesASizeUnderOnePixel)
+        {
+            boost::gil::rgb8_image_t img(8, 8);
+            MakeRedGreenImage(img);
+            EXPECT_THROW(
+                MakeSquareIcon(ImageToArray(img), IMAGE_TYPE_JPEG, 0, RgbColor{}),
+                std::invalid_argument);
         }
 
         // ---- TIFF: removed in Phase 11 ----
