@@ -171,6 +171,43 @@ namespace Endpoints {
             Auth::ServerConfig::Shutdown();
         }
 
+        // The database can refuse a delete itself (in an app, a trigger's
+        // "this skill is in use"). libpq's error text adds lines after the
+        // message (CONTEXT, DETAIL, LINE n), and the answer must carry only
+        // the message. The harness's schema has no trigger or restricting
+        // foreign key to refuse a delete, so the refusal here is the one the
+        // database gives for an id that isn't a number: the bound parameter
+        // is rejected, and libpq adds a CONTEXT line naming it.
+        TEST(DeleteItemTest, ADeleteTheDatabaseRefusesAnswersWithOnlyItsMessage) {
+            Auth::ServerConfig::Shutdown();
+            Auth::ServerConfig::InitializeTestMode();
+            TestDatabaseUtil testDatabaseUtil;
+            testDatabaseUtil.RunInTransaction("DeleteItemDatabaseRefuses", [&](Transaction& transaction) {
+                DatabaseHelper databaseHelper = testDatabaseUtil.GetDatabaseHelper();
+                EndpointTestHelper endpointTestHelper(transaction, testDatabaseUtil);
+                endpointTestHelper.AddAllowedTable(transaction, DbSchema::kPeopleTable);
+                int64_t callerId = 0;
+                SignIn(transaction, testDatabaseUtil, endpointTestHelper, /*admin=*/true, callerId);
+                // The refused statement aborts the transaction; the savepoint
+                // lets the test read the rows afterwards.
+                transaction.RunSqlStatement("SAVEPOINT before_refused_delete");
+
+                crow::response resp = SendDelete(endpointTestHelper, "not-a-number");
+
+                transaction.RunSqlStatement("ROLLBACK TO SAVEPOINT before_refused_delete");
+                ASSERT_EQ(resp.code, 400);
+                Json::Value body = Json::Value::FromText(resp.body);
+                EXPECT_EQ(body["type"].Get<std::string>(), ErrorCodes::kValidationError);
+                EXPECT_THAT(
+                    body["detail"].Get<std::string>(),
+                    ::testing::StartsWith("invalid input syntax for type bigint"));
+                EXPECT_THAT(resp.body, ::testing::Not(::testing::HasSubstr("CONTEXT")));
+                EXPECT_THAT(resp.body, ::testing::Not(::testing::HasSubstr("portal parameter")));
+                EXPECT_TRUE(PersonExists(transaction, databaseHelper, std::string(kCallerEmail)));
+                });
+            Auth::ServerConfig::Shutdown();
+        }
+
         // Beta feedback 1.2: the public list lets anyone READ a table; it never
         // let a signed-out visitor delete from it, and now it doesn't.
         TEST(DeleteItemTest, SignedOutIsRefused) {
