@@ -5,6 +5,7 @@
 #include <set>
 #include <stdexcept>
 
+#include "business_logic/auth/service_account.h"
 #include "db_schema/people.h"
 #include "sql_util/database_access/database_metadata.h"
 #include "sql_util/table_helpers/people.h"
@@ -300,6 +301,13 @@ MergeResult PersonMergeHelper::Plan(
     result.duplicateEmail = duplicateRow.at(std::string(DbSchema::kPeopleEmail));
     result.duplicateFirstName = duplicateRow.at(std::string(DbSchema::kPeopleFirstName));
     result.duplicateLastName = duplicateRow.at(std::string(DbSchema::kPeopleLastName));
+    const std::string& systemDomain = rules_.RefusedEmailDomain();
+    if (!systemDomain.empty() &&
+        (Auth::IsServiceAccountEmail(result.keptEmail, systemDomain) ||
+         Auth::IsServiceAccountEmail(result.duplicateEmail, systemDomain))) {
+        return refuse(MergeProblem::SystemAccount,
+                      "An account the system signs in as can't be merged");
+    }
     if (!merges.GetMergeOfDuplicate(transaction, keptPersonId).empty()) {
         return refuse(MergeProblem::KeptPersonAlreadyMerged,
                       "The account to keep was itself merged into another account");

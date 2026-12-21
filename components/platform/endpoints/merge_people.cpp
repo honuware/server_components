@@ -149,6 +149,15 @@ Json::Value Run(
             return;
         }
 
+        // Merging away the account you are signed in as deletes your own session
+        // and moves your roles to the other account, leaving you locked out.
+        if (duplicatePersonId == session.GetPersonId()) {
+            resp = ErrorResponse::ValidationError(
+                "You can't merge away the account you are signed in as. "
+                "Sign in as another admin to do it.");
+            return;
+        }
+
         PersonMerge::PersonMergeHelper helper(
             endpointAuthHelper.GetDatabaseHelper(), BuildPersonMergeRules(endpointAuthHelper));
         PersonMerge::MergeResult merge = apply
@@ -168,6 +177,7 @@ Json::Value Run(
                 resp = ErrorResponse::InternalError(merge.message);
                 return;
             case PersonMerge::MergeProblem::SameAccount:
+            case PersonMerge::MergeProblem::SystemAccount:
             case PersonMerge::MergeProblem::KeptPersonAlreadyMerged:
             case PersonMerge::MergeProblem::DuplicatePersonAlreadyMerged:
                 resp = ErrorResponse::ValidationError(merge.message);

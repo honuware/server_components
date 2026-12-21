@@ -308,6 +308,67 @@ TEST(MergePeopleTest, MergingTheSamePairAgainIsRefused) {
     });
 }
 
+// ---- accounts that can't be merged ----
+
+TEST(MergePeopleTest, TheSignedInAdminCannotBeMergedAway) {
+    ServerConfigScope scope;
+    TestDatabaseUtil testDb;
+    testDb.RunInTransaction("MergeOwnAccount", [&](Transaction& transaction) {
+        EndpointTestHelper endpointHelper(transaction, testDb);
+        Scene scene = MakeScene(transaction, testDb, endpointHelper);
+
+        crow::response preview = Post(endpointHelper, kPreview, Ids(scene.kept, scene.admin));
+        crow::response merge = Post(endpointHelper, kMerge, Ids(scene.kept, scene.admin));
+
+        EXPECT_EQ(preview.code, 400);
+        EXPECT_EQ(merge.code, 400);
+        EXPECT_THAT(merge.body, HasSubstr("signed in as"));
+        // Nothing moved, and the admin can still merge another account.
+        EXPECT_TRUE(TableHelpers::PersonMerges(testDb.GetDatabaseHelper())
+                        .GetMergeOfDuplicate(transaction, scene.admin).empty());
+        EXPECT_EQ(Post(endpointHelper, kMerge, Ids(scene.admin, scene.duplicate)).code, 200);
+    });
+}
+
+TEST(MergePeopleTest, AnAccountTheSystemSignsInAsIsRefusedOnEitherSide) {
+    ServerConfigScope scope;
+    TestDatabaseUtil testDb;
+    testDb.RunInTransaction("MergeSystemAccount", [&](Transaction& transaction) {
+        EndpointTestHelper endpointHelper(transaction, testDb);
+        Scene scene = MakeScene(transaction, testDb, endpointHelper);
+        int64_t robot = TableHelpers::People(testDb.GetDatabaseHelper())
+                            .AddPerson(transaction, "robot@system.test", "Robot", "Account", "h");
+        auto service = std::make_shared<PersonMergeRulesService>();
+        service->rules.RefuseAccountsWithEmailDomain("@system.test");
+        endpointHelper.GetWebApp().SetService<PersonMergeRulesService>(service);
+
+        crow::response asDuplicate = Post(endpointHelper, kMerge, Ids(scene.kept, robot));
+        crow::response asKept = Post(endpointHelper, kMerge, Ids(robot, scene.duplicate));
+        crow::response preview = Post(endpointHelper, kPreview, Ids(scene.kept, robot));
+
+        EXPECT_EQ(asDuplicate.code, 400);
+        EXPECT_THAT(asDuplicate.body, HasSubstr("system signs in as"));
+        EXPECT_EQ(asKept.code, 400);
+        EXPECT_EQ(preview.code, 400);
+        EXPECT_EQ(BookingsOf(transaction, scene.duplicate), 2);
+        // An ordinary pair still merges.
+        EXPECT_EQ(Post(endpointHelper, kMerge, Ids(scene.kept, scene.duplicate)).code, 200);
+    });
+}
+
+TEST(MergePeopleTest, WithNoRefusedDomainNoAccountIsRefusedForItsAddress) {
+    ServerConfigScope scope;
+    TestDatabaseUtil testDb;
+    testDb.RunInTransaction("MergeNoDomain", [&](Transaction& transaction) {
+        EndpointTestHelper endpointHelper(transaction, testDb);
+        Scene scene = MakeScene(transaction, testDb, endpointHelper);
+        int64_t robot = TableHelpers::People(testDb.GetDatabaseHelper())
+                            .AddPerson(transaction, "robot@system.test", "Robot", "Account", "h");
+
+        EXPECT_EQ(Post(endpointHelper, kMerge, Ids(scene.kept, robot)).code, 200);
+    });
+}
+
 // ---- the application's own rules ----
 
 TEST(MergePeopleTest, AnApplicationsRulesApplyToItsTables) {

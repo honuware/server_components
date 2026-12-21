@@ -23,6 +23,9 @@ enum class MergeProblem {
     // merged again.
     KeptPersonAlreadyMerged,
     DuplicatePersonAlreadyMerged,
+    // Either account is one the system signs in as (the rules' refused email
+    // domain), which can't be merged or merged into.
+    SystemAccount,
     // A table with a person foreign key that the default move can't handle and
     // no rule covers. Nothing is changed.
     TableNeedsARule,

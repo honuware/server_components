@@ -52,7 +52,15 @@ public:
         std::string_view flagColumn,
         std::string_view ownerColumn = "person_id");
 
-    // Adds every rule of `other`, replacing a rule for the same table.
+    // Accounts whose email ends with this domain (the ones the system itself
+    // signs in as, such as the scheduler) are refused as either side of a merge:
+    // merging one away would lock the system out. The application says which
+    // domain; empty (the default) refuses none.
+    PersonMergeRules& RefuseAccountsWithEmailDomain(std::string_view domain);
+    const std::string& RefusedEmailDomain() const { return refusedEmailDomain_; }
+
+    // Adds every rule of `other`, replacing a rule for the same table, and its
+    // refused email domain when it has one.
     PersonMergeRules& Add(const PersonMergeRules& other);
 
     bool HasRule(std::string_view tableName) const;
@@ -62,6 +70,7 @@ public:
 
 private:
     std::map<std::string, TableRule, std::less<>> rules_;
+    std::string refusedEmailDomain_;
 };
 
 }  // namespace PersonMerge
