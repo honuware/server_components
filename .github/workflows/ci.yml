@@ -1,9 +1,17 @@
 # honuware server components — CI
 #
-# Proves, on every push, the thing the extraction is FOR: that these components
-# build and pass their full test suite with ZERO application code on the include
-# path. The standalone `honuware_test_runner` composes a framework-only schema
+# Proves the thing the extraction is FOR: that these components build and pass
+# their full test suite with ZERO application code on the include path. The
+# standalone `honuware_test_runner` composes a framework-only schema
 # (MakeFrameworkTables) and drives the whole suite against a real PostgreSQL.
+#
+# When the full run happens (12/21/2026): on every pull request, every night on
+# master, on a tag, and by hand (Actions > CI > Run workflow). NOT on a push to
+# master: each push there is a merge whose commit already passed this same suite
+# in the local Linux gate (`wst gate`) before it was pushed, so running it again
+# here only made the merged item wait 25-30 minutes for its CI stage. A push
+# still starts a run, with only the `push` job below, so the kernel's CI stage
+# finds a green run for the pushed commit.
 #
 # Linux only, by design (plan Q10): Windows/MSVC is verified manually. The Windows
 # gotchas that manual verification has to catch live in CLAUDE.md.
@@ -19,8 +27,12 @@ name: CI
 on:
   push:
     branches: [ master ]
+    tags: [ '*' ]
   pull_request:
   workflow_dispatch:
+  schedule:
+    # 10:00 UTC: 2 AM in Los Angeles, after the evening's merges.
+    - cron: '0 10 * * *'
 
 # A newer push to the same branch makes an in-flight run obsolete.
 concurrency:
@@ -28,7 +40,19 @@ concurrency:
   cancel-in-progress: true
 
 jobs:
+  # The only job a push to master runs (see the header). It says where the full
+  # run is, so a reader of the run isn't left wondering why it took seconds.
+  push:
+    name: Push to master (full run is nightly)
+    if: github.event_name == 'push' && github.ref_type == 'branch'
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - name: Say where the full run is
+        run: echo "This commit passed the full suite in the local Linux gate before it was pushed. The full run here is nightly, on pull requests, on tags, and by hand (Actions > CI > Run workflow)."
+
   linux:
+    if: github.event_name != 'push' || github.ref_type == 'tag'
     # KEEP THIS NAME STABLE. It is the identity a branch-protection "required
     # status check" matches on. If you enable protection on main (Settings ->
     # Branches -> Require status checks to pass) and later rename this job, the
