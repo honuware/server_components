@@ -35,6 +35,11 @@ target_sources(honuware_platform
     get_payment_config.cpp
     post_stripe_webhook.h
     post_stripe_webhook.cpp
+    # Phase 26: PayPal's and Authorize.Net's webhooks.
+    post_paypal_webhook.h
+    post_paypal_webhook.cpp
+    post_authorize_net_webhook.h
+    post_authorize_net_webhook.cpp
     robots_and_sitemap.h
     robots_and_sitemap.cpp
     web_manifest.h
@@ -179,6 +184,8 @@ target_sources(${HONUWARE_TESTS_TARGET}
     get_page_head_test.cpp
     get_payment_config_test.cpp
     post_stripe_webhook_test.cpp
+    post_paypal_webhook_test.cpp
+    post_authorize_net_webhook_test.cpp
     robots_and_sitemap_test.cpp
     web_manifest_test.cpp
     site_font_face_test.cpp

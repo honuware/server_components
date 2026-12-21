@@ -125,6 +125,12 @@ include(${CMAKE_CURRENT_LIST_DIR}/cmake/honuware_layering.cmake)
 #                         adapter; links payments + foundation
 #   honuware_stripe     = util/stripe Stripe REST client + webhook signature
 #                         check; links payments + foundation
+#   honuware_paypal     = util/paypal PayPal REST client (Card Fields orders, the
+#                         vault, refunds, webhook verification); links payments
+#                         + foundation
+#   honuware_authorize_net = util/authorize_net Authorize.Net client (Accept.js
+#                         tokens, CIM profiles, void/refund) + webhook signature
+#                         check; links payments + foundation
 #   honuware_scheduler  = generic scheduled-jobs engine; links foundation only
 #   honuware_platform   = framework db_schema + table_helpers, business_logic
 #                         auth/images/migration engine, web core; links services
@@ -138,6 +144,8 @@ honuware_add_component(NAME honuware_services)
 honuware_add_component(NAME honuware_payments)
 honuware_add_component(NAME honuware_square)
 honuware_add_component(NAME honuware_stripe)
+honuware_add_component(NAME honuware_paypal)
+honuware_add_component(NAME honuware_authorize_net)
 honuware_add_component(NAME honuware_scheduler)
 honuware_add_component(NAME honuware_platform)
 honuware_add_component(NAME honuware_testing)
@@ -215,6 +223,8 @@ add_subdirectory(components/services)
 add_subdirectory(components/payments)
 add_subdirectory(components/square)
 add_subdirectory(components/stripe)
+add_subdirectory(components/paypal)
+add_subdirectory(components/authorize_net)
 add_subdirectory(components/scheduler)
 add_subdirectory(components/platform)
 add_subdirectory(components/testing)
@@ -232,6 +242,8 @@ add_subdirectory(components/testing)
 # own copies of these edges and relies on us to declare them.
 target_link_libraries(honuware_platform PUBLIC
     honuware_stripe
+    honuware_paypal
+    honuware_authorize_net
     honuware_payments
     honuware_services
     honuware_data
@@ -241,6 +253,8 @@ target_link_libraries(honuware_testing PUBLIC
     honuware_platform
     honuware_square
     honuware_stripe
+    honuware_paypal
+    honuware_authorize_net
     honuware_payments
     ${GTEST_LIB}
     ${PQXX_LIB}

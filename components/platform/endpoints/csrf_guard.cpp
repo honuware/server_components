@@ -36,7 +36,11 @@ constexpr std::string_view kCsrfHeaderName = "X-CSRF-Token";
 // as the forger's own code's person. The stand-in provider's token routes are
 // called by the server itself, with no cookies at all, and answer 404 unless
 // a stand-in is registered (never in production).
-constexpr std::array<std::string_view, 10> kBootstrapPaths = {
+//
+// Phase 26: the same holds for /api/paypal/webhook (PayPal itself verifies the
+// event's signature before we act on it) and /api/authorize_net/webhook (an
+// HMAC-SHA512 of the body under the studio's signature key).
+constexpr std::array<std::string_view, 12> kBootstrapPaths = {
     "/api/login",
     "/api/register",
     "/api/remember",
@@ -47,6 +51,8 @@ constexpr std::array<std::string_view, 10> kBootstrapPaths = {
     "/api/external_sign_in/finish",
     "/api/stand_in_idp/google/token",
     "/api/stand_in_idp/microsoft/token",
+    "/api/paypal/webhook",
+    "/api/authorize_net/webhook",
 };
 
 constexpr std::chrono::minutes kRejectLogThrottle{1};

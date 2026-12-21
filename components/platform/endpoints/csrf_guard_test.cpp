@@ -138,6 +138,29 @@ TEST(CsrfGuardTest, OtherStripePathsDoNotBypass) {
     EXPECT_TRUE(WasRejected(res));
 }
 
+// Phase 26: PayPal's and Authorize.Net's servers have no cookie either.
+TEST(CsrfGuardTest, PayPalAndAuthorizeNetWebhookPathsBypass) {
+    for (const char* path : {"/api/paypal/webhook", "/api/authorize_net/webhook"}) {
+        CsrfGuard guard;
+        auto req = MakeReq(crow::HTTPMethod::Post, path);
+        crow::response res;
+        CsrfGuard::context ctx;
+        guard.before_handle(req, res, ctx);
+        EXPECT_FALSE(WasRejected(res)) << path;
+    }
+}
+
+TEST(CsrfGuardTest, OtherPayPalAndAuthorizeNetPathsDoNotBypass) {
+    for (const char* path : {"/api/paypal/anything_else", "/api/authorize_net/anything_else", "/api/paypal"}) {
+        CsrfGuard guard;
+        auto req = MakeReq(crow::HTTPMethod::Post, path);
+        crow::response res;
+        CsrfGuard::context ctx;
+        guard.before_handle(req, res, ctx);
+        EXPECT_TRUE(WasRejected(res)) << path;
+    }
+}
+
 TEST(CsrfGuardTest, RegisterPathBypasses) {
     CsrfGuard guard;
     auto req = MakeReq(crow::HTTPMethod::Post, "/api/register");

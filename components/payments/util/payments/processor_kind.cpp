@@ -6,6 +6,8 @@ std::string_view ProcessorName(Processor processor) {
     switch (processor) {
         case Processor::Square: return "square";
         case Processor::Stripe: return "stripe";
+        case Processor::PayPal: return "paypal";
+        case Processor::AuthorizeNet: return "authorize_net";
     }
     return "";
 }
@@ -21,6 +23,8 @@ std::string_view ModeName(Mode mode) {
 std::optional<Processor> ParseProcessor(std::string_view name) {
     if (name == "square") return Processor::Square;
     if (name == "stripe") return Processor::Stripe;
+    if (name == "paypal") return Processor::PayPal;
+    if (name == "authorize_net") return Processor::AuthorizeNet;
     return std::nullopt;
 }
 

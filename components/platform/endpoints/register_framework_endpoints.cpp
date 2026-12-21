@@ -22,6 +22,8 @@
 #include "endpoints/get_page_head.h"
 #include "endpoints/get_payment_config.h"
 #include "endpoints/post_stripe_webhook.h"
+#include "endpoints/post_paypal_webhook.h"
+#include "endpoints/post_authorize_net_webhook.h"
 #include "endpoints/robots_and_sitemap.h"
 #include "endpoints/web_manifest.h"
 #include "endpoints/site_font_face.h"
@@ -120,6 +122,9 @@ void RegisterFrameworkEndpoints() {
     // Stripe's webhook comes in.
     anchor = reinterpret_cast<AnchorFunc>(&GetPaymentConfig);
     anchor = reinterpret_cast<AnchorFunc>(&PostStripeWebhook);
+    // Phase 26: PayPal's and Authorize.Net's webhooks come in.
+    anchor = reinterpret_cast<AnchorFunc>(&PostPayPalWebhook);
+    anchor = reinterpret_cast<AnchorFunc>(&PostAuthorizeNetWebhook);
     anchor = reinterpret_cast<AnchorFunc>(&GetRobotsTxt);
     anchor = reinterpret_cast<AnchorFunc>(&GetWebManifest);
     anchor = reinterpret_cast<AnchorFunc>(&GetSiteFontFace);

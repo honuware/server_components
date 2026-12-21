@@ -1,5 +1,7 @@
 #include "processor_settings.h"
 
+#include <cctype>
+
 namespace Payments {
 
 namespace {
@@ -12,12 +14,42 @@ const std::vector<KeyFieldInfo>& AllFields() {
         {KeyField::StripePublishableKey, Processor::Stripe, "publishable_key", "Publishable key", false},
         {KeyField::StripeSecretKey, Processor::Stripe, "secret_key", "Secret or restricted key", true},
         {KeyField::StripeWebhookSecret, Processor::Stripe, "webhook_secret", "Webhook secret", true},
+        // PayPal's client ID is public (the browser's SDK needs it); the webhook
+        // ID names which of the studio's webhooks to verify against, which the
+        // browser never needs, so it is kept like a secret.
+        {KeyField::PayPalClientId, Processor::PayPal, "client_id", "Client ID", false},
+        {KeyField::PayPalClientSecret, Processor::PayPal, "client_secret", "Client secret", true},
+        {KeyField::PayPalWebhookId, Processor::PayPal, "webhook_id", "Webhook ID", true},
+        // AcceptUI wants the API login ID and the public client key in the
+        // page; the transaction key and signature key stay on the server.
+        {KeyField::AuthorizeNetApiLoginId, Processor::AuthorizeNet, "api_login_id", "API login ID", false},
+        {KeyField::AuthorizeNetTransactionKey, Processor::AuthorizeNet, "transaction_key", "Transaction key", true},
+        {KeyField::AuthorizeNetClientKey, Processor::AuthorizeNet, "client_key", "Public client key", false},
+        {KeyField::AuthorizeNetSignatureKey, Processor::AuthorizeNet, "signature_key", "Signature key", true},
     };
     return fields;
 }
 
 bool StartsWith(std::string_view text, std::string_view prefix) {
     return text.substr(0, prefix.size()) == prefix;
+}
+
+// A key is one run of characters: a space or a line break inside one is a
+// paste that took too much.
+bool IsOneToken(std::string_view value) {
+    if (value.empty()) return false;
+    for (unsigned char character : value) {
+        if (std::isspace(character)) return false;
+    }
+    return true;
+}
+
+bool IsHex(std::string_view value) {
+    if (value.empty()) return false;
+    for (unsigned char character : value) {
+        if (!std::isxdigit(character)) return false;
+    }
+    return true;
 }
 
 // A secret this short is mostly its own last four characters.
@@ -96,6 +128,21 @@ std::string CheckKeyShape(Mode mode, KeyField field, std::string_view value) {
             // Square's sandbox and production credentials look alike; its own
             // answer to Test connection is what tells them apart.
             return value.empty() ? "This box can't be empty." : "";
+        case KeyField::PayPalClientId:
+        case KeyField::PayPalClientSecret:
+        case KeyField::PayPalWebhookId:
+        case KeyField::AuthorizeNetApiLoginId:
+        case KeyField::AuthorizeNetTransactionKey:
+        case KeyField::AuthorizeNetClientKey:
+            // PayPal's sandbox and live credentials, and Authorize.Net's, look
+            // alike; the provider's own answer to Test connection tells them
+            // apart. Here only a paste that took too much is caught.
+            if (value.empty()) return "This box can't be empty.";
+            return IsOneToken(value) ? "" : "This key has a space or a line break in it.";
+        case KeyField::AuthorizeNetSignatureKey:
+            if (value.empty()) return "This box can't be empty.";
+            return IsHex(value) ? ""
+                                : "An Authorize.Net signature key is made of the digits 0-9 and the letters A-F.";
     }
     return "";
 }
@@ -103,6 +150,16 @@ std::string CheckKeyShape(Mode mode, KeyField field, std::string_view value) {
 std::string ScriptUrlFor(const ProcessorMode& processorMode) {
     if (processorMode.processor == Processor::Stripe) {
         return "https://js.stripe.com/v3/";
+    }
+    if (processorMode.processor == Processor::PayPal) {
+        // One address for both: the client ID in the page's query decides
+        // whether the SDK talks to the sandbox or to live.
+        return "https://www.paypal.com/sdk/js";
+    }
+    if (processorMode.processor == Processor::AuthorizeNet) {
+        return processorMode.mode == Mode::Test
+            ? "https://jstest.authorize.net/v3/AcceptUI.js"
+            : "https://js.authorize.net/v3/AcceptUI.js";
     }
     return processorMode.mode == Mode::Test
         ? "https://sandbox.web.squarecdn.com/v1/square.js"
@@ -132,6 +189,29 @@ CspSources CspSourcesFor(const ProcessorMode& processorMode) {
         sources.script = {"https://js.stripe.com"};
         sources.frame = {"https://js.stripe.com", "https://hooks.stripe.com"};
         sources.connect = {"https://api.stripe.com"};
+        return sources;
+    }
+    if (processorMode.processor == Processor::PayPal) {
+        // PayPal's SDK, its Card Fields frames and its 3-D Secure check
+        // (Cardinal) are all on these. The wildcard covers www.paypal.com and
+        // www.sandbox.paypal.com, so the sandbox needs no address of its own.
+        sources.script = {"https://*.paypal.com", "https://*.paypalobjects.com"};
+        sources.frame = {"https://*.paypal.com", "https://*.cardinalcommerce.com"};
+        sources.connect = {"https://*.paypal.com", "https://*.cardinalcommerce.com"};
+        return sources;
+    }
+    if (processorMode.processor == Processor::AuthorizeNet) {
+        // AcceptUI's script and the hosted form's frame, and the calls the
+        // frame's own page makes. The sandbox and live addresses are kept apart.
+        if (processorMode.mode == Mode::Test) {
+            sources.script = {"https://jstest.authorize.net"};
+            sources.frame = {"https://test.authorize.net", "https://jstest.authorize.net"};
+            sources.connect = {"https://apitest.authorize.net", "https://test.authorize.net"};
+            return sources;
+        }
+        sources.script = {"https://js.authorize.net"};
+        sources.frame = {"https://accept.authorize.net", "https://js.authorize.net"};
+        sources.connect = {"https://api.authorize.net", "https://accept.authorize.net"};
         return sources;
     }
     // Square's card form also loads its fonts from these two addresses.

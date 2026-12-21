@@ -12,6 +12,9 @@ namespace Payments {
 enum class Processor {
     Square,
     Stripe,
+    // Phase 26 (VAMP parity G19).
+    PayPal,
+    AuthorizeNet,
 };
 
 // Whether a processor's sandbox ("test") or real ("live") keys are in use.
@@ -21,7 +24,7 @@ enum class Mode {
     Live,
 };
 
-// "square" / "stripe", "test" / "live".
+// "square" / "stripe" / "paypal" / "authorize_net", "test" / "live".
 std::string_view ProcessorName(Processor processor);
 std::string_view ModeName(Mode mode);
 
