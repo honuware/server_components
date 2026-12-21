@@ -149,9 +149,11 @@ Json::Value Run(
             return;
         }
 
+        PersonMerge::PersonMergeRules rules = BuildPersonMergeRules(endpointAuthHelper);
         // Merging away the account you are signed in as deletes your own session
         // and moves your roles to the other account, leaving you locked out.
-        if (duplicatePersonId == session.GetPersonId()) {
+        if (rules.RefusesTheSignedInAccountAsDuplicate() &&
+            duplicatePersonId == session.GetPersonId()) {
             resp = ErrorResponse::ValidationError(
                 "You can't merge away the account you are signed in as. "
                 "Sign in as another admin to do it.");
@@ -159,7 +161,7 @@ Json::Value Run(
         }
 
         PersonMerge::PersonMergeHelper helper(
-            endpointAuthHelper.GetDatabaseHelper(), BuildPersonMergeRules(endpointAuthHelper));
+            endpointAuthHelper.GetDatabaseHelper(), std::move(rules));
         PersonMerge::MergeResult merge = apply
             ? helper.Merge(transaction, keptPersonId, duplicatePersonId, session.GetPersonId())
             : helper.Preview(transaction, keptPersonId, duplicatePersonId);

@@ -316,6 +316,9 @@ TEST(MergePeopleTest, TheSignedInAdminCannotBeMergedAway) {
     testDb.RunInTransaction("MergeOwnAccount", [&](Transaction& transaction) {
         EndpointTestHelper endpointHelper(transaction, testDb);
         Scene scene = MakeScene(transaction, testDb, endpointHelper);
+        auto service = std::make_shared<PersonMergeRulesService>();
+        service->rules.RefuseTheSignedInAccountAsDuplicate();
+        endpointHelper.GetWebApp().SetService<PersonMergeRulesService>(service);
 
         crow::response preview = Post(endpointHelper, kPreview, Ids(scene.kept, scene.admin));
         crow::response merge = Post(endpointHelper, kMerge, Ids(scene.kept, scene.admin));

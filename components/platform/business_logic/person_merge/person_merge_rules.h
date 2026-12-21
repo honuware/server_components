@@ -59,8 +59,14 @@ public:
     PersonMergeRules& RefuseAccountsWithEmailDomain(std::string_view domain);
     const std::string& RefusedEmailDomain() const { return refusedEmailDomain_; }
 
+    // Refuse a merge whose duplicate is the account the admin is signed in as:
+    // merging it away deletes their own session and moves their roles, leaving
+    // them locked out. The endpoints check this, so an application opts in.
+    PersonMergeRules& RefuseTheSignedInAccountAsDuplicate();
+    bool RefusesTheSignedInAccountAsDuplicate() const { return refuseSignedInAccount_; }
+
     // Adds every rule of `other`, replacing a rule for the same table, and its
-    // refused email domain when it has one.
+    // refused email domain and signed-in-account refusal when it has them.
     PersonMergeRules& Add(const PersonMergeRules& other);
 
     bool HasRule(std::string_view tableName) const;
@@ -71,6 +77,7 @@ public:
 private:
     std::map<std::string, TableRule, std::less<>> rules_;
     std::string refusedEmailDomain_;
+    bool refuseSignedInAccount_ = false;
 };
 
 }  // namespace PersonMerge

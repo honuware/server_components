@@ -46,6 +46,11 @@ PersonMergeRules& PersonMergeRules::RefuseAccountsWithEmailDomain(std::string_vi
     return *this;
 }
 
+PersonMergeRules& PersonMergeRules::RefuseTheSignedInAccountAsDuplicate() {
+    refuseSignedInAccount_ = true;
+    return *this;
+}
+
 PersonMergeRules& PersonMergeRules::Add(const PersonMergeRules& other) {
     for (const auto& [tableName, rule] : other.rules_) {
         rules_[tableName] = rule;
@@ -53,6 +58,7 @@ PersonMergeRules& PersonMergeRules::Add(const PersonMergeRules& other) {
     if (!other.refusedEmailDomain_.empty()) {
         refusedEmailDomain_ = other.refusedEmailDomain_;
     }
+    refuseSignedInAccount_ = refuseSignedInAccount_ || other.refuseSignedInAccount_;
     return *this;
 }
 
