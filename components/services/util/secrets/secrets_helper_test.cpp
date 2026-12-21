@@ -6,6 +6,7 @@
 #include <sodium.h>
 
 #include "secrets_at_rest.h"
+#include "secret_keys.h"
 #include "sql_util/database_common.h"
 #include "test/src/util/database_test_helper.h"
 #include "test/src/util/json_value_matcher.h"
@@ -16,6 +17,22 @@
 
 namespace Secrets {
 namespace {
+
+// VAMP Phase 22: sign-in with Google and Microsoft is off by default, and no
+// client ID, client secret or shared address is compiled in.
+TEST(SecretsHelperTest, ExternalSignInIsOffAndShipsNoCredentials) {
+    auto secrets = Secrets::Test::MakeTestSecretsHelper();
+    EXPECT_EQ(secrets->LookupSecretTest(Secrets::kExternalSignIn), "off");
+    for (std::string_view key : {
+             Secrets::kExternalSignInAddress,
+             Secrets::kExternalSignInGoogleClientId,
+             Secrets::kExternalSignInGoogleClientSecret,
+             Secrets::kExternalSignInMicrosoftClientId,
+             Secrets::kExternalSignInMicrosoftClientSecret }) {
+        EXPECT_EQ(secrets->LookupSecretTest(key), "")
+            << key << ": a real credential must never be a compiled-in default";
+    }
+}
 
 TEST(SecretsHelperTest, LookupSecretBasic) {
     TestDatabaseUtil testDatabaseUtil;

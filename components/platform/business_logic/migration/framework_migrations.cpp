@@ -8,7 +8,9 @@
 #include "db_schema/admin_column_redactions.h"
 #include "db_schema/device_tokens.h"
 #include "db_schema/make_framework_tables.h"
+#include "db_schema/external_login_codes.h"
 #include "db_schema/password_reset_tokens.h"
+#include "db_schema/person_external_logins.h"
 #include "db_schema/people.h"
 #include "db_schema/permissions.h"
 #include "db_schema/role_assignments.h"
@@ -289,6 +291,42 @@ std::vector<Migration> BuildFrameworkMigrations() {
                 DbSchema::MakePersonMergesTable(databaseInfo);
                 DbOps::CreateTable(
                     transaction, databaseInfo, DbSchema::kPersonMergesTable);
+            },
+        },
+        // VAMP Phase 22.1: linked Google and Microsoft sign-ins, and the
+        // one-time codes that carry a provider's identity to the site. A new
+        // database gets both from CreateFrameworkTables; this brings one
+        // installed before they existed. Numbered 0009 because 0008 is claimed
+        // by another item (VAMP 12). Each table is skipped when present, as
+        // 0001 and 0002 are. person_external_logins has a foreign key onto
+        // people, so, as in 0002, every framework table is described and only
+        // the missing ones are created.
+        Migration{
+            NamespacedMigrationId(kFrameworkMigrationNamespace,
+                                  "0009_external_logins"),
+            [](Transaction& transaction) {
+                bool haveLinks = false;
+                bool haveCodes = false;
+                for (const std::string& table : DbMeta::ListTables(transaction)) {
+                    if (table == DbSchema::kPersonExternalLoginsTable) {
+                        haveLinks = true;
+                    }
+                    if (table == DbSchema::kExternalLoginCodesTable) {
+                        haveCodes = true;
+                    }
+                }
+                DbSchema::DatabaseInfo databaseInfo("");
+                DbSchema::MakeFrameworkTables(databaseInfo);
+                if (!haveLinks) {
+                    DbOps::CreateTable(
+                        transaction, databaseInfo,
+                        DbSchema::kPersonExternalLoginsTable);
+                }
+                if (!haveCodes) {
+                    DbOps::CreateTable(
+                        transaction, databaseInfo,
+                        DbSchema::kExternalLoginCodesTable);
+                }
             },
         },
     };

@@ -28,7 +28,15 @@ constexpr std::string_view kCsrfHeaderName = "X-CSRF-Token";
 // session and no cookie. It is authenticated by its Stripe-Signature (an HMAC
 // of the body under the studio's webhook secret), which a forged request
 // cannot produce, so the CSRF check has nothing left to add.
-constexpr std::array<std::string_view, 7> kBootstrapPaths = {
+//
+// VAMP Phase 22.5: /api/external_sign_in/finish swaps a one-time code for a
+// session, so the person has no session and no csrft cookie yet. The code is
+// the credential (it works once, for five minutes, on one site), and sign-in
+// by CSRF is no threat: a forged finish can only sign the victim's browser in
+// as the forger's own code's person. The stand-in provider's token routes are
+// called by the server itself, with no cookies at all, and answer 404 unless
+// a stand-in is registered (never in production).
+constexpr std::array<std::string_view, 10> kBootstrapPaths = {
     "/api/login",
     "/api/register",
     "/api/remember",
@@ -36,6 +44,9 @@ constexpr std::array<std::string_view, 7> kBootstrapPaths = {
     "/api/forgot_password",
     "/api/reset_password",
     "/api/stripe/webhook",
+    "/api/external_sign_in/finish",
+    "/api/stand_in_idp/google/token",
+    "/api/stand_in_idp/microsoft/token",
 };
 
 constexpr std::chrono::minutes kRejectLogThrottle{1};

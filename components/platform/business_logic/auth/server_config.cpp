@@ -8,6 +8,7 @@
 
 #include "endpoints/web_app.h"  // full WebApp definition (GetApp())
 #include "business_logic/auth/proxy_trust.h"
+#include "business_logic/auth/stand_in_identity_provider.h"
 #include "util/secrets/secrets_at_rest.h"
 #include "util/clock.h"
 #include "util/env.h"
@@ -150,6 +151,16 @@ void ServerConfig::ValidateProdEnvironment(
     // decides by (billing, bookings, expiries), so it stops the server here,
     // as a bad HONUWARE_BIND_ADDRESS does.
     Util::RefuseTestClockInProduction(true);
+
+    // VAMP Phase 22.7: the stand-in Google and Microsoft signs anyone in as
+    // anyone, for tests and walkthroughs. A production server that was started
+    // with it on would let a stranger in as any account, so it stops here.
+    if (Auth::StandInSignInRequestedByEnvironment()) {
+        throw std::runtime_error(
+            std::string(Auth::kStandInSignInEnvVar) + " is set but this server is in "
+            "production mode. The stand-in sign-in provider signs anyone in as "
+            "anyone; unset it and restart.");
+    }
 
     std::vector<std::string> missing;
 

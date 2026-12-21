@@ -25,6 +25,8 @@
 #include "db_schema/idempotency_keys.h"
 #include "db_schema/login_attempts.h"
 #include "db_schema/password_reset_tokens.h"
+#include "db_schema/person_external_logins.h"
+#include "db_schema/external_login_codes.h"
 #include "db_schema/permission_implications.h"
 #include "db_schema/permissions.h"
 #include "db_schema/people.h"
@@ -102,6 +104,8 @@ const std::vector<std::string_view>& FrameworkTableCreationOrder() {
         DbSchema::kDeviceTokensTable,
         DbSchema::kEmailVerificationsTable,
         DbSchema::kPasswordResetTokensTable,
+        DbSchema::kPersonExternalLoginsTable,
+        DbSchema::kExternalLoginCodesTable,
         DbSchema::kPhotoSupportTables,
         DbSchema::kPhotoInstances,
         DbSchema::kSourcePhotos,
@@ -271,6 +275,8 @@ void PopulateFrameworkTables(
             DbSchema::kEmailVerificationsTokenHash);
         AddRedaction(DbSchema::kPasswordResetTokensTable,
             DbSchema::kPasswordResetTokensTokenHash);
+        AddRedaction(DbSchema::kExternalLoginCodesTable,
+            DbSchema::kExternalLoginCodesCodeHash);
         AddRedaction(DbSchema::kSessionsTable, DbSchema::kSessionsUuid);
     }
 

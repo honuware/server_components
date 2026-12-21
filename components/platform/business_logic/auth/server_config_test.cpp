@@ -74,6 +74,7 @@ private:
         UnsetEnv("HONUWARE_DEV_CORS_ORIGIN");
         UnsetEnv("KNOTTYYOGA_DEV_CORS_ORIGIN");
         UnsetEnv("HONUWARE_TEST_CLOCK");
+        UnsetEnv("HONUWARE_STAND_IN_SIGN_IN");
     }
 };
 
@@ -467,6 +468,50 @@ TEST(ServerConfigProdValidationTest, DevWithTheTestClockSetPasses) {
         auto secrets = endpointHelper.GetSecretsHelper();
         secrets->AddSecret(tx, Secrets::kServerProductionMode, "false");
         SetEnv("HONUWARE_TEST_CLOCK", "2027-03-14T09:59:00Z");
+        ServerConfig::Initialize(tx, secrets, &endpointHelper.GetWebApp());
+
+        EXPECT_NO_THROW(ServerConfig::ValidateProdEnvironment(tx, secrets));
+    });
+    ServerConfig::Shutdown();
+}
+
+// VAMP Phase 22.7: a production server with the stand-in Google and Microsoft
+// switched on refuses to start, even with every other guard in place.
+TEST(ServerConfigProdValidationTest, ProdWithTheStandInSignInSetThrows) {
+    ProdValidationEnvScope envScope;
+    ServerConfig::Shutdown();
+
+    TestDatabaseUtil testDb;
+    testDb.RunInTransaction("ProdWithTheStandInSignInSetThrows", [&](Transaction& tx) {
+        EndpointTestHelper endpointHelper(tx, testDb);
+        auto secrets = endpointHelper.GetSecretsHelper();
+        secrets->AddSecret(tx, Secrets::kServerProductionMode, "true");
+        SetAllProdGuardsValid(tx, secrets);
+        SetEnv("HONUWARE_STAND_IN_SIGN_IN", "1");
+        ServerConfig::Initialize(tx, secrets, &endpointHelper.GetWebApp());
+
+        try {
+            ServerConfig::ValidateProdEnvironment(tx, secrets);
+            FAIL() << "expected ValidateProdEnvironment to throw";
+        } catch (const std::runtime_error& e) {
+            std::string msg = e.what();
+            EXPECT_NE(msg.find("HONUWARE_STAND_IN_SIGN_IN"), std::string::npos) << msg;
+        }
+    });
+    ServerConfig::Shutdown();
+}
+
+// The same variable in development mode is the stand-in doing its job.
+TEST(ServerConfigProdValidationTest, DevWithTheStandInSignInSetPasses) {
+    ProdValidationEnvScope envScope;
+    ServerConfig::Shutdown();
+
+    TestDatabaseUtil testDb;
+    testDb.RunInTransaction("DevWithTheStandInSignInSetPasses", [&](Transaction& tx) {
+        EndpointTestHelper endpointHelper(tx, testDb);
+        auto secrets = endpointHelper.GetSecretsHelper();
+        secrets->AddSecret(tx, Secrets::kServerProductionMode, "false");
+        SetEnv("HONUWARE_STAND_IN_SIGN_IN", "1");
         ServerConfig::Initialize(tx, secrets, &endpointHelper.GetWebApp());
 
         EXPECT_NO_THROW(ServerConfig::ValidateProdEnvironment(tx, secrets));

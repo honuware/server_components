@@ -36,6 +36,28 @@ inline constexpr std::string_view kWebsiteLoginLink = "login_link";
 // appended to kWebsiteAddressLogin as kWebsiteActivationLink is.
 inline constexpr std::string_view kWebsitePasswordResetLink = "password_reset_link";
 
+// VAMP Phase 22: sign in with Google and Microsoft.
+//
+// `external_sign_in` is a studio's choice, in ITS OWN database: "off" (the
+// default), "google", "microsoft" or "both".
+inline constexpr std::string_view kExternalSignIn = "external_sign_in";
+// The rest live in the PLATFORM site's database, not a studio's: every studio
+// signs in through one shared address (Google allows a project only ten
+// domains), so the client IDs and secrets belong to the platform. All are
+// empty by default, as a real credential must be; a sign-in with one empty
+// is refused with a message that names it.
+//
+// The shared address, with scheme and no trailing slash, for example
+// "https://signin.example.com". Its return path is appended to it.
+inline constexpr std::string_view kExternalSignInAddress = "external_sign_in_address";
+inline constexpr std::string_view kExternalSignInGoogleClientId = "external_sign_in_google_client_id";
+inline constexpr std::string_view kExternalSignInGoogleClientSecret = "external_sign_in_google_client_secret";
+inline constexpr std::string_view kExternalSignInMicrosoftClientId = "external_sign_in_microsoft_client_id";
+inline constexpr std::string_view kExternalSignInMicrosoftClientSecret = "external_sign_in_microsoft_client_secret";
+// The key that signs the short-lived state cookie on the shared address. Made
+// at random the first time it is needed, so it has no default.
+inline constexpr std::string_view kExternalSignInCookieKey = "external_sign_in_cookie_key";
+
 // Tenancy plan Phase 7.1: per-tenant public branding. The SPA reads these via
 // GET /api/site_info to brand a shared bundle at runtime. Brand-free KEY name;
 // default VALUE is empty (the SPA falls back to its bundled logo asset), and each

@@ -23,6 +23,8 @@
 #include "idempotency_keys.h"
 #include "login_attempts.h"
 #include "password_reset_tokens.h"
+#include "person_external_logins.h"
+#include "external_login_codes.h"
 #include "permission_implications.h"
 #include "permissions.h"
 #include "people.h"
@@ -80,6 +82,10 @@ namespace DbSchema {
 		// Finishing website Phase 11: forgot-password links. Separate from
 		// email_verifications so both can be pending at once.
 		MakePasswordResetTokensTable(databaseInfo);
+		// VAMP Phase 22.1: linked Google and Microsoft sign-ins, and the
+		// one-time codes that carry a provider's identity to the site.
+		MakePersonExternalLoginsTable(databaseInfo);
+		MakeExternalLoginCodesTable(databaseInfo);
 
 		// Photo storage tables (framework). photos.h defines the whole cluster.
 		MakePhotoSupportTablesTable(databaseInfo);

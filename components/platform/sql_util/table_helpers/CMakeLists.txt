@@ -41,6 +41,10 @@ target_sources(honuware_platform
     login_attempts.cpp
     password_reset_tokens.h
     password_reset_tokens.cpp
+    person_external_logins.h
+    person_external_logins.cpp
+    external_login_codes.h
+    external_login_codes.cpp
     people.h
     people.cpp
     permissions.h
@@ -109,6 +113,8 @@ target_sources(${HONUWARE_TESTS_TARGET}
     idempotency_keys_test.cpp
     login_attempts_test.cpp
     password_reset_tokens_test.cpp
+    person_external_logins_test.cpp
+    external_login_codes_test.cpp
     photo_instances_test.cpp
     site_assets_test.cpp
     site_fonts_test.cpp
