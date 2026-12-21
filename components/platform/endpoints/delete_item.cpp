@@ -4,6 +4,7 @@
 #include "business_logic/images/image_helper.h"
 #include "sql_util/json/database_rest_helper.h"
 #include "sql_util/database_access/database_metadata.h"
+#include "sql_util/database_access/database_util.h"
 #include "sql_util/table_helpers/photo_support_tables.h"
 #include "util/error_response.h"
 #include "util/secrets/site_settings_generation.h"
@@ -25,6 +26,14 @@ namespace Endpoints {
                 if (DeleteItem(endpointAuthHelper, tableName, columnName, value)) {
                     resp = crow::response(200);
                 }
+            }
+            catch (const pqxx::sql_error& e) {
+                // The database refused the delete (a trigger's RAISE
+                // EXCEPTION, a foreign key). Its what() carries libpq's
+                // CONTEXT lines, which name the function and line: show only
+                // the message.
+                resp = ErrorResponse::ValidationError(
+                    DbUtil::PrimaryDatabaseMessage(e.what()));
             }
             catch (std::exception& e) {
                 resp = ErrorResponse::ValidationError(e.what());

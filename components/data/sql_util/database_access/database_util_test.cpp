@@ -49,6 +49,36 @@ namespace DbUtil {
                 Eq("SELECT column1, column2 FROM mytable"));
         }
 
+        TEST(DatabaseUtilTest, PrimaryDatabaseMessageDropsTheContextLines) {
+            EXPECT_THAT(
+                PrimaryDatabaseMessage(
+                    "ERROR:  This skill is in use and can't be deleted.\n"
+                    "CONTEXT:  PL/pgSQL function refuse_skill_delete() line 5 at RAISE\n"),
+                Eq("This skill is in use and can't be deleted."));
+        }
+
+        TEST(DatabaseUtilTest, PrimaryDatabaseMessageDropsEveryFieldAfterTheMessage) {
+            EXPECT_THAT(
+                PrimaryDatabaseMessage(
+                    "ERROR:  duplicate key value violates unique constraint \"people_email_key\"\n"
+                    "DETAIL:  Key (email)=(a@b.c) already exists.\n"
+                    "HINT:  Pick another.\n"
+                    "QUERY:  INSERT INTO people\n"
+                    "LINE 1: INSERT INTO people\n"),
+                Eq("duplicate key value violates unique constraint \"people_email_key\""));
+        }
+
+        TEST(DatabaseUtilTest, PrimaryDatabaseMessageKeepsAMessageOfSeveralLines) {
+            EXPECT_THAT(
+                PrimaryDatabaseMessage("ERROR:  first line\nsecond line\nCONTEXT:  somewhere\n"),
+                Eq("first line\nsecond line"));
+        }
+
+        TEST(DatabaseUtilTest, PrimaryDatabaseMessageWithoutSeverityOrFieldsIsTrimmed) {
+            EXPECT_THAT(PrimaryDatabaseMessage("  just a message \n"), Eq("just a message"));
+            EXPECT_THAT(PrimaryDatabaseMessage(""), Eq(""));
+        }
+
         TEST(DatabaseUtilTest, MakeAndClearDatabaseBasic) {
             DatabaseHelper noDatabaseHelper = MakeNoDatabaseHelper();
             noDatabaseHelper.RunInTransaction("MakeAndClearDatabaseBasic", [&](Transaction& transaction) {

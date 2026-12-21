@@ -171,6 +171,48 @@ namespace Endpoints {
             Auth::ServerConfig::Shutdown();
         }
 
+        // The database can refuse a delete itself (a trigger's RAISE EXCEPTION
+        // here; in an app, "this skill is in use"). libpq's error text adds
+        // CONTEXT lines naming the function and its line, and the answer must
+        // carry only the sentence.
+        TEST(DeleteItemTest, ADeleteTheDatabaseRefusesAnswersWithOnlyItsMessage) {
+            Auth::ServerConfig::Shutdown();
+            Auth::ServerConfig::InitializeTestMode();
+            TestDatabaseUtil testDatabaseUtil;
+            testDatabaseUtil.RunInTransaction("DeleteItemDatabaseRefuses", [&](Transaction& transaction) {
+                DatabaseHelper databaseHelper = testDatabaseUtil.GetDatabaseHelper();
+                EndpointTestHelper endpointTestHelper(transaction, testDatabaseUtil);
+                endpointTestHelper.AddAllowedTable(transaction, DbSchema::kPeopleTable);
+                int64_t callerId = 0;
+                SignIn(transaction, testDatabaseUtil, endpointTestHelper, /*admin=*/true, callerId);
+                const std::string id = AddPersonRow(transaction, databaseHelper, "email1");
+
+                transaction.RunSqlStatement(
+                    "CREATE FUNCTION refuse_person_delete_for_test() RETURNS trigger "
+                    "LANGUAGE plpgsql AS $$ BEGIN "
+                    "RAISE EXCEPTION 'This person is in use and cannot be deleted.'; "
+                    "END; $$");
+                transaction.RunSqlStatement(
+                    "CREATE TRIGGER refuse_person_delete_for_test BEFORE DELETE ON people "
+                    "FOR EACH ROW EXECUTE FUNCTION refuse_person_delete_for_test()");
+                transaction.RunSqlStatement("SAVEPOINT before_refused_delete");
+
+                crow::response resp = SendDelete(endpointTestHelper, id);
+
+                transaction.RunSqlStatement("ROLLBACK TO SAVEPOINT before_refused_delete");
+                ASSERT_EQ(resp.code, 400);
+                Json::Value body = Json::Value::FromText(resp.body);
+                EXPECT_EQ(body["type"].Get<std::string>(), ErrorCodes::kValidationError);
+                EXPECT_EQ(
+                    body["detail"].Get<std::string>(),
+                    "This person is in use and cannot be deleted.");
+                EXPECT_THAT(resp.body, ::testing::Not(::testing::HasSubstr("CONTEXT")));
+                EXPECT_THAT(resp.body, ::testing::Not(::testing::HasSubstr("PL/pgSQL")));
+                EXPECT_TRUE(PersonExists(transaction, databaseHelper, "email1"));
+                });
+            Auth::ServerConfig::Shutdown();
+        }
+
         // Beta feedback 1.2: the public list lets anyone READ a table; it never
         // let a signed-out visitor delete from it, and now it doesn't.
         TEST(DeleteItemTest, SignedOutIsRefused) {

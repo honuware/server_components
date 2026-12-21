@@ -1,5 +1,6 @@
 #include "sql_util/database_access/database_util.h"
 
+#include <algorithm>
 #include <filesystem>
 #include <boost/algorithm/string.hpp>
 
@@ -19,6 +20,33 @@ namespace DbUtil {
         ret += tableName;
 
         return ret;
+    }
+
+    std::string PrimaryDatabaseMessage(std::string_view what) {
+        std::string message(what);
+        // libpq starts the message with its severity ("ERROR:", then spaces).
+        constexpr std::string_view kSeverity = "ERROR:";
+        if (message.compare(0, kSeverity.size(), kSeverity) == 0) {
+            message.erase(0, kSeverity.size());
+        }
+        // Each extra field starts its own line; the message is what comes
+        // before the first of them.
+        constexpr std::string_view kFieldPrefixes[] = {
+            "DETAIL:", "HINT:", "QUERY:", "CONTEXT:", "LINE "};
+        size_t end = message.size();
+        for (std::string_view prefix : kFieldPrefixes) {
+            size_t at = 0;
+            while ((at = message.find('\n', at)) != std::string::npos) {
+                ++at;
+                if (message.compare(at, prefix.size(), prefix) == 0) {
+                    end = std::min(end, at);
+                    break;
+                }
+            }
+        }
+        message.resize(end);
+        boost::algorithm::trim(message);
+        return message;
     }
 
     void ClearDatabase(Transaction& transactionNoDatabase, std::string_view databaseName) {
