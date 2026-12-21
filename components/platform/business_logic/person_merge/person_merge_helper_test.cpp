@@ -823,6 +823,53 @@ TEST(PersonMergeHelperTest, AConditionalUniqueIndexAndADefaultFlagTogetherPrevie
     });
 }
 
+TEST(PersonMergeHelperTest, APartialUniqueIndexOnTheDefaultFlagDoesNotDropTheDuplicatesDefaultCard) {
+    TestDatabaseUtil testDb;
+    testDb.RunInTransaction("MergeIndexOnTheFlag", [&](Transaction& transaction) {
+        transaction.RunSqlStatement(
+            "CREATE TABLE merge_test_flag_cards (id bigserial PRIMARY KEY, "
+            "person_id bigint NOT NULL REFERENCES people(id), last_four text NOT NULL, "
+            "is_default boolean NOT NULL DEFAULT false)");
+        transaction.RunSqlStatement(
+            "CREATE UNIQUE INDEX merge_test_flag_cards_one_default ON merge_test_flag_cards (person_id) "
+            "WHERE is_default");
+        transaction.RunSqlStatement(
+            "CREATE UNIQUE INDEX merge_test_flag_cards_default_card ON merge_test_flag_cards "
+            "(person_id, last_four) WHERE is_default");
+        Fixture people = MakeTwoPeople(transaction, testDb);
+        transaction.RunSqlStatement(
+            "INSERT INTO merge_test_flag_cards (person_id, last_four, is_default) VALUES "
+            "($1::bigint, '1111', true), "
+            "($2::bigint, '1111', true), "     // the same last four as the kept's default, but a different card once cleared
+            "($2::bigint, '2222', false)",
+            std::to_string(people.kept), std::to_string(people.duplicate));
+        PersonMergeRules rules = PersonMergeRules::Framework();
+        rules.MoveRowsKeepingKeptFlag("merge_test_flag_cards", "is_default");
+        PersonMergeHelper helper(testDb.GetDatabaseHelper(), rules);
+
+        MergeResult preview = helper.Preview(transaction, people.kept, people.duplicate);
+        MergeResult result = helper.Merge(transaction, people.kept, people.duplicate, std::nullopt);
+
+        ASSERT_TRUE(preview.Ok()) << preview.message;
+        ASSERT_TRUE(result.Ok()) << result.message;
+        const TableChange* previewed = Find(preview, "merge_test_flag_cards");
+        const TableChange* merged = Find(result, "merge_test_flag_cards");
+        ASSERT_NE(previewed, nullptr);
+        ASSERT_NE(merged, nullptr);
+        EXPECT_EQ(previewed->droppedAsDuplicate, 0);
+        EXPECT_EQ(previewed->moved, 2);
+        EXPECT_EQ(previewed->flagsCleared, 1);
+        EXPECT_EQ(merged->droppedAsDuplicate, 0);
+        EXPECT_EQ(merged->moved, 2);
+        EXPECT_EQ(merged->flagsCleared, 1);
+        EXPECT_EQ(CountRows(transaction, "merge_test_flag_cards", people.kept), 3);
+        EXPECT_EQ(transaction.RunSqlStatementReturningOneValue(
+                      "SELECT count(*) FROM merge_test_flag_cards WHERE person_id = $1::bigint AND is_default",
+                      std::to_string(people.kept)),
+                  "1");
+    });
+}
+
 TEST(PersonMergeHelperTest, AUniqueIndexOfExpressionsIsStillRefusedWithoutARule) {
     TestDatabaseUtil testDb;
     testDb.RunInTransaction("MergeExpressionIndex", [&](Transaction& transaction) {
