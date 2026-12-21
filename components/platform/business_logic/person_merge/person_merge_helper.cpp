@@ -85,13 +85,19 @@ std::string ColumnProblem(
 // True for a duplicate's row (aliased d) that the kept account already has a
 // copy of: some unique index made of the person column and others, where the
 // kept account has a row equal in all the others. $1 is the kept account.
+//
+// An index with a WHERE clause holds only among the rows that satisfy it, so
+// both rows must: the clause is written bare for d, where the column names
+// belong to the outer table, and again inside the subquery, where the same
+// bare names belong to k. An index with an expression among its keys can't be
+// put in terms of its columns and is left out.
 std::string ConflictPredicate(
     std::string_view tableName,
     std::string_view columnName,
     const std::vector<DbMeta::UniqueIndexInfo>& indexes) {
     std::string predicate;
     for (const DbMeta::UniqueIndexInfo& index : IndexesWithColumn(indexes, columnName)) {
-        if (!index.plain) {
+        if (index.hasExpression) {
             continue;
         }
         std::string exists = "EXISTS (SELECT 1 FROM " + Quote(tableName) + " AS k WHERE k." +
@@ -101,12 +107,17 @@ std::string ConflictPredicate(
                 exists += " AND k." + Quote(other) + " = d." + Quote(other);
             }
         }
+        if (!index.predicate.empty()) {
+            exists += " AND (" + index.predicate + ")";
+        }
         exists += ")";
+        if (!index.predicate.empty()) {
+            exists = "((" + index.predicate + ") AND " + exists + ")";
+        }
         predicate += (predicate.empty() ? "" : " OR ") + exists;
     }
     return predicate;
 }
-
 
 }  // namespace
 
@@ -356,13 +367,16 @@ MergeResult PersonMergeHelper::Plan(
                             { duplicate });
                     } else {
                         // What is left of the duplicate's rows once the ones the
-                        // kept account already has are dropped.
-                        change.flagsCleared = Count(
-                            transaction,
-                            "SELECT count(*) FROM " + table + " AS d WHERE d." + personColumn +
-                                " = $2::bigint AND d." + flag + " IS TRUE" +
-                                (conflict.empty() ? "" : " AND NOT (" + conflict + ")"),
-                            { kept, duplicate });
+                        // kept account already has are dropped. With nothing to
+                        // drop the query has no use for the kept account, and a
+                        // parameter a query never names has no type for the
+                        // database to infer.
+                        const std::string flagged = "SELECT count(*) FROM " + table + " AS d WHERE d." +
+                            personColumn + (conflict.empty() ? " = $1::bigint" : " = $2::bigint") +
+                            " AND d." + flag + " IS TRUE";
+                        change.flagsCleared = conflict.empty()
+                            ? Count(transaction, flagged, { duplicate })
+                            : Count(transaction, flagged + " AND NOT (" + conflict + ")", { kept, duplicate });
                     }
                 }
             }
