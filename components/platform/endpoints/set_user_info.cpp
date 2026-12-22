@@ -110,7 +110,8 @@ void SetUserInfo(
             // nothing, the names included.
             std::string newEmail;
             bool emailChangePending = false;
-            if (readString("email", newEmail)) {
+            // An empty email, like a missing one, is not a change.
+            if (readString("email", newEmail) && !newEmail.empty()) {
                 std::string currentPassword;
                 readString("current_password", currentPassword);
                 Auth::EmailChangeHelper emailChangeHelper(

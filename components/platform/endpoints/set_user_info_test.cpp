@@ -96,6 +96,15 @@ TEST(SetUserInfoTest, SetUserInfoBasicSetUserInfo) {
         EXPECT_EQ(after.firstName, "NewFirst");
         EXPECT_EQ(after.lastName, "NewLast");
         EXPECT_TRUE(endpointHelper.GetMailHelper()->GetMessages().empty());
+
+        // An empty email, like a missing one, is no change either.
+        crow::response empty = Post(endpointHelper, "/api/set_user_info", Json::JsonObject{
+            { "email", std::string("") },
+            { "last_name", std::string("Again") } });
+        EXPECT_EQ(empty.code, 200);
+        EXPECT_EQ(Json::Value::FromText(empty.body)["email_change"].Get<std::string>(), "none");
+        EXPECT_EQ(Lookup(transaction, testDb, personId).lastName, "Again");
+        EXPECT_EQ(Lookup(transaction, testDb, personId).email, "info_user@example.com");
     });
 
     Auth::ServerConfig::Shutdown();
