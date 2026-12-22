@@ -3,7 +3,10 @@
 #include <algorithm>
 #include <cctype>
 
+#include <sodium.h>
+
 #include "business_logic/auth/auth_helper.h"
+#include "business_logic/auth/id_token_verifier.h"
 #include "business_logic/auth/login_gate.h"
 #include "business_logic/auth/person.h"
 #include "db_schema/external_login_codes.h"
@@ -16,6 +19,9 @@ namespace Auth {
 namespace {
 
 constexpr size_t kMaxNameLength = 100;
+constexpr size_t kBrowserBindingBytes = 32;
+// Base64url of 32 bytes, without padding.
+constexpr size_t kBrowserBindingLength = 43;
 
 std::string Column(const KeyValueTable& row, std::string_view column) {
     auto found = row.find(std::string(column));
@@ -50,8 +56,39 @@ std::string HashCode(std::string_view code) {
 
 }  // namespace
 
-std::string HashExternalLoginCode(std::string_view code) {
-    return HashCode(code);
+std::string NewBrowserBinding() {
+    AuthHelper auth;
+    Blob bytes = auth.RandomBytes(kBrowserBindingBytes);
+    std::string raw(bytes.size(), '\0');
+    for (size_t i = 0; i < bytes.size(); ++i) {
+        raw[i] = static_cast<char>(bytes[i]);
+    }
+    return Base64UrlEncode(raw);
+}
+
+bool IsWellFormedBrowserBinding(std::string_view text) {
+    if (text.size() != kBrowserBindingLength) {
+        return false;
+    }
+    return std::all_of(text.begin(), text.end(), [](char c) {
+        return std::isalnum(static_cast<unsigned char>(c)) || c == '-' || c == '_';
+    });
+}
+
+std::string HashBrowserBinding(std::string_view binding) {
+    unsigned char digest[crypto_hash_sha256_BYTES];
+    crypto_hash_sha256(
+        digest, reinterpret_cast<const unsigned char*>(binding.data()), binding.size());
+    return Base64UrlEncode(std::string_view(
+        reinterpret_cast<const char*>(digest), sizeof(digest)));
+}
+
+std::string HashExternalLoginCode(std::string_view code, std::string_view browserBindingHash) {
+    // A code is base64url, so the dot can't be part of it.
+    std::string bound(code);
+    bound += '.';
+    bound += browserBindingHash;
+    return HashCode(bound);
 }
 
 ExternalLoginLinker::ExternalLoginLinker(DatabaseHelper databaseHelper)
@@ -92,9 +129,15 @@ ExternalSignInResult ExternalLoginLinker::Finish(
     const ExternalSignInPersonGuard& guard) {
     ExternalSignInResult result;
 
-    KeyValueTable code = request.code.empty()
+    // From a browser that didn't start this sign-in there is no such code:
+    // refused before any password is checked and before anything is linked.
+    KeyValueTable code =
+        request.code.empty() || !IsWellFormedBrowserBinding(request.browserBinding)
         ? KeyValueTable{}
-        : codes_.FindLive(transaction, HashCode(request.code), request.siteKey);
+        : codes_.FindLive(
+              transaction,
+              HashExternalLoginCode(request.code, HashBrowserBinding(request.browserBinding)),
+              request.siteKey);
     if (code.empty()) {
         result.outcome = ExternalSignInOutcome::InvalidCode;
         return result;

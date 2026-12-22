@@ -31,11 +31,16 @@ constexpr std::string_view kCsrfHeaderName = "X-CSRF-Token";
 //
 // VAMP Phase 22.5: /api/external_sign_in/finish swaps a one-time code for a
 // session, so the person has no session and no csrft cookie yet. The code is
-// the credential (it works once, for five minutes, on one site), and sign-in
-// by CSRF is no threat: a forged finish can only sign the victim's browser in
-// as the forger's own code's person. The stand-in provider's token routes are
-// called by the server itself, with no cookies at all, and answer 404 unless
-// a stand-in is registered (never in production).
+// the credential (it works once, for five minutes, on one site), and it works
+// only alongside the HttpOnly browser binding cookie that /bind set in the
+// browser that started its sign-in (Auth::NewBrowserBinding). That is what
+// makes the exemption safe: a forged finish, or a code sent to someone else
+// as a link, comes from a browser without that cookie (another site's POST
+// leaves the Lax cookie off), so it finds no code, before any password is
+// checked and before anything is linked or signed in. The stand-in
+// provider's token routes are called by the server itself, with no cookies
+// at all, and answer 404 unless a stand-in is registered (never in
+// production).
 //
 // Phase 26: the same holds for /api/paypal/webhook (PayPal itself verifies the
 // event's signature before we act on it) and /api/authorize_net/webhook (an

@@ -223,10 +223,16 @@ ExternalSignInStart ExternalSignInHelper::Start(
     const SignInSite& platform,
     const StudioLookup& findStudio,
     std::string_view provider,
-    std::string_view siteKey) {
+    std::string_view siteKey,
+    std::string_view browserBindingHash) {
     ExternalSignInStart start;
     if (!IsKnownProvider(provider)) {
         start.error = "unknown provider";
+        return start;
+    }
+    if (!IsWellFormedBrowserBinding(browserBindingHash)) {
+        // A code made without one could be finished from any browser.
+        start.error = "no browser binding";
         return start;
     }
     std::optional<SignInSite> studio = findStudio(siteKey);
@@ -254,6 +260,8 @@ ExternalSignInStart ExternalSignInHelper::Start(
         // The studio's own key for itself, which is what its finish endpoint
         // sees (empty on a server with no tenancy, whatever `site=` said).
         payload["k"] = Json::Value(studio->siteKey);
+        // The browser binding's hash, which the code will be stored under.
+        payload["b"] = Json::Value(std::string(browserBindingHash));
         payload["e"] = Json::Value(Util::NowUs() / 1000000LL + kStateLifetimeSeconds);
         const std::string payloadPart = Base64UrlEncode(Json::Value(payload).ToString());
         platform.transactionProvider->RunInTransaction([&](Transaction& transaction) {
@@ -323,13 +331,14 @@ ExternalSignInReturn ExternalSignInHelper::Return(
     const std::string verifier = StringOf(payload, "v");
     const std::string provider = StringOf(payload, "p");
     const std::string siteKey = StringOf(payload, "k");
+    const std::string browserBindingHash = StringOf(payload, "b");
     int64_t expires = 0;
     const Json::Value* expiresValue = nullptr;
     if (payload.HasChild("e", &expiresValue) && expiresValue->Is<int64_t>()) {
         expires = expiresValue->Get<int64_t>();
     }
     if (cookieState.empty() || nonce.empty() || verifier.empty() ||
-        !IsKnownProvider(provider)) {
+        !IsKnownProvider(provider) || !IsWellFormedBrowserBinding(browserBindingHash)) {
         result.error = "the state cookie is incomplete";
         return result;
     }
@@ -443,12 +452,13 @@ ExternalSignInReturn ExternalSignInHelper::Return(
             SplitName(verified.name, codeIdentity.firstName, codeIdentity.lastName);
         }
 
-        // 7. A one-time code, in the studio's own database.
+        // 7. A one-time code, in the studio's own database, good only
+        // alongside the browser binding the sign-in was started with.
         const std::string code = RandomToken(24);
         studio->transactionProvider->RunInTransaction([&](Transaction& transaction) {
             TableHelpers::ExternalLoginCodes codes(studio->databaseHelper);
             codes.AddCode(
-                transaction, HashExternalLoginCode(code), codeIdentity,
+                transaction, HashExternalLoginCode(code, browserBindingHash), codeIdentity,
                 studio->siteKey,
                 SqlNowUs(transaction) + kCodeLifetimeUs);
         });

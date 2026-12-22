@@ -47,6 +47,9 @@ struct Fixture {
     StudioLookup lookup;
     TableHelpers::ExternalLoginCodes codes;
     bool studioExists = true;
+    // The browser's binding cookie on the studio, and the hash Start is sent.
+    std::string browserBinding = NewBrowserBinding();
+    std::string bindingHash = HashBrowserBinding(browserBinding);
 
     Fixture(TestDatabaseUtil& db, Transaction& txn)
         : testDb(db), transaction(txn),
@@ -83,7 +86,7 @@ struct Fixture {
     };
     Started StartAndSignIn(const std::string& provider, const StandInIdentity& identity) {
         Started started;
-        started.start = helper.Start(platform, lookup, provider, kStudioKey);
+        started.start = helper.Start(platform, lookup, provider, kStudioKey, bindingHash);
         EXPECT_TRUE(started.start.ok) << started.start.error;
         const std::string redirect =
             standIn->Complete(provider, QueryOf(started.start.redirectUrl), identity);
@@ -101,7 +104,7 @@ struct Fixture {
     }
 
     KeyValueTable CodeRow(const std::string& code, const std::string& site = kStudioKey) {
-        return codes.FindLive(transaction, HashExternalLoginCode(code), site);
+        return codes.FindLive(transaction, HashExternalLoginCode(code, bindingHash), site);
     }
 
     int64_t CodeCount() {
@@ -153,7 +156,7 @@ TEST(ExternalSignInHelperTest, EnabledProvidersReadsTheStudiosOwnSetting) {
 
 TEST(ExternalSignInHelperTest, StartSendsThePersonToTheProviderWithStateNonceAndPkce) {
     WithFixture("SignInHelperStart", [](Fixture& f) {
-        ExternalSignInStart start = f.helper.Start(f.platform, f.lookup, "google", kStudioKey);
+        ExternalSignInStart start = f.helper.Start(f.platform, f.lookup, "google", kStudioKey, f.bindingHash);
 
         ASSERT_TRUE(start.ok) << start.error;
         EXPECT_THAT(start.redirectUrl,
@@ -175,8 +178,8 @@ TEST(ExternalSignInHelperTest, StartSendsThePersonToTheProviderWithStateNonceAnd
 
 TEST(ExternalSignInHelperTest, EachStartHasItsOwnStateAndNonce) {
     WithFixture("SignInHelperStartTwice", [](Fixture& f) {
-        auto first = Fixture::QueryOf(f.helper.Start(f.platform, f.lookup, "google", kStudioKey).redirectUrl);
-        auto second = Fixture::QueryOf(f.helper.Start(f.platform, f.lookup, "google", kStudioKey).redirectUrl);
+        auto first = Fixture::QueryOf(f.helper.Start(f.platform, f.lookup, "google", kStudioKey, f.bindingHash).redirectUrl);
+        auto second = Fixture::QueryOf(f.helper.Start(f.platform, f.lookup, "google", kStudioKey, f.bindingHash).redirectUrl);
         EXPECT_NE(first.at("state"), second.at("state"));
         EXPECT_NE(first.at("nonce"), second.at("nonce"));
         EXPECT_NE(first.at("code_challenge"), second.at("code_challenge"));
@@ -185,7 +188,7 @@ TEST(ExternalSignInHelperTest, EachStartHasItsOwnStateAndNonce) {
 
 TEST(ExternalSignInHelperTest, AMicrosoftStartAsksForTheQueryResponseMode) {
     WithFixture("SignInHelperStartMicrosoft", [](Fixture& f) {
-        ExternalSignInStart start = f.helper.Start(f.platform, f.lookup, "microsoft", kStudioKey);
+        ExternalSignInStart start = f.helper.Start(f.platform, f.lookup, "microsoft", kStudioKey, f.bindingHash);
         ASSERT_TRUE(start.ok) << start.error;
         auto query = Fixture::QueryOf(start.redirectUrl);
         EXPECT_EQ(query.at("client_id"), "microsoft-client");
@@ -196,43 +199,43 @@ TEST(ExternalSignInHelperTest, AMicrosoftStartAsksForTheQueryResponseMode) {
 TEST(ExternalSignInHelperTest, TheRealProvidersAddressesAreUsedWithoutAStandIn) {
     WithFixture("SignInHelperRealAddresses", [](Fixture& f) {
         ExternalSignInHelper real(f.http, nullptr);
-        EXPECT_THAT(real.Start(f.platform, f.lookup, "google", kStudioKey).redirectUrl,
+        EXPECT_THAT(real.Start(f.platform, f.lookup, "google", kStudioKey, f.bindingHash).redirectUrl,
                     StartsWith("https://accounts.google.com/o/oauth2/v2/auth?"));
-        EXPECT_THAT(real.Start(f.platform, f.lookup, "microsoft", kStudioKey).redirectUrl,
+        EXPECT_THAT(real.Start(f.platform, f.lookup, "microsoft", kStudioKey, f.bindingHash).redirectUrl,
                     StartsWith("https://login.microsoftonline.com/common/oauth2/v2.0/authorize?"));
     });
 }
 
 TEST(ExternalSignInHelperTest, StartRefusesWhatItShouldNotSend) {
     WithFixture("SignInHelperStartRefused", [](Fixture& f) {
-        EXPECT_FALSE(f.helper.Start(f.platform, f.lookup, "apple", kStudioKey).ok);
-        EXPECT_FALSE(f.helper.Start(f.platform, f.lookup, "google", "no-such-studio").ok);
-        EXPECT_FALSE(f.helper.Start(f.platform, f.lookup, "google", "").ok);
+        EXPECT_FALSE(f.helper.Start(f.platform, f.lookup, "apple", kStudioKey, f.bindingHash).ok);
+        EXPECT_FALSE(f.helper.Start(f.platform, f.lookup, "google", "no-such-studio", f.bindingHash).ok);
+        EXPECT_FALSE(f.helper.Start(f.platform, f.lookup, "google", "", f.bindingHash).ok);
 
         f.studioSecrets->AddSecretTest(Secrets::kExternalSignIn, "google");
-        EXPECT_TRUE(f.helper.Start(f.platform, f.lookup, "google", kStudioKey).ok);
-        ExternalSignInStart notOn = f.helper.Start(f.platform, f.lookup, "microsoft", kStudioKey);
+        EXPECT_TRUE(f.helper.Start(f.platform, f.lookup, "google", kStudioKey, f.bindingHash).ok);
+        ExternalSignInStart notOn = f.helper.Start(f.platform, f.lookup, "microsoft", kStudioKey, f.bindingHash);
         EXPECT_FALSE(notOn.ok);
         EXPECT_THAT(notOn.error, HasSubstr("not turned on"));
 
         f.studioSecrets->AddSecretTest(Secrets::kExternalSignIn, "off");
-        EXPECT_FALSE(f.helper.Start(f.platform, f.lookup, "google", kStudioKey).ok);
+        EXPECT_FALSE(f.helper.Start(f.platform, f.lookup, "google", kStudioKey, f.bindingHash).ok);
     });
 }
 
 TEST(ExternalSignInHelperTest, StartRefusesWhenThePlatformIsNotSetUp) {
     WithFixture("SignInHelperStartNotSetUp", [](Fixture& f) {
         f.platformSecrets->AddSecretTest(Secrets::kExternalSignInGoogleClientId, "");
-        ExternalSignInStart noClient = f.helper.Start(f.platform, f.lookup, "google", kStudioKey);
+        ExternalSignInStart noClient = f.helper.Start(f.platform, f.lookup, "google", kStudioKey, f.bindingHash);
         EXPECT_FALSE(noClient.ok);
         EXPECT_THAT(noClient.error, HasSubstr("google"));
-        EXPECT_TRUE(f.helper.Start(f.platform, f.lookup, "microsoft", kStudioKey).ok);
+        EXPECT_TRUE(f.helper.Start(f.platform, f.lookup, "microsoft", kStudioKey, f.bindingHash).ok);
 
         f.platformSecrets->AddSecretTest(Secrets::kExternalSignInMicrosoftClientSecret, "");
-        EXPECT_FALSE(f.helper.Start(f.platform, f.lookup, "microsoft", kStudioKey).ok);
+        EXPECT_FALSE(f.helper.Start(f.platform, f.lookup, "microsoft", kStudioKey, f.bindingHash).ok);
 
         f.platformSecrets->AddSecretTest(Secrets::kExternalSignInAddress, "");
-        ExternalSignInStart noAddress = f.helper.Start(f.platform, f.lookup, "microsoft", kStudioKey);
+        ExternalSignInStart noAddress = f.helper.Start(f.platform, f.lookup, "microsoft", kStudioKey, f.bindingHash);
         EXPECT_FALSE(noAddress.ok);
     });
 }
@@ -527,13 +530,68 @@ TEST(ExternalSignInHelperTest, AStudioThatIsGoneOrHasNoAddressLeavesNowhereToSen
     });
 }
 
+TEST(ExternalSignInHelperTest, StartRefusesASignInWithNoBrowserBinding) {
+    WithFixture("SignInHelperStartNoBinding", [](Fixture& f) {
+        for (const std::string& hash : {
+                 std::string(""),
+                 std::string("short"),
+                 f.bindingHash.substr(1),
+                 f.bindingHash + "A",
+                 "." + f.bindingHash.substr(1) }) {
+            ExternalSignInStart start = f.helper.Start(f.platform, f.lookup, "google", kStudioKey, hash);
+            EXPECT_FALSE(start.ok) << hash;
+            EXPECT_TRUE(start.redirectUrl.empty()) << hash;
+            EXPECT_TRUE(start.stateCookie.empty()) << hash;
+        }
+        EXPECT_TRUE(f.helper.Start(f.platform, f.lookup, "google", kStudioKey, f.bindingHash).ok);
+    });
+}
+
+TEST(ExternalSignInHelperTest, TheCodeIsStoredUnderTheBrowserBindingTheSignInStartedWith) {
+    WithFixture("SignInHelperCodeBound", [](Fixture& f) {
+        Fixture::Started started = f.StartAndSignIn("microsoft", Pat());
+        ExternalSignInReturn result = f.Return(started);
+        ASSERT_TRUE(result.ok) << result.error;
+        const std::string code = Fixture::CodeIn(result.redirectUrl);
+
+        EXPECT_FALSE(f.CodeRow(code).empty());
+        // Neither the code alone nor the code with another browser's binding finds it.
+        const std::string otherBrowser = HashBrowserBinding(NewBrowserBinding());
+        EXPECT_TRUE(f.codes.FindLive(
+            f.transaction, HashExternalLoginCode(code, otherBrowser), kStudioKey).empty());
+        EXPECT_TRUE(f.codes.FindLive(
+            f.transaction, HashExternalLoginCode(code, ""), kStudioKey).empty());
+    });
+}
+
+TEST(ExternalSignInHelperTest, ACodeFromTheHelperIsRefusedByTheLinkerInAnotherBrowser) {
+    WithFixture("SignInHelperThenLinkerOtherBrowser", [](Fixture& f) {
+        Fixture::Started started = f.StartAndSignIn("google", Pat());
+        const std::string code = Fixture::CodeIn(f.Return(started).redirectUrl);
+
+        ExternalLoginLinker linker(f.testDb.GetDatabaseHelper());
+        ExternalSignInRequest request;
+        request.code = code;
+        request.siteKey = kStudioKey;
+        request.browserBinding = NewBrowserBinding();
+        request.firstName = "Pat";
+        request.lastName = "Lee";
+        EXPECT_EQ(linker.Finish(f.transaction, f.studioSecrets, nullptr, request).outcome,
+                  ExternalSignInOutcome::InvalidCode);
+        request.browserBinding = "";
+        EXPECT_EQ(linker.Finish(f.transaction, f.studioSecrets, nullptr, request).outcome,
+                  ExternalSignInOutcome::InvalidCode);
+        EXPECT_FALSE(f.CodeRow(code).empty()) << "still good in the browser that started it";
+    });
+}
+
 TEST(ExternalSignInHelperTest, TheStateCookieKeyIsMadeOnceAndKept) {
     WithFixture("SignInHelperCookieKey", [](Fixture& f) {
         EXPECT_EQ(f.platformSecrets->LookupSecretTest(Secrets::kExternalSignInCookieKey), "");
-        ASSERT_TRUE(f.helper.Start(f.platform, f.lookup, "google", kStudioKey).ok);
+        ASSERT_TRUE(f.helper.Start(f.platform, f.lookup, "google", kStudioKey, f.bindingHash).ok);
         const std::string key = f.platformSecrets->LookupSecretTest(Secrets::kExternalSignInCookieKey);
         EXPECT_GE(key.size(), 32u);
-        ASSERT_TRUE(f.helper.Start(f.platform, f.lookup, "google", kStudioKey).ok);
+        ASSERT_TRUE(f.helper.Start(f.platform, f.lookup, "google", kStudioKey, f.bindingHash).ok);
         EXPECT_EQ(f.platformSecrets->LookupSecretTest(Secrets::kExternalSignInCookieKey), key);
     });
 }
@@ -546,7 +604,7 @@ TEST(ExternalSignInHelperTest, AServerWithNoTenancyStoresTheCodeUnderTheKeyItsFi
         own.siteKey = "";
         StudioLookup single = [own](std::string_view) -> std::optional<SignInSite> { return own; };
 
-        ExternalSignInStart start = f.helper.Start(f.platform, single, "google", "mysite");
+        ExternalSignInStart start = f.helper.Start(f.platform, single, "google", "mysite", f.bindingHash);
         ASSERT_TRUE(start.ok) << start.error;
         const std::string redirect = f.standIn->Complete(
             "google", Fixture::QueryOf(start.redirectUrl), Pat());
@@ -570,6 +628,7 @@ TEST(ExternalSignInHelperTest, ACodeFromTheHelperIsOneTheLinkerAccepts) {
         ExternalSignInRequest request;
         request.code = code;
         request.siteKey = kStudioKey;
+        request.browserBinding = f.browserBinding;
         request.firstName = "Pat";
         request.lastName = "Lee";
         ExternalSignInResult result = linker.Finish(
