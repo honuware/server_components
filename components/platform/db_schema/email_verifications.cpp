@@ -30,8 +30,9 @@ namespace DbSchema {
 			DB_TYPE_INT,
 			kDatabaseInfoDefaultZero);
 		// A pending change of address (security finding S3); framework
-		// migration 0010 adds it to a database installed before it.
-		databaseInfo.AddColumnSimple(
+		// migration 0010 adds it to a database installed before it. NULL on
+		// an activation row.
+		databaseInfo.AddColumnNullable(
 			kEmailVerificationsTable,
 			kEmailVerificationsNewEmail,
 			DB_TYPE_STRING);
