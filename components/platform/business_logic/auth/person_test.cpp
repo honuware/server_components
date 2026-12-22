@@ -129,7 +129,9 @@ TEST(PersonHelperTest, VerifyPersonEmailBasic) {
         KeyValueTable kvVerify = emailVerifications.GetEmailVerificationInfoByEmail(
             transaction, info.email);
 
-        ASSERT_EQ(kvVerify.size(), 5);
+        // Six columns, new_email among them (empty: this is an activation).
+        ASSERT_EQ(kvVerify.size(), 6);
+        EXPECT_EQ(kvVerify[std::string(DbSchema::kEmailVerificationsNewEmail)], "");
         ASSERT_EQ(kvVerify[std::string(DbSchema::kEmailVerificationsPersonId)], std::to_string(id));
 
         helper.VerifyPersonEmail(transaction, secrets, info.email, encodedSecret);
