@@ -35,6 +35,9 @@ inline constexpr std::string_view kWebsiteLoginLink = "login_link";
 // Finishing website Phase 11: the SPA route the password-reset mail points at,
 // appended to kWebsiteAddressLogin as kWebsiteActivationLink is.
 inline constexpr std::string_view kWebsitePasswordResetLink = "password_reset_link";
+// Security finding S3: the SPA route the email-change confirmation mail points
+// at, appended to kWebsiteAddressLogin the same way.
+inline constexpr std::string_view kWebsiteEmailChangeLink = "email_change_link";
 
 // VAMP Phase 22: sign in with Google and Microsoft.
 //

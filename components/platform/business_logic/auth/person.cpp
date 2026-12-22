@@ -178,6 +178,12 @@ void PersonHelper::VerifyPersonEmail(
     Blob secretBytes = auth.Base64Decode(std::string(urlDecodedSecret));
     std::string secretHash = auth.HashBinary(secretBytes);
     std::string email = URLDecode(emailEncoded);
+    // A verified account has nothing to activate, and its email_verifications
+    // row, if any, is a pending change of address (EmailChangeHelper): an
+    // activation attempt must not spend one of that link's tries.
+    if (IsVerified(people_.LookupPersonByEmail(transaction, email))) {
+        throw std::runtime_error("PersonHelper::VerifyPersonEmail - Already verified.");
+    }
     // Inject the constant-time comparator: the table helper stays pure CRUD
     // and the auth-layer dependency lives here, in business_logic/auth.
     if (!emailVerifications.DoEmailVerification(
@@ -665,8 +671,10 @@ bool PersonHelper::UpdateInfo(
         return false;
     }
 
+    // personInfo.email is NOT written (security finding S3): a new address
+    // goes through EmailChangeHelper, which asks for the password and mails
+    // the new address a link before people.email changes.
     KeyValueTable changes;
-    if (!personInfo.email.empty())     changes[std::string(DbSchema::kPeopleEmail)] = personInfo.email;
     if (!personInfo.firstName.empty()) changes[std::string(DbSchema::kPeopleFirstName)] = personInfo.firstName;
     if (!personInfo.lastName.empty())  changes[std::string(DbSchema::kPeopleLastName)] = personInfo.lastName;
 

@@ -1,0 +1,268 @@
+#include "email_change_helper.h"
+
+#include <cstddef>
+#include <stdexcept>
+#include <string>
+
+#include "business_logic/auth/auth_helper.h"
+#include "business_logic/auth/email_change_mail.h"
+#include "db_schema/email_verifications.h"
+#include "db_schema/people.h"
+#include "util/logging.h"
+#include "util/mail/tenant_branding.h"
+#include "util/secrets/secret_keys.h"
+#include "util/thread_pool.h"
+
+namespace Auth {
+
+namespace {
+
+// 32 random bytes: 43 characters of base64 in the link.
+constexpr size_t kSecretBytes = 32;
+constexpr int64_t kHourUs = 60LL * 60LL * 1000000LL;
+// Used when the secrets row is missing: an upgraded database has no row until
+// someone adds one.
+constexpr std::string_view kDefaultConfirmPath = "confirm-email-change";
+constexpr size_t kMaxAddressLength = 254;
+constexpr size_t kMaxLocalPartLength = 64;
+constexpr std::string_view kLocalPartPunctuation = ".!#$%*+/=?^_`{|}~'-";
+
+std::string ReadColumn(const KeyValueTable& row, std::string_view column) {
+    auto it = row.find(std::string(column));
+    return (it == row.end()) ? std::string() : it->second;
+}
+
+bool IsAsciiAlphanumeric(char c) {
+    return (c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') || (c >= '0' && c <= '9');
+}
+
+std::string LookupConfirmPath(
+    Transaction& transaction, const Secrets::SecretsHelperPtr& secrets) {
+    try {
+        std::string path = secrets->LookupSecret(
+            transaction, Secrets::kWebsiteEmailChangeLink);
+        if (!path.empty()) {
+            return path;
+        }
+    } catch (...) {
+    }
+    return std::string(kDefaultConfirmPath);
+}
+
+// Sends on the ThreadPool: the SMTP round trip stays out of the response, and
+// the task never touches the database.
+void QueueMail(::Mail::MailHelperPtr mail, ::Mail::MailMessage message) {
+    if (!mail) {
+        return;
+    }
+    ThreadPool::GetInstance().Queue([mail, message]() {
+        try {
+            mail->SendMail(message);
+        } catch (const std::exception& e) {
+            LogError() << "[email_change] event=mail_failed error=\""
+                       << e.what() << "\"\n";
+        } catch (...) {
+            LogError() << "[email_change] event=mail_failed error=unknown\n";
+        }
+    });
+}
+
+}  // namespace
+
+EmailChangeHelper::EmailChangeHelper(DatabaseHelper databaseHelper)
+    : databaseHelper_(databaseHelper),
+      people_(databaseHelper),
+      pendingChanges_(databaseHelper, nullptr) {
+}
+
+std::string EmailChangeHelper::HashLink(
+    std::string_view secret, std::string_view newEmail) {
+    try {
+        AuthHelper auth;
+        Blob bytes = auth.Base64Decode(std::string(secret));
+        if (bytes.empty()) {
+            return {};
+        }
+        bytes.push_back(std::byte{ 0 });
+        for (char c : TableHelpers::NormalizePersonEmail(newEmail)) {
+            bytes.push_back(static_cast<std::byte>(c));
+        }
+        return auth.HashBinary(bytes);
+    } catch (...) {
+        return {};
+    }
+}
+
+bool EmailChangeHelper::IsUsableAddress(std::string_view email) {
+    if (email.size() < 3 || email.size() > kMaxAddressLength) {
+        return false;
+    }
+    const size_t at = email.find('@');
+    if (at == std::string_view::npos || at == 0 ||
+        email.find('@', at + 1) != std::string_view::npos) {
+        return false;
+    }
+    const std::string_view local = email.substr(0, at);
+    const std::string_view domain = email.substr(at + 1);
+    if (local.size() > kMaxLocalPartLength) {
+        return false;
+    }
+    for (char c : local) {
+        if (!IsAsciiAlphanumeric(c) &&
+            kLocalPartPunctuation.find(c) == std::string_view::npos) {
+            return false;
+        }
+    }
+    if (domain.empty() || domain.find('.') == std::string_view::npos ||
+        domain.front() == '.' || domain.back() == '.' ||
+        domain.front() == '-' || domain.find("..") != std::string_view::npos) {
+        return false;
+    }
+    for (char c : domain) {
+        if (!IsAsciiAlphanumeric(c) && c != '.' && c != '-') {
+            return false;
+        }
+    }
+    return true;
+}
+
+EmailChangeRequestOutcome EmailChangeHelper::RequestChange(
+    Transaction& transaction,
+    Secrets::SecretsHelperPtr secrets,
+    ::Mail::MailHelperPtr mail,
+    int64_t personId,
+    std::string_view currentPassword,
+    std::string_view newEmail) {
+    if (!secrets) {
+        throw std::invalid_argument(
+            "EmailChangeHelper::RequestChange - secrets is null");
+    }
+    KeyValueTable person = people_.GetPersonById(transaction, personId);
+    if (person.empty() || ReadColumn(person, DbSchema::kPeopleEmailVerifiedAt).empty()) {
+        throw std::invalid_argument(
+            "EmailChangeHelper::RequestChange - not a verified account");
+    }
+    const std::string currentEmail = ReadColumn(person, DbSchema::kPeopleEmail);
+    const std::string wanted = TableHelpers::NormalizePersonEmail(newEmail);
+    if (wanted == TableHelpers::NormalizePersonEmail(currentEmail)) {
+        return EmailChangeRequestOutcome::Unchanged;
+    }
+    if (!IsUsableAddress(wanted)) {
+        return EmailChangeRequestOutcome::InvalidAddress;
+    }
+
+    const std::string passwordHash = ReadColumn(person, DbSchema::kPeoplePasswordHash);
+    if (passwordHash.empty()) {
+        return EmailChangeRequestOutcome::NoPassword;
+    }
+    AuthHelper auth;
+    if (currentPassword.empty() ||
+        !auth.VerifyPassword(std::string(currentPassword), passwordHash)) {
+        return EmailChangeRequestOutcome::WrongPassword;
+    }
+    if (!people_.LookupPersonByEmail(transaction, wanted).empty()) {
+        return EmailChangeRequestOutcome::AddressTaken;
+    }
+
+    const Blob secretBytes = auth.RandomBytes(kSecretBytes);
+    const std::string secret = auth.Base64Encode(secretBytes);
+    const int64_t nowUs = std::stoll(
+        transaction.RunSqlStatementReturningOneValue("SELECT now_us()"));
+    pendingChanges_.ReplaceForPerson(
+        transaction, personId, HashLink(secret, wanted),
+        nowUs + kLinkTtlHours * kHourUs);
+
+    Mail::EmailChangeMailData data;
+    data.firstName = ReadColumn(person, DbSchema::kPeopleFirstName);
+    data.currentEmail = currentEmail;
+    data.newEmail = wanted;
+    data.secret = secret;
+    data.confirmPath = LookupConfirmPath(transaction, secrets);
+    data.ttlHours = kLinkTtlHours;
+
+    const ::Mail::TenantBranding branding =
+        ::Mail::LoadTenantBranding(*secrets, transaction);
+    ::Mail::MailMessage message(
+        ::Mail::LoadSenderAddress(*secrets, transaction),
+        ::Mail::MailAddress{
+            data.firstName + " " + ReadColumn(person, DbSchema::kPeopleLastName),
+            wanted });
+    message.SetSubject(Mail::GenerateEmailChangeConfirmMailSubject(branding));
+    message.SetBodyHtml(Mail::GenerateEmailChangeConfirmMailBody(data, branding));
+    QueueMail(mail, message);
+    return EmailChangeRequestOutcome::Mailed;
+}
+
+EmailChangeConfirmResult EmailChangeHelper::ConfirmChange(
+    Transaction& transaction,
+    Secrets::SecretsHelperPtr secrets,
+    ::Mail::MailHelperPtr mail,
+    std::string_view email,
+    std::string_view newEmail,
+    std::string_view secret) {
+    if (!secrets) {
+        throw std::invalid_argument(
+            "EmailChangeHelper::ConfirmChange - secrets is null");
+    }
+    EmailChangeConfirmResult result;
+    KeyValueTable person = people_.LookupPersonByEmail(transaction, email);
+    if (person.empty() || ReadColumn(person, DbSchema::kPeopleEmailVerifiedAt).empty()) {
+        return result;
+    }
+    const int64_t personId = std::stoll(ReadColumn(person, DbSchema::kPeopleId));
+    const std::string wanted = TableHelpers::NormalizePersonEmail(newEmail);
+    if (!IsUsableAddress(wanted)) {
+        return result;
+    }
+
+    // Claim an attempt BEFORE comparing, so every presented link counts,
+    // right or wrong; an expired link, or one out of tries, claims nothing.
+    const std::string presentedHash = HashLink(secret, wanted);
+    KeyValueTable link = pendingChanges_.IncrementAttempts(
+        transaction, personId, kAttemptLimit);
+    if (link.empty()) {
+        return result;
+    }
+    if (presentedHash.empty() ||
+        !AuthHelper::ConstantTimeEqual(
+            ReadColumn(link, DbSchema::kEmailVerificationsTokenHash),
+            presentedHash)) {
+        if (std::stoll(ReadColumn(link, DbSchema::kEmailVerificationsAttempts))
+                >= kAttemptLimit) {
+            pendingChanges_.DeleteForPerson(transaction, personId);
+        }
+        return result;
+    }
+
+    pendingChanges_.DeleteForPerson(transaction, personId);
+    if (!people_.LookupPersonByEmail(transaction, wanted).empty()) {
+        result.outcome = EmailChangeConfirmOutcome::AddressTaken;
+        return result;
+    }
+
+    const std::string oldEmail = ReadColumn(person, DbSchema::kPeopleEmail);
+    // Following the link proved the new inbox, so the account stays verified.
+    people_.UpdatePerson(
+        transaction, personId, { { std::string(DbSchema::kPeopleEmail), wanted } });
+
+    const std::string firstName = ReadColumn(person, DbSchema::kPeopleFirstName);
+    const ::Mail::TenantBranding branding =
+        ::Mail::LoadTenantBranding(*secrets, transaction);
+    ::Mail::MailMessage notice(
+        ::Mail::LoadSenderAddress(*secrets, transaction),
+        ::Mail::MailAddress{
+            firstName + " " + ReadColumn(person, DbSchema::kPeopleLastName),
+            oldEmail });
+    notice.SetSubject(Mail::GenerateEmailChangedNoticeSubject(branding));
+    notice.SetBodyHtml(Mail::GenerateEmailChangedNoticeBody(
+        firstName, oldEmail, wanted, branding));
+    QueueMail(mail, notice);
+
+    result.outcome = EmailChangeConfirmOutcome::Changed;
+    result.personId = personId;
+    result.oldEmail = oldEmail;
+    result.newEmail = wanted;
+    return result;
+}
+
+}  // namespace Auth

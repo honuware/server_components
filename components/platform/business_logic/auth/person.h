@@ -168,7 +168,9 @@ public:
         std::string& outTokenId,
         std::string& outBase64EncodedSecret,
         int64_t& outPersonId);
-    // Leave strings empty that aren't being updated
+    // Updates the first and last names of the verified account `email`;
+    // leave a name empty to keep it. personInfo.email is ignored: changing
+    // the address is EmailChangeHelper's (security finding S3).
     bool UpdateInfo(
         Transaction& transaction,
         std::string_view email, 
