@@ -13,6 +13,7 @@
 #include "sql_util/table_helpers/people.h"
 #include "util/json_value.h"
 #include "util/mail/mail_helper_test_util.h"
+#include "util/secrets/secrets_helper_test_util.h"
 #include "util/thread_pool.h"
 
 // Security finding S3. The link comes from a real EmailChangeHelper request,
