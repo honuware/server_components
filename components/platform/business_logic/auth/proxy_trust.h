@@ -13,7 +13,11 @@
 //
 // CloudFront forwards the original viewer scheme + IP via these headers:
 //   X-Forwarded-Proto   "https" or "http"
-//   X-Forwarded-For     "<original-viewer-ip>, <intermediate-1>, ..."
+//   X-Forwarded-For     "<whatever the viewer sent>, <original-viewer-ip>"
+//
+// CloudFront APPENDS the viewer's address to any X-Forwarded-For the
+// viewer sent, so only the right-hand end of the list is CloudFront's
+// own word; the entries before it are whatever the caller wrote.
 //
 // Trusting these headers blindly would let any caller hitting the EC2 IP
 // directly (bypassing CloudFront) spoof the viewer scheme/IP. Phase 1.7's
@@ -42,19 +46,34 @@ bool ProxyTrustEnabled();
 // string — indicating "we don't know what scheme the viewer used".
 std::string ResolveViewerScheme(const crow::request& req);
 
+// HONUWARE_TRUSTED_PROXY_HOPS: how many proxies of our own each request
+// passes through before it reaches this server, each appending the
+// address it saw to X-Forwarded-For. 1 (the default) is CloudFront
+// straight to the server; a load balancer between them makes it 2.
+inline constexpr const char* kTrustedProxyHopsEnvVar = "HONUWARE_TRUSTED_PROXY_HOPS";
+inline constexpr int kDefaultTrustedProxyHops = 1;
+
+// Reads HONUWARE_TRUSTED_PROXY_HOPS. Unset, empty, or anything that
+// isn't a whole number of at least 1 gives kDefaultTrustedProxyHops.
+int TrustedProxyHops();
+
 // When the proxy is trusted and the request carries X-Forwarded-For,
-// returns the first IP in the comma-separated list — the original viewer
-// IP that CloudFront recorded. Subsequent entries are intermediate proxies
-// and are dropped. When not trusted or the header is missing, returns the
-// empty string.
+// returns the entry TrustedProxyHops() from the right: the address our
+// own nearest-to-the-internet proxy recorded for the viewer. Entries to
+// its left were written by the caller and never count (security review
+// tenancy-injection S2 / authentication S4: taking the first entry let
+// anyone pick the IP the sign-in limits counted them under). When the
+// list is shorter than the hop count, returns its left-most entry.
+// When not trusted or the header is missing, returns the empty string;
+// an empty chosen entry is returned as the empty string too.
 std::string ResolveViewerIp(const crow::request& req);
 
 // Phase 5.5 of the security review: best-effort client-IP resolution
 // for the rate-limit / brute-force gate.
 //
 // Production (CloudFront → EC2): when HONUWARE_TRUST_PROXY is set,
-// returns the X-Forwarded-For value (i.e. the real viewer IP CloudFront
-// recorded). Local dev / test (no proxy): falls back to Crow's
+// returns ResolveViewerIp (the real viewer IP CloudFront recorded,
+// never an entry the caller wrote). Local dev / test (no proxy): falls back to Crow's
 // `req.remote_ip_address` (the connection peer address).
 //
 // Returns an empty string when neither source has a value — callers

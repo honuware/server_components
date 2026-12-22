@@ -36,10 +36,12 @@ public:
     ProxyTrustEnvScope() {
         UnsetEnv("HONUWARE_TRUST_PROXY");
         UnsetEnv("KNOTTYYOGA_TRUST_PROXY");
+        UnsetEnv(kTrustedProxyHopsEnvVar);
     }
     ~ProxyTrustEnvScope() {
         UnsetEnv("HONUWARE_TRUST_PROXY");
         UnsetEnv("KNOTTYYOGA_TRUST_PROXY");
+        UnsetEnv(kTrustedProxyHopsEnvVar);
     }
 };
 
@@ -123,6 +125,35 @@ TEST(ProxyTrustEnabledTest, GarbageValueIsFalse) {
     EXPECT_FALSE(ProxyTrustEnabled());
 }
 
+// --- TrustedProxyHops ---
+
+TEST(TrustedProxyHopsTest, DefaultsToOneWhenUnset) {
+    ProxyTrustEnvScope scope;
+    EXPECT_EQ(TrustedProxyHops(), 1);
+}
+
+TEST(TrustedProxyHopsTest, ReadsAPositiveWholeNumber) {
+    ProxyTrustEnvScope scope;
+    SetEnv(kTrustedProxyHopsEnvVar, "2");
+    EXPECT_EQ(TrustedProxyHops(), 2);
+}
+
+TEST(TrustedProxyHopsTest, TrimsWhitespace) {
+    ProxyTrustEnvScope scope;
+    SetEnv(kTrustedProxyHopsEnvVar, " 3 ");
+    EXPECT_EQ(TrustedProxyHops(), 3);
+}
+
+// Zero would mean "trust no proxy" while trust-proxy is on; anything that
+// isn't a whole number of at least one falls back to the default.
+TEST(TrustedProxyHopsTest, InvalidValuesFallBackToOne) {
+    ProxyTrustEnvScope scope;
+    for (const char* value : {"0", "-1", "two", "2x", "1.5"}) {
+        SetEnv(kTrustedProxyHopsEnvVar, value);
+        EXPECT_EQ(TrustedProxyHops(), 1) << "value: " << value;
+    }
+}
+
 // --- ResolveViewerScheme ---
 
 TEST(ResolveViewerSchemeTest, ReturnsEmptyWhenProxyNotTrusted) {
@@ -180,17 +211,76 @@ TEST(ResolveViewerIpTest, ReturnsSingleIpWhenTrusted) {
     EXPECT_EQ(ResolveViewerIp(req), "203.0.113.7");
 }
 
-TEST(ResolveViewerIpTest, ReturnsFirstIpFromCommaSeparatedList) {
-    // Per RFC 7239 (and CloudFront's docs), X-Forwarded-For is
-    // "client, proxy1, proxy2, ..." — only the first entry is the
-    // original viewer. The rest is the proxy chain and would be wrong
-    // to attribute to the viewer.
+TEST(ResolveViewerIpTest, ReturnsRightMostIpFromCommaSeparatedList) {
+    // CloudFront APPENDS the viewer's address to whatever X-Forwarded-For
+    // the viewer sent, so with one trusted hop the right-most entry is
+    // the real viewer and everything before it is the caller's own
+    // writing (security review tenancy-injection S2 / authentication S4).
     ProxyTrustEnvScope scope;
     SetEnv("KNOTTYYOGA_TRUST_PROXY", "1");
     auto req = MakeReq();
     AddHeader(req, "X-Forwarded-For",
         "203.0.113.7, 198.51.100.42, 192.0.2.1");
+    EXPECT_EQ(ResolveViewerIp(req), "192.0.2.1");
+}
+
+// The plan's case: a made-up first entry never becomes the viewer's IP.
+TEST(ResolveViewerIpTest, IgnoresAnEntryTheCallerWrote) {
+    ProxyTrustEnvScope scope;
+    SetEnv("HONUWARE_TRUST_PROXY", "1");
+    auto req = MakeReq();
+    AddHeader(req, "X-Forwarded-For", "1.2.3.4, 203.0.113.7");
     EXPECT_EQ(ResolveViewerIp(req), "203.0.113.7");
+}
+
+// Two trusted hops (CloudFront, then a load balancer): the viewer is the
+// second entry from the right; the right-most is CloudFront's own address
+// as the load balancer saw it.
+TEST(ResolveViewerIpTest, TwoTrustedHopsTakesSecondFromTheRight) {
+    ProxyTrustEnvScope scope;
+    SetEnv("HONUWARE_TRUST_PROXY", "1");
+    SetEnv(kTrustedProxyHopsEnvVar, "2");
+    auto req = MakeReq();
+    AddHeader(req, "X-Forwarded-For", "1.2.3.4, 203.0.113.7, 130.176.0.9");
+    EXPECT_EQ(ResolveViewerIp(req), "203.0.113.7");
+}
+
+// A list shorter than the hop count was written entirely by our own
+// proxies, so its left-most entry is the farthest one's view.
+TEST(ResolveViewerIpTest, ShorterListThanTheHopsTakesTheLeftMost) {
+    ProxyTrustEnvScope scope;
+    SetEnv("HONUWARE_TRUST_PROXY", "1");
+    SetEnv(kTrustedProxyHopsEnvVar, "3");
+    auto req = MakeReq();
+    AddHeader(req, "X-Forwarded-For", "203.0.113.7, 130.176.0.9");
+    EXPECT_EQ(ResolveViewerIp(req), "203.0.113.7");
+}
+
+// Commas the caller adds (empty entries) shift nothing on the right.
+TEST(ResolveViewerIpTest, EmptyEntriesTheCallerWroteDoNotCount) {
+    ProxyTrustEnvScope scope;
+    SetEnv("HONUWARE_TRUST_PROXY", "1");
+    auto req = MakeReq();
+    AddHeader(req, "X-Forwarded-For", ",, 1.2.3.4,,203.0.113.7");
+    EXPECT_EQ(ResolveViewerIp(req), "203.0.113.7");
+}
+
+TEST(ResolveViewerIpTest, TrimsWhitespaceAroundTheRightMostIp) {
+    ProxyTrustEnvScope scope;
+    SetEnv("HONUWARE_TRUST_PROXY", "1");
+    auto req = MakeReq();
+    AddHeader(req, "X-Forwarded-For", "1.2.3.4 ,   203.0.113.7  ");
+    EXPECT_EQ(ResolveViewerIp(req), "203.0.113.7");
+}
+
+// An empty right-most entry is "no address": ResolveClientIp then falls
+// back to the connection peer rather than to a caller-written entry.
+TEST(ResolveViewerIpTest, EmptyRightMostEntryGivesEmpty) {
+    ProxyTrustEnvScope scope;
+    SetEnv("HONUWARE_TRUST_PROXY", "1");
+    auto req = MakeReq();
+    AddHeader(req, "X-Forwarded-For", "1.2.3.4, ");
+    EXPECT_EQ(ResolveViewerIp(req), "");
 }
 
 TEST(ResolveViewerIpTest, TrimsWhitespaceAroundFirstIp) {
@@ -226,6 +316,17 @@ TEST(ResolveClientIpTest, PrefersForwardedHeaderWhenProxyTrusted) {
     auto req = MakeReq();
     AddHeader(req, "X-Forwarded-For", "203.0.113.7, 198.51.100.42");
     req.remote_ip_address = "172.16.0.5";  // CloudFront edge — should be ignored
+    EXPECT_EQ(ResolveClientIp(req), "198.51.100.42");
+}
+
+// The plan's case through ResolveClientIp, which every sign-in endpoint
+// and the waiver code call: the caller's made-up first entry is ignored.
+TEST(ResolveClientIpTest, IgnoresAnEntryTheCallerWrote) {
+    ProxyTrustEnvScope scope;
+    SetEnv("HONUWARE_TRUST_PROXY", "1");
+    auto req = MakeReq();
+    AddHeader(req, "X-Forwarded-For", "1.2.3.4, 203.0.113.7");
+    req.remote_ip_address = "172.16.0.5";
     EXPECT_EQ(ResolveClientIp(req), "203.0.113.7");
 }
 
