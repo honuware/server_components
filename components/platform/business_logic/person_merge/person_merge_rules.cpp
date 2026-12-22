@@ -41,10 +41,24 @@ PersonMergeRules& PersonMergeRules::MoveRowsKeepingKeptFlag(
     return *this;
 }
 
+PersonMergeRules& PersonMergeRules::RefuseAccountsWithEmailDomain(std::string_view domain) {
+    refusedEmailDomain_ = std::string(domain);
+    return *this;
+}
+
+PersonMergeRules& PersonMergeRules::RefuseTheSignedInAccountAsDuplicate() {
+    refuseSignedInAccount_ = true;
+    return *this;
+}
+
 PersonMergeRules& PersonMergeRules::Add(const PersonMergeRules& other) {
     for (const auto& [tableName, rule] : other.rules_) {
         rules_[tableName] = rule;
     }
+    if (!other.refusedEmailDomain_.empty()) {
+        refusedEmailDomain_ = other.refusedEmailDomain_;
+    }
+    refuseSignedInAccount_ = refuseSignedInAccount_ || other.refuseSignedInAccount_;
     return *this;
 }
 
