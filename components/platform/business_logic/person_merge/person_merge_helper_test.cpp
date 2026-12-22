@@ -2,6 +2,8 @@
 
 #include <set>
 #include <string>
+#include <tuple>
+#include <vector>
 
 #include <gmock/gmock.h>
 #include <gtest/gtest.h>
@@ -629,6 +631,260 @@ TEST(PersonMergeHelperTest, AnAccountAlreadyMergedAwayCanNeitherBeKeptNorMergedA
         AddBooking(transaction, people.kept, "yoga 7am");
         ASSERT_TRUE(helper.Merge(transaction, third, people.kept, std::nullopt).Ok());
         EXPECT_EQ(CountRows(transaction, "merge_test_bookings", third), 1);
+    });
+}
+
+TEST(PersonMergeHelperTest, APreviewOfATableWithADefaultFlagAndNoUniqueIndexOnThePersonCountsTheFlagsCleared) {
+    TestDatabaseUtil testDb;
+    testDb.RunInTransaction("PreviewFlagNoIndex", [&](Transaction& transaction) {
+        // Nothing unique on person_id, so there is no clash to drop and the
+        // preview's flag count needs only the duplicate's id.
+        transaction.RunSqlStatement(
+            "CREATE TABLE merge_test_loose_cards (id bigserial PRIMARY KEY, "
+            "person_id bigint NOT NULL REFERENCES people(id), last_four text NOT NULL, "
+            "is_default boolean NOT NULL DEFAULT false)");
+        Fixture people = MakeTwoPeople(transaction, testDb);
+        for (const auto& card : std::vector<std::tuple<int64_t, std::string, std::string>>{
+                 { people.kept, "1111", "true" },
+                 { people.duplicate, "1111", "true" },
+                 { people.duplicate, "2222", "false" } }) {
+            transaction.RunSqlStatement(
+                "INSERT INTO merge_test_loose_cards (person_id, last_four, is_default) "
+                "VALUES ($1::bigint, $2, $3::boolean)",
+                std::to_string(std::get<0>(card)), std::get<1>(card), std::get<2>(card));
+        }
+        PersonMergeRules rules = PersonMergeRules::Framework();
+        rules.MoveRowsKeepingKeptFlag("merge_test_loose_cards", "is_default");
+        PersonMergeHelper helper(testDb.GetDatabaseHelper(), rules);
+
+        MergeResult preview = helper.Preview(transaction, people.kept, people.duplicate);
+        MergeResult result = helper.Merge(transaction, people.kept, people.duplicate, std::nullopt);
+
+        ASSERT_TRUE(preview.Ok()) << preview.message;
+        ASSERT_TRUE(result.Ok()) << result.message;
+        const TableChange* previewed = Find(preview, "merge_test_loose_cards");
+        const TableChange* merged = Find(result, "merge_test_loose_cards");
+        ASSERT_NE(previewed, nullptr);
+        ASSERT_NE(merged, nullptr);
+        EXPECT_EQ(previewed->moved, 2);
+        EXPECT_EQ(previewed->droppedAsDuplicate, 0);
+        EXPECT_EQ(previewed->flagsCleared, 1);
+        EXPECT_EQ(merged->flagsCleared, previewed->flagsCleared);
+        EXPECT_EQ(merged->moved, previewed->moved);
+        EXPECT_EQ(transaction.RunSqlStatementReturningOneValue(
+                      "SELECT count(*) FROM merge_test_loose_cards WHERE person_id = $1::bigint AND is_default",
+                      std::to_string(people.kept)),
+                  "1");
+    });
+}
+
+TEST(PersonMergeHelperTest, ARowThatClashesUnderAConditionalUniqueIndexIsDroppedAndOnesOutsideItsConditionMove) {
+    TestDatabaseUtil testDb;
+    testDb.RunInTransaction("MergeConditionalIndex", [&](Transaction& transaction) {
+        // Like skill_level_assignments: one active row per person and level.
+        transaction.RunSqlStatement(
+            "CREATE TABLE merge_test_skills (id bigserial PRIMARY KEY, "
+            "person_id bigint NOT NULL REFERENCES people(id), level integer NOT NULL, "
+            "removed_us bigint)");
+        transaction.RunSqlStatement(
+            "CREATE UNIQUE INDEX merge_test_skills_active ON merge_test_skills (person_id, level) "
+            "WHERE removed_us IS NULL");
+        Fixture people = MakeTwoPeople(transaction, testDb);
+        auto addSkill = [&](int64_t personId, int level, bool removed) {
+            transaction.RunSqlStatement(
+                "INSERT INTO merge_test_skills (person_id, level, removed_us) "
+                "VALUES ($1::bigint, $2::int, CASE WHEN $3::boolean THEN 5 END)",
+                std::to_string(personId), std::to_string(level), removed ? "true" : "false");
+        };
+        addSkill(people.kept, 1, false);        // the kept account's active level 1
+        addSkill(people.duplicate, 1, false);   // clashes with it: dropped
+        addSkill(people.duplicate, 2, false);   // nothing to clash with: moves
+        addSkill(people.duplicate, 1, true);    // removed, outside the condition: moves
+        addSkill(people.kept, 3, true);         // kept's removed row doesn't count...
+        addSkill(people.duplicate, 3, false);   // ...so this active one moves
+        PersonMergeRules rules = PersonMergeRules::Framework();
+        rules.MoveRows("merge_test_skills");
+        PersonMergeHelper helper(testDb.GetDatabaseHelper(), rules);
+
+        MergeResult preview = helper.Preview(transaction, people.kept, people.duplicate);
+        MergeResult result = helper.Merge(transaction, people.kept, people.duplicate, std::nullopt);
+
+        ASSERT_TRUE(preview.Ok()) << preview.message;
+        ASSERT_TRUE(result.Ok()) << result.message;
+        ASSERT_NE(Find(preview, "merge_test_skills"), nullptr);
+        ASSERT_NE(Find(result, "merge_test_skills"), nullptr);
+        EXPECT_EQ(Find(preview, "merge_test_skills")->droppedAsDuplicate, 1);
+        EXPECT_EQ(Find(preview, "merge_test_skills")->moved, 3);
+        EXPECT_EQ(Find(result, "merge_test_skills")->droppedAsDuplicate, 1);
+        EXPECT_EQ(Find(result, "merge_test_skills")->moved, 3);
+        EXPECT_EQ(CountRows(transaction, "merge_test_skills", people.kept), 5);
+        EXPECT_EQ(CountRows(transaction, "merge_test_skills", people.duplicate), 0);
+    });
+}
+
+TEST(PersonMergeHelperTest, ConditionalUniqueIndexesOnThePersonAloneOrWithMoreColumnsEachKeepTheKeptAccountsRow) {
+    TestDatabaseUtil testDb;
+    testDb.RunInTransaction("MergeConditionalIndexes", [&](Transaction& transaction) {
+        // Like staff_time_entries: one open clock-in per person.
+        transaction.RunSqlStatement(
+            "CREATE TABLE merge_test_clock_ins (id bigserial PRIMARY KEY, "
+            "person_id bigint NOT NULL REFERENCES people(id), clock_out_us bigint)");
+        transaction.RunSqlStatement(
+            "CREATE UNIQUE INDEX merge_test_clock_ins_open ON merge_test_clock_ins (person_id) "
+            "WHERE clock_out_us IS NULL");
+        // Like signup_open_reminders: one pending reminder per person, slot and
+        // day, where pending is two conditions.
+        transaction.RunSqlStatement(
+            "CREATE TABLE merge_test_reminders (id bigserial PRIMARY KEY, "
+            "person_id bigint NOT NULL REFERENCES people(id), slot integer NOT NULL, "
+            "day_us bigint NOT NULL, notified_us bigint, cancelled_us bigint)");
+        transaction.RunSqlStatement(
+            "CREATE UNIQUE INDEX merge_test_reminders_pending ON merge_test_reminders "
+            "(person_id, slot, day_us) WHERE notified_us IS NULL AND cancelled_us IS NULL");
+        Fixture people = MakeTwoPeople(transaction, testDb);
+        const std::string kept = std::to_string(people.kept);
+        const std::string duplicate = std::to_string(people.duplicate);
+        transaction.RunSqlStatement(
+            "INSERT INTO merge_test_clock_ins (person_id, clock_out_us) VALUES "
+            "($1::bigint, NULL), ($2::bigint, NULL), ($2::bigint, 9)", kept, duplicate);
+        transaction.RunSqlStatement(
+            "INSERT INTO merge_test_reminders (person_id, slot, day_us, notified_us, cancelled_us) VALUES "
+            "($1::bigint, 1, 10, NULL, NULL), "
+            "($2::bigint, 1, 10, NULL, NULL), "   // clashes with the kept's pending one
+            "($2::bigint, 1, 10, 7, NULL), "      // already sent: moves
+            "($2::bigint, 1, 10, NULL, 7), "      // cancelled: moves
+            "($2::bigint, 2, 10, NULL, NULL), "   // another slot: moves
+            "($2::bigint, 1, 11, NULL, NULL)",    // another day: moves
+            kept, duplicate);
+        PersonMergeRules rules = PersonMergeRules::Framework();
+        rules.MoveRows("merge_test_clock_ins");
+        rules.MoveRows("merge_test_reminders");
+        PersonMergeHelper helper(testDb.GetDatabaseHelper(), rules);
+
+        MergeResult preview = helper.Preview(transaction, people.kept, people.duplicate);
+        MergeResult result = helper.Merge(transaction, people.kept, people.duplicate, std::nullopt);
+
+        ASSERT_TRUE(preview.Ok()) << preview.message;
+        ASSERT_TRUE(result.Ok()) << result.message;
+        for (const MergeResult* outcome : { &preview, &result }) {
+            ASSERT_NE(Find(*outcome, "merge_test_clock_ins"), nullptr);
+            EXPECT_EQ(Find(*outcome, "merge_test_clock_ins")->droppedAsDuplicate, 1);
+            EXPECT_EQ(Find(*outcome, "merge_test_clock_ins")->moved, 1);
+            ASSERT_NE(Find(*outcome, "merge_test_reminders"), nullptr);
+            EXPECT_EQ(Find(*outcome, "merge_test_reminders")->droppedAsDuplicate, 1);
+            EXPECT_EQ(Find(*outcome, "merge_test_reminders")->moved, 4);
+        }
+        EXPECT_EQ(CountRows(transaction, "merge_test_clock_ins", people.kept), 2);
+        EXPECT_EQ(CountRows(transaction, "merge_test_reminders", people.kept), 5);
+    });
+}
+
+TEST(PersonMergeHelperTest, AConditionalUniqueIndexAndADefaultFlagTogetherPreviewAndMergeTheSame) {
+    TestDatabaseUtil testDb;
+    testDb.RunInTransaction("MergeConditionalAndFlag", [&](Transaction& transaction) {
+        transaction.RunSqlStatement(
+            "CREATE TABLE merge_test_live_cards (id bigserial PRIMARY KEY, "
+            "person_id bigint NOT NULL REFERENCES people(id), last_four text NOT NULL, "
+            "is_default boolean NOT NULL DEFAULT false, removed boolean NOT NULL DEFAULT false)");
+        transaction.RunSqlStatement(
+            "CREATE UNIQUE INDEX merge_test_live_cards_unique ON merge_test_live_cards (person_id, last_four) "
+            "WHERE NOT removed");
+        Fixture people = MakeTwoPeople(transaction, testDb);
+        transaction.RunSqlStatement(
+            "INSERT INTO merge_test_live_cards (person_id, last_four, is_default, removed) VALUES "
+            "($1::bigint, '1111', true, false), "
+            "($2::bigint, '1111', true, false), "    // the kept's copy stays, so this default is dropped
+            "($2::bigint, '2222', true, false), "    // moves, and its default is cleared
+            "($2::bigint, '1111', false, true)",     // removed: moves
+            std::to_string(people.kept), std::to_string(people.duplicate));
+        PersonMergeRules rules = PersonMergeRules::Framework();
+        rules.MoveRowsKeepingKeptFlag("merge_test_live_cards", "is_default");
+        PersonMergeHelper helper(testDb.GetDatabaseHelper(), rules);
+
+        MergeResult preview = helper.Preview(transaction, people.kept, people.duplicate);
+        MergeResult result = helper.Merge(transaction, people.kept, people.duplicate, std::nullopt);
+
+        ASSERT_TRUE(preview.Ok()) << preview.message;
+        ASSERT_TRUE(result.Ok()) << result.message;
+        const TableChange* previewed = Find(preview, "merge_test_live_cards");
+        const TableChange* merged = Find(result, "merge_test_live_cards");
+        ASSERT_NE(previewed, nullptr);
+        ASSERT_NE(merged, nullptr);
+        EXPECT_EQ(previewed->droppedAsDuplicate, 1);
+        EXPECT_EQ(previewed->moved, 2);
+        EXPECT_EQ(previewed->flagsCleared, 1);
+        EXPECT_EQ(merged->droppedAsDuplicate, previewed->droppedAsDuplicate);
+        EXPECT_EQ(merged->moved, previewed->moved);
+        EXPECT_EQ(merged->flagsCleared, previewed->flagsCleared);
+        EXPECT_EQ(transaction.RunSqlStatementReturningOneValue(
+                      "SELECT count(*) FROM merge_test_live_cards WHERE person_id = $1::bigint AND is_default",
+                      std::to_string(people.kept)),
+                  "1");
+    });
+}
+
+TEST(PersonMergeHelperTest, APartialUniqueIndexOnTheDefaultFlagDoesNotDropTheDuplicatesDefaultCard) {
+    TestDatabaseUtil testDb;
+    testDb.RunInTransaction("MergeIndexOnTheFlag", [&](Transaction& transaction) {
+        transaction.RunSqlStatement(
+            "CREATE TABLE merge_test_flag_cards (id bigserial PRIMARY KEY, "
+            "person_id bigint NOT NULL REFERENCES people(id), last_four text NOT NULL, "
+            "is_default boolean NOT NULL DEFAULT false)");
+        transaction.RunSqlStatement(
+            "CREATE UNIQUE INDEX merge_test_flag_cards_one_default ON merge_test_flag_cards (person_id) "
+            "WHERE is_default");
+        transaction.RunSqlStatement(
+            "CREATE UNIQUE INDEX merge_test_flag_cards_default_card ON merge_test_flag_cards "
+            "(person_id, last_four) WHERE is_default");
+        Fixture people = MakeTwoPeople(transaction, testDb);
+        transaction.RunSqlStatement(
+            "INSERT INTO merge_test_flag_cards (person_id, last_four, is_default) VALUES "
+            "($1::bigint, '1111', true), "
+            "($2::bigint, '1111', true), "     // the same last four as the kept's default, but a different card once cleared
+            "($2::bigint, '2222', false)",
+            std::to_string(people.kept), std::to_string(people.duplicate));
+        PersonMergeRules rules = PersonMergeRules::Framework();
+        rules.MoveRowsKeepingKeptFlag("merge_test_flag_cards", "is_default");
+        PersonMergeHelper helper(testDb.GetDatabaseHelper(), rules);
+
+        MergeResult preview = helper.Preview(transaction, people.kept, people.duplicate);
+        MergeResult result = helper.Merge(transaction, people.kept, people.duplicate, std::nullopt);
+
+        ASSERT_TRUE(preview.Ok()) << preview.message;
+        ASSERT_TRUE(result.Ok()) << result.message;
+        const TableChange* previewed = Find(preview, "merge_test_flag_cards");
+        const TableChange* merged = Find(result, "merge_test_flag_cards");
+        ASSERT_NE(previewed, nullptr);
+        ASSERT_NE(merged, nullptr);
+        EXPECT_EQ(previewed->droppedAsDuplicate, 0);
+        EXPECT_EQ(previewed->moved, 2);
+        EXPECT_EQ(previewed->flagsCleared, 1);
+        EXPECT_EQ(merged->droppedAsDuplicate, 0);
+        EXPECT_EQ(merged->moved, 2);
+        EXPECT_EQ(merged->flagsCleared, 1);
+        EXPECT_EQ(CountRows(transaction, "merge_test_flag_cards", people.kept), 3);
+        EXPECT_EQ(transaction.RunSqlStatementReturningOneValue(
+                      "SELECT count(*) FROM merge_test_flag_cards WHERE person_id = $1::bigint AND is_default",
+                      std::to_string(people.kept)),
+                  "1");
+    });
+}
+
+TEST(PersonMergeHelperTest, AUniqueIndexOfExpressionsIsStillRefusedWithoutARule) {
+    TestDatabaseUtil testDb;
+    testDb.RunInTransaction("MergeExpressionIndex", [&](Transaction& transaction) {
+        transaction.RunSqlStatement(
+            "CREATE TABLE merge_test_handles (id bigserial PRIMARY KEY, "
+            "person_id bigint NOT NULL REFERENCES people(id), handle text NOT NULL)");
+        transaction.RunSqlStatement(
+            "CREATE UNIQUE INDEX merge_test_handles_lower ON merge_test_handles (person_id, lower(handle))");
+        Fixture people = MakeTwoPeople(transaction, testDb);
+        PersonMergeHelper helper(testDb.GetDatabaseHelper(), PersonMergeRules::Framework());
+
+        MergeResult refused = helper.Preview(transaction, people.kept, people.duplicate);
+
+        EXPECT_EQ(refused.problem, MergeProblem::TableNeedsARule);
+        EXPECT_THAT(refused.message, HasSubstr("merge_test_handles"));
     });
 }
 

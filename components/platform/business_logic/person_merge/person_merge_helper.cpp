@@ -85,28 +85,55 @@ std::string ColumnProblem(
 // True for a duplicate's row (aliased d) that the kept account already has a
 // copy of: some unique index made of the person column and others, where the
 // kept account has a row equal in all the others. $1 is the kept account.
+//
+// An index with a WHERE clause holds only among the rows that satisfy it, so
+// both rows must: the clause is written bare for d, where the column names
+// belong to the outer table, and again inside the subquery, where the same
+// bare names belong to k. An index with an expression among its keys can't be
+// put in terms of its columns and is left out.
+//
+// clearedFlag names a boolean column the merge sets to false on the duplicate's
+// rows (the kept account has the flag) after the clashing ones are dropped. The
+// clash is judged on the row as it will be then: d is read through a copy of the
+// row with that column false, so an index that reads the flag (WHERE is_default)
+// doesn't make the duplicate's flagged row a copy of the kept account's.
 std::string ConflictPredicate(
     std::string_view tableName,
     std::string_view columnName,
-    const std::vector<DbMeta::UniqueIndexInfo>& indexes) {
+    const std::vector<DbMeta::UniqueIndexInfo>& indexes,
+    std::string_view clearedFlag = {}) {
+    const std::string row = clearedFlag.empty() ? "d" : "dc";
     std::string predicate;
     for (const DbMeta::UniqueIndexInfo& index : IndexesWithColumn(indexes, columnName)) {
-        if (!index.plain) {
+        if (index.hasExpression) {
             continue;
         }
         std::string exists = "EXISTS (SELECT 1 FROM " + Quote(tableName) + " AS k WHERE k." +
             Quote(columnName) + " = $1::bigint";
         for (const std::string& other : index.columns) {
             if (other != columnName) {
-                exists += " AND k." + Quote(other) + " = d." + Quote(other);
+                exists += " AND k." + Quote(other) + " = " + row + "." + Quote(other);
             }
         }
+        if (!index.predicate.empty()) {
+            exists += " AND (" + index.predicate + ")";
+        }
         exists += ")";
+        if (!index.predicate.empty()) {
+            exists = "((" + index.predicate + ") AND " + exists + ")";
+        }
+        if (!clearedFlag.empty()) {
+            std::string key(clearedFlag);
+            for (std::size_t at = key.find('\''); at != std::string::npos; at = key.find('\'', at + 2)) {
+                key.insert(at, "'");
+            }
+            exists = "(SELECT " + exists + " FROM jsonb_populate_record(d, jsonb_build_object('" +
+                key + "', false)) AS dc)";
+        }
         predicate += (predicate.empty() ? "" : " OR ") + exists;
     }
     return predicate;
 }
-
 
 }  // namespace
 
@@ -321,8 +348,16 @@ MergeResult PersonMergeHelper::Plan(
                 change.deleted = rowsOfDuplicate;
             }
         } else if (rowsOfDuplicate > 0) {
-            const std::string conflict =
-                ConflictPredicate(column.tableName, column.columnName, indexes->second);
+            const bool clearsFlag =
+                !rule.keepKeptFlagColumn.empty() && column.columnName == rule.flagOwnerColumn;
+            const bool keptHasFlag = clearsFlag && Count(
+                transaction,
+                "SELECT count(*) FROM " + table + " WHERE " + personColumn +
+                    " = $1::bigint AND " + Quote(rule.keepKeptFlagColumn) + " IS TRUE",
+                { kept }) > 0;
+            const std::string conflict = ConflictPredicate(
+                column.tableName, column.columnName, indexes->second,
+                keptHasFlag ? std::string_view(rule.keepKeptFlagColumn) : std::string_view());
             if (!conflict.empty()) {
                 if (apply) {
                     change.droppedAsDuplicate = Count(
@@ -339,13 +374,8 @@ MergeResult PersonMergeHelper::Plan(
                         { kept, duplicate });
                 }
             }
-            if (!rule.keepKeptFlagColumn.empty() && column.columnName == rule.flagOwnerColumn) {
+            if (clearsFlag) {
                 const std::string flag = Quote(rule.keepKeptFlagColumn);
-                const bool keptHasFlag = Count(
-                    transaction,
-                    "SELECT count(*) FROM " + table + " WHERE " + personColumn +
-                        " = $1::bigint AND " + flag + " IS TRUE",
-                    { kept }) > 0;
                 if (keptHasFlag) {
                     if (apply) {
                         change.flagsCleared = Count(
@@ -356,13 +386,16 @@ MergeResult PersonMergeHelper::Plan(
                             { duplicate });
                     } else {
                         // What is left of the duplicate's rows once the ones the
-                        // kept account already has are dropped.
-                        change.flagsCleared = Count(
-                            transaction,
-                            "SELECT count(*) FROM " + table + " AS d WHERE d." + personColumn +
-                                " = $2::bigint AND d." + flag + " IS TRUE" +
-                                (conflict.empty() ? "" : " AND NOT (" + conflict + ")"),
-                            { kept, duplicate });
+                        // kept account already has are dropped. With nothing to
+                        // drop the query has no use for the kept account, and a
+                        // parameter a query never names has no type for the
+                        // database to infer.
+                        const std::string flagged = "SELECT count(*) FROM " + table + " AS d WHERE d." +
+                            personColumn + (conflict.empty() ? " = $1::bigint" : " = $2::bigint") +
+                            " AND d." + flag + " IS TRUE";
+                        change.flagsCleared = conflict.empty()
+                            ? Count(transaction, flagged, { duplicate })
+                            : Count(transaction, flagged + " AND NOT (" + conflict + ")", { kept, duplicate });
                     }
                 }
             }

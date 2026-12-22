@@ -641,6 +641,49 @@ namespace DbMeta {
                 });
         }
 
+        TEST(DatabaseMetadataTest, ListUniqueIndexesGivesTheWhereClauseAndWhetherThereIsAnExpression)
+        {
+            TestDatabaseUtil testDatabaseUtil;
+            testDatabaseUtil.RunInTransaction("ListUniqueIndexesPredicate", [&](Transaction& transaction) {
+                MakePeopleTable(transaction, testDatabaseUtil);
+                MakeOrdersTable(transaction, testDatabaseUtil);
+                transaction.RunSqlStatement(
+                    "CREATE UNIQUE INDEX test_orders_partial ON test_orders (parent_person_id) WHERE amount > 5");
+                transaction.RunSqlStatement(
+                    "CREATE UNIQUE INDEX test_orders_expression ON test_orders (lower(item))");
+                transaction.RunSqlStatement(
+                    "CREATE UNIQUE INDEX test_orders_both ON test_orders (lower(item)) WHERE amount > 7");
+
+                int plainWithNoClause = 0;
+                bool foundPartial = false;
+                bool foundExpression = false;
+                bool foundBoth = false;
+                for (const UniqueIndexInfo& index : ListUniqueIndexes(transaction, "test_orders")) {
+                    if (index.plain) {
+                        EXPECT_TRUE(index.predicate.empty());
+                        EXPECT_FALSE(index.hasExpression);
+                        ++plainWithNoClause;
+                    } else if (index.columns == StringArray{ "parent_person_id" }) {
+                        foundPartial = true;
+                        EXPECT_THAT(index.predicate, ::testing::HasSubstr("amount"));
+                        EXPECT_THAT(index.predicate, ::testing::HasSubstr("5"));
+                        EXPECT_FALSE(index.hasExpression);
+                    } else if (index.predicate.empty()) {
+                        foundExpression = true;
+                        EXPECT_TRUE(index.hasExpression);
+                    } else {
+                        foundBoth = true;
+                        EXPECT_TRUE(index.hasExpression);
+                        EXPECT_THAT(index.predicate, ::testing::HasSubstr("7"));
+                    }
+                }
+                EXPECT_GE(plainWithNoClause, 1);
+                EXPECT_TRUE(foundPartial);
+                EXPECT_TRUE(foundExpression);
+                EXPECT_TRUE(foundBoth);
+                });
+        }
+
         TEST(DatabaseMetadataTest, ListUniqueIndexesLeavesOutTheIncludedColumnsOfACoveringIndex)
         {
             TestDatabaseUtil testDatabaseUtil;

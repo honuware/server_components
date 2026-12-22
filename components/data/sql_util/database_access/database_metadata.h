@@ -102,6 +102,13 @@ namespace DbMeta {
         // holds only for some rows, or for something other than the columns
         // themselves, so equal column values don't tell whether two rows clash.
         bool plain = true;
+        // The index's WHERE clause as the database prints it (column names
+        // unqualified), or empty when it has none. Two rows can clash under
+        // the index only when both satisfy it.
+        std::string predicate;
+        // True when the index has an expression among its keys. Its clash
+        // can't be put in terms of the columns, with or without a predicate.
+        bool hasExpression = false;
     };
 
     // Every unique index of the table.

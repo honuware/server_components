@@ -401,6 +401,8 @@ ORDER BY child.relname, child_column.attname
     constexpr std::string_view kListUniqueIndexesSql = R"SQL(
 SELECT idx.indexrelid::text AS index_id,
        (idx.indpred IS NULL AND idx.indexprs IS NULL)::text AS is_plain,
+       (idx.indexprs IS NOT NULL)::text AS has_expression,
+       COALESCE(pg_get_expr(idx.indpred, idx.indrelid), '') AS predicate,
        col.attname::text AS column_name
 FROM pg_index AS idx
   CROSS JOIN LATERAL unnest(idx.indkey) WITH ORDINALITY AS index_key(attnum, key_position)
@@ -424,6 +426,8 @@ ORDER BY idx.indexrelid, index_key.key_position
                 currentIndexId = row.at("index_id");
                 result.push_back(UniqueIndexInfo{});
                 result.back().plain = row.at("is_plain") == "true";
+                result.back().hasExpression = row.at("has_expression") == "true";
+                result.back().predicate = row.at("predicate");
             }
             auto column = row.find("column_name");
             if (column != row.end() && !column->second.empty()) {
