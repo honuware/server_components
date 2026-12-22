@@ -86,15 +86,15 @@ public:
         std::string_view tokenHash,
         int64_t expiresAtUs);
 
-    // Counts one presented link against the person's row. A single
-    // conditional UPDATE: it matches only a row that has not expired and has
-    // had fewer than `attemptLimit` attempts, and returns the row as it is
-    // after the increment (token_hash included, for the caller to compare).
-    // Empty when nothing matched: no row, an expired one, or one out of tries.
-    KeyValueTable IncrementAttempts(
+    // The person's row if it has not expired (token_hash included, for the
+    // caller to compare), locked FOR UPDATE until the transaction ends, so two
+    // presentations of one link can't both use it. Empty when there is no
+    // row or it has expired. Reading it counts nothing: the confirmation
+    // endpoint is public, and a count anyone could run up would let a
+    // stranger who knows the member's address spend their link.
+    KeyValueTable LockLiveForPerson(
         Transaction& transaction,
-        int64_t personId,
-        int64_t attemptLimit);
+        int64_t personId);
 
     void DeleteForPerson(Transaction& transaction, int64_t personId);
 

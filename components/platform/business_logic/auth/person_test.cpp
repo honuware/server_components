@@ -174,10 +174,10 @@ TEST(PersonHelperTest, VerifyPersonEmailOnAVerifiedAccountLeavesItsPendingChange
         EXPECT_THROW(helper.VerifyPersonEmail(transaction, secrets, info.email, someSecret),
                      std::runtime_error);
 
-        KeyValueTable row = emailVerifications.IncrementAttempts(transaction, id, 5);
-        ASSERT_FALSE(row.empty());
-        EXPECT_EQ(row.at(std::string(DbSchema::kEmailVerificationsAttempts)), "1")
-            << "the activation attempt claimed none of the pending change's tries";
+        KeyValueTable row = emailVerifications.LockLiveForPerson(transaction, id);
+        ASSERT_FALSE(row.empty()) << "the activation attempt left the pending change alone";
+        EXPECT_EQ(row.at(std::string(DbSchema::kEmailVerificationsTokenHash)),
+                  "pending-change-hash");
         EXPECT_TRUE(helper.IsPerson(transaction, info.email));
         });
 }

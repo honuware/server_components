@@ -21,13 +21,14 @@ constexpr const char* kSelectAttemptsOverSql =
     "SELECT id FROM email_verifications "
     "WHERE attempts > $1 ORDER BY id ASC";
 
-constexpr const char* kIncrementAttemptsSql =
-    "UPDATE email_verifications "
-    "SET attempts = attempts + 1 "
+// FOR UPDATE: a second presentation of the same link waits for the first to
+// commit, then finds the row gone.
+constexpr const char* kLockLiveForPersonSql =
+    "SELECT id, person_id, token_hash, expires_at, attempts "
+    "FROM email_verifications "
     "WHERE person_id = $1 "
-    "  AND attempts < $2::int "
     "  AND expires_at > now_us() "
-    "RETURNING id, person_id, token_hash, expires_at, attempts";
+    "FOR UPDATE";
 } // namespace
 
 EmailVerifications::EmailVerifications(
@@ -304,14 +305,12 @@ int64_t EmailVerifications::ReplaceForPerson(
         kv);
 }
 
-KeyValueTable EmailVerifications::IncrementAttempts(
+KeyValueTable EmailVerifications::LockLiveForPerson(
     Transaction& transaction,
-    int64_t personId,
-    int64_t attemptLimit) {
+    int64_t personId) {
     KeyValueTableArray rows = transaction.RunSqlStatementReturningKeyValueTableArray(
-        kIncrementAttemptsSql,
-        StringFromInt(personId),
-        StringFromInt(attemptLimit));
+        kLockLiveForPersonSql,
+        StringFromInt(personId));
     if (rows.empty()) {
         return {};
     }

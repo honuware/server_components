@@ -215,22 +215,16 @@ EmailChangeConfirmResult EmailChangeHelper::ConfirmChange(
         return result;
     }
 
-    // Claim an attempt BEFORE comparing, so every presented link counts,
-    // right or wrong; an expired link, or one out of tries, claims nothing.
+    // A wrong link touches nothing. Anyone can post here knowing only the
+    // member's address, so a count of wrong tries (with a cap that deleted
+    // the row) let a stranger spend the member's link. The secret is 32
+    // random bytes: it can't be guessed, so there is nothing to count.
     const std::string presentedHash = HashLink(secret, wanted);
-    KeyValueTable link = pendingChanges_.IncrementAttempts(
-        transaction, personId, kAttemptLimit);
-    if (link.empty()) {
-        return result;
-    }
-    if (presentedHash.empty() ||
+    KeyValueTable link = pendingChanges_.LockLiveForPerson(transaction, personId);
+    if (link.empty() || presentedHash.empty() ||
         !AuthHelper::ConstantTimeEqual(
             ReadColumn(link, DbSchema::kEmailVerificationsTokenHash),
             presentedHash)) {
-        if (std::stoll(ReadColumn(link, DbSchema::kEmailVerificationsAttempts))
-                >= kAttemptLimit) {
-            pendingChanges_.DeleteForPerson(transaction, personId);
-        }
         return result;
     }
 

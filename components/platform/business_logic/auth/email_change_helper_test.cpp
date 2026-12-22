@@ -138,7 +138,7 @@ TEST(EmailChangeHelperTest, ARequestNeedsTheRightCurrentPassword) {
 
         EXPECT_TRUE(mail->GetMessages().empty());
         TableHelpers::EmailVerifications rows(testDb.GetDatabaseHelper(), nullptr);
-        EXPECT_TRUE(rows.IncrementAttempts(tx, personId, 5).empty()) << "no link was stored";
+        EXPECT_TRUE(rows.LockLiveForPerson(tx, personId).empty()) << "no link was stored";
         EXPECT_EQ(EmailOf(tx, testDb, personId), std::string(kOldEmail));
     });
 }
@@ -269,19 +269,26 @@ TEST(EmailChangeHelperTest, ALinkCanNotBePointedAtAnotherAddress) {
     });
 }
 
-TEST(EmailChangeHelperTest, TheFifthWrongTryKillsTheLink) {
+// Review finding 1: the confirmation endpoint is public, so a stranger who
+// knows only the member's address can post as many wrong links as they like.
+// None of them may spend the member's real one.
+TEST(EmailChangeHelperTest, WrongLinksFromAStrangerDoNotSpendTheMembersLink) {
     TestDatabaseUtil testDb;
-    testDb.RunInTransaction("EmailChangeAttempts", [&](Transaction& tx) {
+    testDb.RunInTransaction("EmailChangeStranger", [&](Transaction& tx) {
         auto secrets = MakeSecrets();
         const int64_t personId = AddVerifiedPerson(tx, testDb, kOldEmail);
         const std::string secret = RequestAndReadSecret(tx, testDb, secrets, personId);
 
-        for (int64_t i = 0; i < EmailChangeHelper::kAttemptLimit; ++i) {
-            EXPECT_EQ(Confirm(tx, testDb, secrets, "AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA").outcome,
+        for (int i = 0; i < 20; ++i) {
+            EXPECT_EQ(Confirm(tx, testDb, secrets, "AAAA", "mallory@example.net").outcome,
+                      ConfirmOutcome::InvalidLink);
+            EXPECT_EQ(Confirm(tx, testDb, secrets,
+                              "AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA").outcome,
                       ConfirmOutcome::InvalidLink);
         }
-        EXPECT_EQ(Confirm(tx, testDb, secrets, secret).outcome, ConfirmOutcome::InvalidLink);
         EXPECT_EQ(EmailOf(tx, testDb, personId), std::string(kOldEmail));
+        EXPECT_EQ(Confirm(tx, testDb, secrets, secret).outcome, ConfirmOutcome::Changed);
+        EXPECT_EQ(EmailOf(tx, testDb, personId), std::string(kNewEmail));
     });
 }
 

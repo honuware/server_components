@@ -766,43 +766,41 @@ TEST(EmailVerifactionsTest, ReplaceForPersonKillsTheEarlierRowOnly) {
         EXPECT_NE(first, second);
         EXPECT_THROW(emailVerifications.GetEmailVerificationInfo(transaction, first),
                      std::runtime_error);
-        KeyValueTable row = emailVerifications.IncrementAttempts(transaction, personId, 5);
+        KeyValueTable row = emailVerifications.LockLiveForPerson(transaction, personId);
         EXPECT_EQ(row.at(std::string(DbSchema::kEmailVerificationsTokenHash)), "second-hash");
-        KeyValueTable other = emailVerifications.IncrementAttempts(transaction, otherId, 5);
+        KeyValueTable other = emailVerifications.LockLiveForPerson(transaction, otherId);
         EXPECT_EQ(other.at(std::string(DbSchema::kEmailVerificationsTokenHash)), "other-hash");
     });
 }
 
-TEST(EmailVerifactionsTest, IncrementAttemptsCountsUpToTheLimit) {
+TEST(EmailVerifactionsTest, LockLiveForPersonReturnsTheRowAndCountsNothing) {
     TestDatabaseUtil testDb;
-    testDb.RunInTransaction("EmailChangeIncrement", [&](Transaction& transaction) {
+    testDb.RunInTransaction("EmailChangeLock", [&](Transaction& transaction) {
         int personId = AddTestPerson(transaction, testDb, "change_count@example.com");
         EmailVerifications emailVerifications(testDb.GetDatabaseHelper(), nullptr);
         emailVerifications.ReplaceForPerson(
             transaction, personId, "hash", NowUs(transaction) + kHourUs);
 
-        KeyValueTable first = emailVerifications.IncrementAttempts(transaction, personId, 2);
-        ASSERT_FALSE(first.empty());
-        EXPECT_EQ(first.at(std::string(DbSchema::kEmailVerificationsAttempts)), "1");
-        KeyValueTable second = emailVerifications.IncrementAttempts(transaction, personId, 2);
-        ASSERT_FALSE(second.empty());
-        EXPECT_EQ(second.at(std::string(DbSchema::kEmailVerificationsAttempts)), "2");
-        EXPECT_TRUE(emailVerifications.IncrementAttempts(transaction, personId, 2).empty())
-            << "out of tries";
+        for (int i = 0; i < 10; ++i) {
+            KeyValueTable row = emailVerifications.LockLiveForPerson(transaction, personId);
+            ASSERT_FALSE(row.empty());
+            EXPECT_EQ(row.at(std::string(DbSchema::kEmailVerificationsTokenHash)), "hash");
+            EXPECT_EQ(row.at(std::string(DbSchema::kEmailVerificationsAttempts)), "0");
+        }
     });
 }
 
-TEST(EmailVerifactionsTest, IncrementAttemptsIgnoresAnExpiredOrMissingRow) {
+TEST(EmailVerifactionsTest, LockLiveForPersonIgnoresAnExpiredOrMissingRow) {
     TestDatabaseUtil testDb;
-    testDb.RunInTransaction("EmailChangeIncrementExpired", [&](Transaction& transaction) {
+    testDb.RunInTransaction("EmailChangeLockExpired", [&](Transaction& transaction) {
         int personId = AddTestPerson(transaction, testDb, "change_late@example.com");
         int noRowId = AddTestPerson(transaction, testDb, "change_none@example.com");
         EmailVerifications emailVerifications(testDb.GetDatabaseHelper(), nullptr);
         emailVerifications.ReplaceForPerson(
             transaction, personId, "hash", NowUs(transaction) - 1);
 
-        EXPECT_TRUE(emailVerifications.IncrementAttempts(transaction, personId, 5).empty());
-        EXPECT_TRUE(emailVerifications.IncrementAttempts(transaction, noRowId, 5).empty());
+        EXPECT_TRUE(emailVerifications.LockLiveForPerson(transaction, personId).empty());
+        EXPECT_TRUE(emailVerifications.LockLiveForPerson(transaction, noRowId).empty());
     });
 }
 
@@ -818,8 +816,8 @@ TEST(EmailVerifactionsTest, DeleteForPersonRemovesOnlyThatPersonsRow) {
 
         emailVerifications.DeleteForPerson(transaction, personId);
 
-        EXPECT_TRUE(emailVerifications.IncrementAttempts(transaction, personId, 5).empty());
-        EXPECT_FALSE(emailVerifications.IncrementAttempts(transaction, otherId, 5).empty());
+        EXPECT_TRUE(emailVerifications.LockLiveForPerson(transaction, personId).empty());
+        EXPECT_FALSE(emailVerifications.LockLiveForPerson(transaction, otherId).empty());
     });
 }
 

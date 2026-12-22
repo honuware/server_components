@@ -33,8 +33,8 @@ enum class EmailChangeRequestOutcome {
 };
 
 // How ConfirmChange ended. Every way a link can be bad — no such account, no
-// link, a wrong secret or new address, an expired link, one out of tries — is
-// the single InvalidLink.
+// link, a wrong secret or new address, an expired link — is the single
+// InvalidLink.
 enum class EmailChangeConfirmOutcome {
     Changed,
     InvalidLink,
@@ -62,11 +62,12 @@ struct EmailChangeConfirmResult {
 //     verified person has no other). The new address is not stored: it
 //     travels in the link, and the stored hash is over the link's secret AND
 //     the new address, so a link can't be pointed at another address;
-//   - a link lasts kLinkTtlHours, a new request replaces it, and every wrong
-//     link counts, the kAttemptLimit-th deleting it.
+//   - a link lasts kLinkTtlHours and a new request replaces it. Wrong links
+//     are not counted: the confirmation endpoint is public, and a cap anyone
+//     could reach would let a stranger spend the member's link. The 32-byte
+//     secret is what stops guessing.
 class EmailChangeHelper {
 public:
-    static constexpr int64_t kAttemptLimit = 5;
     static constexpr int64_t kLinkTtlHours = 24;
 
     EmailChangeHelper(DatabaseHelper databaseHelper);
