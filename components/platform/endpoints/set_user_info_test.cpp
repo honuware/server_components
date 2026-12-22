@@ -47,7 +47,7 @@ int64_t SignIn(
 crow::response Post(
     EndpointTestHelper& endpointHelper, const std::string& url, Json::JsonObject body) {
     crow::request req;
-    req.method = crow::HTTPMethod::POST;
+    req.method = crow::HTTPMethod::Post;
     req.url = url;
     req.body = Json::Value(std::move(body)).ToString();
     crow::response resp;
