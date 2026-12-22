@@ -38,6 +38,10 @@ struct Fixture {
     TableHelpers::ExternalLoginCodes codes;
     PersonHelper personHelper;
     int counter = 0;
+    // The browser the codes are made for, and the one Finish is called from:
+    // the same, unless a test changes `browserBinding` to be another browser.
+    std::string startingBrowser = NewBrowserBinding();
+    std::string browserBinding = startingBrowser;
 
     Fixture(TestDatabaseUtil& db, Transaction& txn)
         : testDb(db), transaction(txn),
@@ -76,7 +80,9 @@ struct Fixture {
         identity.emailVerified = emailVerified;
         identity.firstName = first;
         identity.lastName = last;
-        codes.AddCode(transaction, HashExternalLoginCode(code), identity, site, NowUs() + lifetimeUs);
+        codes.AddCode(transaction,
+                      HashExternalLoginCode(code, HashBrowserBinding(startingBrowser)),
+                      identity, site, NowUs() + lifetimeUs);
         return code;
     }
 
@@ -87,6 +93,7 @@ struct Fixture {
         ExternalSignInRequest request;
         request.code = code;
         request.siteKey = site;
+        request.browserBinding = browserBinding;
         request.password = password;
         request.firstName = first;
         request.lastName = last;
@@ -94,7 +101,9 @@ struct Fixture {
     }
 
     bool CodeIsLive(const std::string& code) {
-        return !codes.FindLive(transaction, HashExternalLoginCode(code), kSite).empty();
+        return !codes.FindLive(
+            transaction, HashExternalLoginCode(code, HashBrowserBinding(startingBrowser)),
+            kSite).empty();
     }
 
     int64_t LinkCount(int64_t personId) { return logins.CountForPerson(transaction, personId); }
@@ -141,6 +150,53 @@ TEST(ExternalLoginLinkerTest, ACodeIsInvalidOnAnotherSite) {
         EXPECT_EQ(f.Finish(code, "", "", "", nullptr, "site-b").outcome, Outcome::InvalidCode);
         EXPECT_TRUE(f.CodeIsLive(code)) << "still good on its own site";
         EXPECT_EQ(f.Finish(code).outcome, Outcome::SignedIn);
+    });
+}
+
+// The crafted-link attack: someone starts a Microsoft sign-in with an
+// identity whose address is a member's, and sends the member the code. The
+// member's browser didn't start that sign-in, so the code isn't found there:
+// no password step, and no link, whatever password arrives.
+TEST(ExternalLoginLinkerTest, ACodeFromAnotherBrowserIsInvalidBeforeAnyPasswordIsChecked) {
+    WithFixture("LinkerOtherBrowserPassword", [](Fixture& f) {
+        const int64_t personId = f.AddPerson("alice@example.com");
+        const std::string code = f.MakeCode("microsoft", "tid.attacker", "alice@example.com", false);
+
+        f.browserBinding = NewBrowserBinding();
+        EXPECT_EQ(f.Finish(code).outcome, Outcome::InvalidCode) << "no password step";
+        EXPECT_EQ(f.Finish(code, "right-password").outcome, Outcome::InvalidCode);
+        EXPECT_EQ(f.Finish(code, "not-the-password").outcome, Outcome::InvalidCode);
+        EXPECT_EQ(f.LinkCount(personId), 0);
+        EXPECT_EQ(f.people.GetPersonById(f.transaction, personId)
+                      .at(std::string(DbSchema::kPeopleFailedLoginAttempts)), "0")
+            << "the password was never checked";
+
+        f.browserBinding = "";
+        EXPECT_EQ(f.Finish(code, "right-password").outcome, Outcome::InvalidCode)
+            << "a browser with no binding at all";
+        EXPECT_EQ(f.LinkCount(personId), 0);
+
+        // The code is untouched, and still the starting browser's.
+        EXPECT_TRUE(f.CodeIsLive(code));
+        f.browserBinding = f.startingBrowser;
+        EXPECT_EQ(f.Finish(code).outcome, Outcome::PasswordRequired);
+    });
+}
+
+// The login-CSRF variant: a code for an identity already linked to the
+// sender's own account would sign the opener's browser in as the sender.
+TEST(ExternalLoginLinkerTest, ACodeForAnExistingLinkFromAnotherBrowserSignsNoOneIn) {
+    WithFixture("LinkerOtherBrowserLink", [](Fixture& f) {
+        const int64_t personId = f.AddPerson("mallory@example.com");
+        f.logins.AddLink(f.transaction, personId, "microsoft", "tid.mallory", "mallory@example.com");
+        const std::string code = f.MakeCode("microsoft", "tid.mallory", "mallory@example.com", false);
+
+        f.browserBinding = NewBrowserBinding();
+        ExternalSignInResult result = f.Finish(code);
+
+        EXPECT_EQ(result.outcome, Outcome::InvalidCode);
+        EXPECT_EQ(result.personId, 0);
+        EXPECT_TRUE(f.CodeIsLive(code));
     });
 }
 
@@ -510,9 +566,36 @@ TEST(ExternalLoginLinkerTest, HasPasswordIsTrueOnlyForAnAccountWithOne) {
 }
 
 TEST(ExternalLoginLinkerTest, TheCodeHashIsStableAndHidesTheCode) {
-    EXPECT_EQ(HashExternalLoginCode("abc"), HashExternalLoginCode("abc"));
-    EXPECT_NE(HashExternalLoginCode("abc"), HashExternalLoginCode("abd"));
-    EXPECT_THAT(HashExternalLoginCode("abc"), ::testing::Not(HasSubstr("abc")));
+    const std::string binding = HashBrowserBinding(NewBrowserBinding());
+    EXPECT_EQ(HashExternalLoginCode("abc", binding), HashExternalLoginCode("abc", binding));
+    EXPECT_NE(HashExternalLoginCode("abc", binding), HashExternalLoginCode("abd", binding));
+    EXPECT_THAT(HashExternalLoginCode("abc", binding), ::testing::Not(HasSubstr("abc")));
+    EXPECT_THAT(HashExternalLoginCode("abc", binding), ::testing::Not(HasSubstr(binding)));
+}
+
+TEST(ExternalLoginLinkerTest, TheCodeHashDependsOnTheBrowserBinding) {
+    const std::string one = HashBrowserBinding(NewBrowserBinding());
+    const std::string other = HashBrowserBinding(NewBrowserBinding());
+    EXPECT_NE(HashExternalLoginCode("abc", one), HashExternalLoginCode("abc", other));
+    EXPECT_NE(HashExternalLoginCode("abc", one), HashExternalLoginCode("abc", ""));
+}
+
+TEST(ExternalLoginLinkerTest, ABrowserBindingIsRandomAndWellFormedAndSoIsItsHash) {
+    const std::string one = NewBrowserBinding();
+    const std::string other = NewBrowserBinding();
+    EXPECT_NE(one, other);
+    EXPECT_EQ(one.size(), 43u);
+    EXPECT_TRUE(IsWellFormedBrowserBinding(one));
+    EXPECT_TRUE(IsWellFormedBrowserBinding(HashBrowserBinding(one)));
+    EXPECT_EQ(HashBrowserBinding(one), HashBrowserBinding(one));
+    EXPECT_NE(HashBrowserBinding(one), HashBrowserBinding(other));
+    EXPECT_NE(HashBrowserBinding(one), one);
+
+    EXPECT_FALSE(IsWellFormedBrowserBinding(""));
+    EXPECT_FALSE(IsWellFormedBrowserBinding(one.substr(1)));
+    EXPECT_FALSE(IsWellFormedBrowserBinding(one + "A"));
+    EXPECT_FALSE(IsWellFormedBrowserBinding("=" + one.substr(1)));
+    EXPECT_FALSE(IsWellFormedBrowserBinding("." + one.substr(1)));
 }
 
 }  // namespace

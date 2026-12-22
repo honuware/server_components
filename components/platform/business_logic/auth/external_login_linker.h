@@ -51,6 +51,9 @@ struct ExternalSignInRequest {
     std::string code;
     // The studio's own site, which the code must have been made for.
     std::string siteKey;
+    // The value of the browser's binding cookie (empty when it has none): the
+    // code works only alongside the value its sign-in was started with.
+    std::string browserBinding;
     // The password step, for an existing account (PasswordRequired).
     std::string password;
     // The name step, for a new account (NameRequired).
@@ -72,9 +75,25 @@ struct ExternalSignInResult {
     bool linkedNow = false;
 };
 
-// The hash a code is stored under (external_login_codes.code_hash): the
-// shared sign-in address stores it, and Finish looks it up by it.
-std::string HashExternalLoginCode(std::string_view code);
+// The browser a sign-in was started in. A one-time code must work only there:
+// otherwise whoever started a sign-in can send its code to someone else as a
+// link, and the code's identity is linked to (or signed into) the account of
+// whoever opens it. So before the person is sent to the shared address, the
+// studio puts a random value in an HttpOnly cookie on its own address
+// (NewBrowserBinding), and only the value's hash goes to the shared address,
+// which carries it through its state cookie and stores the code under the
+// code and the hash together. The studio's finish hashes its own cookie's
+// value to find the code: from another browser there is no such code.
+//
+// The value and its hash are both 32 bytes, base64url: 43 characters.
+std::string NewBrowserBinding();
+bool IsWellFormedBrowserBinding(std::string_view text);
+std::string HashBrowserBinding(std::string_view binding);
+
+// The hash a code is stored under (external_login_codes.code_hash), from the
+// code and the hash of the browser binding it was started with: the shared
+// sign-in address stores it, and Finish looks it up by it.
+std::string HashExternalLoginCode(std::string_view code, std::string_view browserBindingHash);
 
 // An app's say over who may sign in at all: a deactivated account, say. True
 // means the person may. Null means everyone may.
@@ -99,6 +118,8 @@ public:
 
     // Finishes a sign-in from its one-time code. All in the caller's
     // transaction. `mail` may be null (the verification mail is then not sent).
+    // A code with no browser binding, or another browser's, is InvalidCode,
+    // before anything else is looked at.
     ExternalSignInResult Finish(
         Transaction& transaction,
         Secrets::SecretsHelperPtr secrets,

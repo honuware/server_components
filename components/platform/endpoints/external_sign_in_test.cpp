@@ -95,7 +95,50 @@ struct Fixture {
                     Json::Value(body).ToString(), site, ip);
     }
 
-    // A one-time code in the default (fixed) site's database.
+    // The studio's bind step in this jar: sets the binding cookie, and gives
+    // the hash start is sent.
+    std::string Bind(const std::string& site = "") {
+        crow::response resp = Send(crow::HTTPMethod::Get, "/api/external_sign_in/bind", "", "", site);
+        EXPECT_EQ(resp.code, 200) << resp.body;
+        const Json::Value* binding = nullptr;
+        const Json::Value body = Json::Value::FromText(resp.body);
+        return body.HasChild("binding", &binding) ? binding->Get<std::string>() : "";
+    }
+
+    std::string BindingCookie() {
+        auto& cookies = helper.GetCookieManagerTest()->GetCookies();
+        auto found = cookies.find(Auth::ExternalSignInHelper::kBrowserBindingCookieName);
+        return found == cookies.end() ? "" : found->second;
+    }
+
+    // Puts a binding cookie in the jar as a browser would send it.
+    void SetBindingCookie(const std::string& value) {
+        helper.GetCookieManagerTest()->SetCookie(
+            Auth::ExternalSignInHelper::kBrowserBindingCookieName, value, Auth::CookieProperties{});
+    }
+
+    // Bind, start and the stand-in provider, then return: the code the
+    // browser is sent to the studio with, as the jar was when it started.
+    std::string SignInAtTheProvider(const std::string& provider, const Auth::StandInIdentity& identity) {
+        const std::string binding = Bind(kStudioSite);
+        crow::response start = Send(
+            crow::HTTPMethod::Get, "/api/external_sign_in/start",
+            "?provider=" + provider + "&site=" + kStudioSite + "&binding=" + binding, "", kPlatformSite);
+        EXPECT_EQ(start.code, 302) << start.body;
+        const std::string toProvider = start.get_header_value("Location");
+        const std::string back = standIn->Complete(
+            provider, Auth::ParseFormEncoded(toProvider.substr(toProvider.find('?') + 1)), identity);
+        const auto returned = Auth::ParseFormEncoded(back.substr(back.find('?') + 1));
+        crow::response ret = Send(
+            crow::HTTPMethod::Get, "/api/external_sign_in/return",
+            "?code=" + returned.at("code") + "&state=" + returned.at("state"), "", kPlatformSite);
+        EXPECT_EQ(ret.code, 302) << ret.body;
+        const std::string toStudio = ret.get_header_value("Location");
+        return Auth::ParseFormEncoded(toStudio.substr(toStudio.find('?') + 1))["code"];
+    }
+
+    // A one-time code in the default (fixed) site's database, for the browser
+    // this jar is (it gives the jar a binding first, when it has none yet).
     std::string AddCode(const std::string& provider, const std::string& subject,
                         const std::string& email, bool verified,
                         const std::string& site = std::string(EndpointTestHelper::kDefaultTestSiteKey)) {
@@ -110,8 +153,10 @@ struct Fixture {
         identity.lastName = "Lee";
         TableHelpers::ExternalLoginCodes codes(testDb.GetDatabaseHelper());
         const int64_t now = std::stoll(transaction.RunSqlStatementReturningOneValue("SELECT now_us()"));
-        codes.AddCode(transaction, Auth::HashExternalLoginCode(code), identity, site,
-                      now + 5LL * 60LL * 1000000LL);
+        if (BindingCookie().empty()) SetBindingCookie(Auth::NewBrowserBinding());
+        codes.AddCode(transaction,
+                      Auth::HashExternalLoginCode(code, Auth::HashBrowserBinding(BindingCookie())),
+                      identity, site, now + 5LL * 60LL * 1000000LL);
         return code;
     }
 
@@ -166,10 +211,12 @@ TEST(ExternalSignInEndpointTest, SigningUpWithGoogleThenSigningInAgainAcrossTheS
         f.UseTwoSites();
         auto cookieJar = f.helper.GetCookieManagerTest();
 
-        // 1. The studio's page sends the person to the shared address.
+        // 1. The studio's page ties the sign-in to this browser, and sends
+        // the person to the shared address.
+        const std::string binding = f.Bind(kStudioSite);
         crow::response start = f.Send(
             crow::HTTPMethod::Get, "/api/external_sign_in/start",
-            std::string("?provider=google&site=") + kStudioSite, "", kPlatformSite);
+            std::string("?provider=google&site=") + kStudioSite + "&binding=" + binding, "", kPlatformSite);
         ASSERT_EQ(start.code, 302);
         const std::string toProvider = start.get_header_value("Location");
         EXPECT_THAT(toProvider, StartsWith(std::string(kAddress) + "/api/stand_in_idp/google/authorize?"));
@@ -226,7 +273,8 @@ TEST(ExternalSignInEndpointTest, SigningUpWithGoogleThenSigningInAgainAcrossTheS
         EXPECT_FALSE(f.SignedIn());
         crow::response start2 = f.Send(
             crow::HTTPMethod::Get, "/api/external_sign_in/start",
-            std::string("?provider=google&site=") + kStudioSite, "", kPlatformSite);
+            std::string("?provider=google&site=") + kStudioSite + "&binding=" + f.Bind(kStudioSite),
+            "", kPlatformSite);
         ASSERT_EQ(start2.code, 302);
         const std::string toProvider2 = start2.get_header_value("Location");
         const std::string back2 = f.standIn->Complete(
@@ -259,6 +307,108 @@ TEST(ExternalSignInEndpointTest, ACodeMadeForOneStudioDoesNotWorkOnAnother) {
     });
 }
 
+// ---- the browser binding ---------------------------------------------------
+
+// The security review's S1: someone with their own Microsoft tenant makes a
+// user whose address is a member's, starts a sign-in for the studio, and sends
+// the member the code as a link. The member's browser didn't start it: the
+// finish is refused before any password is asked for or checked, and nothing
+// is linked.
+TEST(ExternalSignInEndpointTest, ACodeStartedInOneBrowserIsRefusedInAnother) {
+    WithFixture("ExternalOtherBrowser", [](Fixture& f) {
+        f.UseTwoSites();
+        const int64_t memberId = f.AddPerson("member@example.com");
+        auto jar = f.helper.GetCookieManagerTest();
+
+        // The attacker's browser.
+        Auth::StandInIdentity attacker;
+        attacker.email = "member@example.com";
+        attacker.subject = "attacker-object-id";
+        attacker.tenantId = "0b5e1c2d-3a4f-4b6c-8d7e-9f0a1b2c3d4e";
+        attacker.firstName = "Mal";
+        attacker.lastName = "Lory";
+        const std::string code = f.SignInAtTheProvider("microsoft", attacker);
+        ASSERT_FALSE(code.empty());
+        const std::string attackersBinding = f.BindingCookie();
+        ASSERT_FALSE(attackersBinding.empty());
+
+        // The member's browser: a fresh jar, then one with its own binding.
+        jar->ClearCookies();
+        for (bool ownBinding : { false, true }) {
+            if (ownBinding) f.Bind(kStudioSite);
+            crow::response ask = f.Finish(Body({ {"code", Json::Value(code)} }), kStudioSite);
+            EXPECT_EQ(ask.code, 400) << ask.body;
+            EXPECT_THAT(ask.body, ::testing::Not(HasSubstr("member@example.com")));
+            EXPECT_THAT(ask.body, ::testing::Not(HasSubstr("password_required")));
+
+            crow::response withPassword = f.Finish(Body({
+                {"code", Json::Value(code)},
+                {"password", Json::Value("right-password")} }), kStudioSite);
+            EXPECT_EQ(withPassword.code, 400) << withPassword.body;
+            EXPECT_FALSE(f.SignedIn());
+        }
+        EXPECT_EQ(std::stoll(f.transaction.RunSqlStatementReturningOneValue(
+                      "SELECT count(*) FROM person_external_logins")), 0);
+        EXPECT_EQ(TableHelpers::PersonExternalLogins(f.testDb.GetDatabaseHelper())
+                      .CountForPerson(f.transaction, memberId), 0);
+
+        // Only the browser that started it gets as far as the password step.
+        jar->ClearCookies();
+        f.SetBindingCookie(attackersBinding);
+        crow::response own = f.Finish(Body({ {"code", Json::Value(code)} }), kStudioSite);
+        ASSERT_EQ(own.code, 200) << own.body;
+        EXPECT_EQ(StringIn(BodyOf(own), "status"), "password_required");
+    });
+}
+
+// The login-CSRF variant: a code for an identity already linked to the
+// sender's own account, opened in someone else's browser, signs it in as no one.
+TEST(ExternalSignInEndpointTest, ACodeForALinkedIdentitySignsNoOtherBrowserIn) {
+    WithFixture("ExternalOtherBrowserLinked", [](Fixture& f) {
+        const int64_t mallory = f.AddPerson("mallory@example.com");
+        TableHelpers::PersonExternalLogins(f.testDb.GetDatabaseHelper())
+            .AddLink(f.transaction, mallory, "microsoft", "tid.mallory", "mallory@example.com");
+        const std::string code = f.AddCode("microsoft", "tid.mallory", "mallory@example.com", false);
+
+        f.helper.GetCookieManagerTest()->ClearCookies();
+        f.Bind();
+        crow::response resp = f.Finish(Body({ {"code", Json::Value(code)} }));
+
+        EXPECT_EQ(resp.code, 400) << resp.body;
+        EXPECT_FALSE(f.SignedIn());
+    });
+}
+
+TEST(ExternalSignInEndpointTest, BindSetsAnHttpOnlyCookieAndAnswersOnlyItsHash) {
+    WithFixture("ExternalBind", [](Fixture& f) {
+        crow::response resp = f.Send(crow::HTTPMethod::Get, "/api/external_sign_in/bind");
+        ASSERT_EQ(resp.code, 200) << resp.body;
+        EXPECT_THAT(resp.get_header_value("Cache-Control"), HasSubstr("no-store"));
+        const std::string value = f.BindingCookie();
+        ASSERT_TRUE(Auth::IsWellFormedBrowserBinding(value));
+        EXPECT_EQ(StringIn(BodyOf(resp), "binding"), Auth::HashBrowserBinding(value));
+        EXPECT_THAT(resp.body, ::testing::Not(HasSubstr(value)));
+        const auto& props = f.helper.GetCookieManagerTest()->GetCookieProperties()
+                                .at(Auth::ExternalSignInHelper::kBrowserBindingCookieName);
+        EXPECT_TRUE(props.httpOnly);
+        EXPECT_EQ(props.sameSite, Auth::CookieSameSitePolicy::Lax);
+        EXPECT_EQ(props.path, "/api/external_sign_in");
+        EXPECT_EQ(props.maxAgeInMicros, Auth::ExternalSignInHelper::kBrowserBindingLifetimeUs);
+
+        // A browser that has one keeps it (a second tab's sign-in doesn't
+        // spoil the first's)...
+        EXPECT_EQ(f.Bind(), Auth::HashBrowserBinding(value));
+        EXPECT_EQ(f.BindingCookie(), value);
+
+        // ...and one whose cookie isn't ours gets a new one.
+        f.SetBindingCookie("chosen-by-someone-else");
+        const std::string fresh = f.Bind();
+        EXPECT_NE(f.BindingCookie(), "chosen-by-someone-else");
+        EXPECT_NE(f.BindingCookie(), value);
+        EXPECT_EQ(fresh, Auth::HashBrowserBinding(f.BindingCookie()));
+    });
+}
+
 // ---- providers -------------------------------------------------------------
 
 TEST(ExternalSignInEndpointTest, ProvidersListsWhatTheSiteHasTurnedOn) {
@@ -287,18 +437,21 @@ TEST(ExternalSignInEndpointTest, StartAnswersTheSameWhateverWasWrong) {
     WithFixture("ExternalStartRefused", [](Fixture& f) {
         f.helper.GetSecretsHelper()->AddSecret(f.transaction, Secrets::kExternalSignIn, "google");
         const std::string site = std::string(EndpointTestHelper::kDefaultTestSiteKey);
+        const std::string binding = "&binding=" + f.Bind();
         for (const std::string& query : {
                  std::string(""),
-                 "?provider=apple&site=" + site,
-                 "?provider=microsoft&site=" + site,   // not turned on
-                 std::string("?provider=google&site=no-such-site") }) {
+                 "?provider=apple&site=" + site + binding,
+                 "?provider=microsoft&site=" + site + binding,   // not turned on
+                 "?provider=google&site=no-such-site" + binding,
+                 "?provider=google&site=" + site,                // no binding
+                 "?provider=google&site=" + site + "&binding=not-a-binding" }) {
             crow::response resp = f.Send(crow::HTTPMethod::Get, "/api/external_sign_in/start", query);
             EXPECT_EQ(resp.code, 400) << query;
             EXPECT_THAT(resp.body, ::testing::Not(HasSubstr("site"))) << "tells nothing about which sites exist";
             EXPECT_TRUE(resp.get_header_value("Location").empty()) << query;
         }
         EXPECT_EQ(f.Send(crow::HTTPMethod::Get, "/api/external_sign_in/start",
-                         "?provider=google&site=" + site).code, 302);
+                         "?provider=google&site=" + site + binding).code, 302);
     });
 }
 
@@ -315,7 +468,7 @@ TEST(ExternalSignInEndpointTest, AProviderErrorSendsThePersonBackToTheStudioWith
     WithFixture("ExternalReturnCancelled", [](Fixture& f) {
         const std::string site = std::string(EndpointTestHelper::kDefaultTestSiteKey);
         crow::response start = f.Send(crow::HTTPMethod::Get, "/api/external_sign_in/start",
-                                      "?provider=google&site=" + site);
+                                      "?provider=google&site=" + site + "&binding=" + f.Bind());
         ASSERT_EQ(start.code, 302);
         const std::string toProvider = start.get_header_value("Location");
         const std::string state =

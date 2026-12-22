@@ -32,6 +32,17 @@ namespace {
 constexpr int64_t kStateCookieMaxAgeMicros =
     Auth::ExternalSignInHelper::kStateLifetimeSeconds * 1000000LL;
 
+// Where the binding cookie goes: bind sets it and finish reads it, both here.
+constexpr const char* kExternalSignInCookiePath = "/api/external_sign_in";
+
+std::string CookieValue(EndpointAuthHelper& endpointAuthHelper, const char* name) {
+    Auth::CookieManagerPtr cookieManager = endpointAuthHelper.GetCookieManager();
+    if (!cookieManager) return "";
+    const auto& cookies = cookieManager->GetCookies();
+    auto found = cookies.find(name);
+    return found == cookies.end() ? "" : found->second;
+}
+
 // The one helper per server. An app registers its own at start-up through
 // WebApp::SetService (tests do, to inject a test HttpClient and the
 // stand-in); without one, a helper that talks to the real providers is made
@@ -161,6 +172,13 @@ public:
                         GetExternalSignInProviders(helper, req, resp);
                     });
                 });
+        CROW_ROUTE(webApp->GetApp(), "/api/external_sign_in/bind")
+            .methods(crow::HTTPMethod::Get)(
+                [=](const crow::request& req, crow::response& resp) {
+                    RunHandler(webApp, req, resp, [&](EndpointAuthHelper& helper) {
+                        BindExternalSignInBrowser(helper, req, resp);
+                    });
+                });
         CROW_ROUTE(webApp->GetApp(), "/api/external_sign_in/start")
             .methods(crow::HTTPMethod::Get)(
                 [=](const crow::request& req, crow::response& resp) {
@@ -204,6 +222,34 @@ void GetExternalSignInProviders(
     WriteJson(resp, 200, { {"providers", Json::Value(list)} });
 }
 
+void BindExternalSignInBrowser(
+    EndpointAuthHelper& endpointAuthHelper,
+    const crow::request&,
+    crow::response& resp) {
+    std::string binding =
+        CookieValue(endpointAuthHelper, Auth::ExternalSignInHelper::kBrowserBindingCookieName);
+    if (!Auth::IsWellFormedBrowserBinding(binding)) {
+        binding = Auth::NewBrowserBinding();
+    }
+    Auth::CookieManagerPtr cookieManager = endpointAuthHelper.GetCookieManager();
+    if (!cookieManager) {
+        resp = ErrorResponse::InternalError("no cookie manager");
+        return;
+    }
+    Auth::CookieProperties cookie;
+    cookie.path = kExternalSignInCookiePath;
+    // Lax: finish is this site's own page posting to it, which Lax allows,
+    // while a POST from another site's page goes without it.
+    cookie.sameSite = Auth::CookieSameSitePolicy::Lax;
+    cookie.httpOnly = true;
+    cookie.secure = Auth::ServerConfig::GetInstance().IsProdMode();
+    cookie.maxAgeInMicros = Auth::ExternalSignInHelper::kBrowserBindingLifetimeUs;
+    cookieManager->SetCookie(
+        Auth::ExternalSignInHelper::kBrowserBindingCookieName, binding, cookie);
+    resp.set_header("Cache-Control", "no-store");
+    WriteJson(resp, 200, { {"binding", Json::Value(Auth::HashBrowserBinding(binding))} });
+}
+
 void StartExternalSignIn(
     EndpointAuthHelper& endpointAuthHelper,
     const crow::request& req,
@@ -212,7 +258,8 @@ void StartExternalSignIn(
         OwnSite(endpointAuthHelper),
         MakeStudioLookup(endpointAuthHelper),
         Query(req, "provider"),
-        Query(req, "site"));
+        Query(req, "site"),
+        Query(req, "binding"));
     if (!start.ok) {
         // Why goes to the log, never to the page: it would tell a stranger
         // which sites exist and what they have turned on.
@@ -303,6 +350,9 @@ void FinishExternalSignIn(
     request.firstName = stringField("first_name");
     request.lastName = stringField("last_name");
     request.siteKey = endpointAuthHelper.GetTenantContext().siteKey;
+    // Only read and passed on: the linker decides what a missing or wrong one means.
+    request.browserBinding =
+        CookieValue(endpointAuthHelper, Auth::ExternalSignInHelper::kBrowserBindingCookieName);
     if (request.code.empty()) {
         resp = ErrorResponse::BadRequest("A code is required.");
         return;
