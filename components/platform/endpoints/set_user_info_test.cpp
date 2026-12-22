@@ -1,5 +1,7 @@
 #include "set_user_info.h"
 
+#include <regex>
+
 #include <gtest/gtest.h>
 #include <gmock/gmock.h>
 
@@ -14,9 +16,61 @@
 #include "util/error_codes.h"
 #include "util/json_value.h"
 #include "util/secrets/secrets_helper_test_util.h"
+#include "util/thread_pool.h"
+#include "util/mail/mail_helper_test_util.h"
+#include "db_schema/auth_events.h"
 
 namespace Endpoints {
 namespace {
+
+// Signs `email` up with `password` and puts its session cookie on the test
+// browser. Returns the person's id.
+int64_t SignIn(
+    Transaction& transaction, TestDatabaseUtil& testDb,
+    EndpointTestHelper& endpointHelper, const Auth::PersonInfo& info,
+    const std::string& password) {
+    auto secrets = endpointHelper.GetSecretsHelper();
+    secrets->AddSecret(transaction, Secrets::kAuthSessionMaxDuractioninMicros,
+        std::to_string(15LL * 60LL * 1000000LL)); // 15 minutes
+    Auth::PersonHelper personHelper(testDb.GetDatabaseHelper());
+    personHelper.CreateFullyValidatedUser(transaction, info, password);
+    std::string sessionToken;
+    EXPECT_TRUE(personHelper.CreateSessionToken(transaction, secrets, info.email, sessionToken));
+    Auth::CookieProperties cp;
+    cp.path = "/";
+    cp.sameSite = Auth::CookieSameSitePolicy::None;
+    endpointHelper.GetCookieManagerTest()->SetCookie("session_token", sessionToken, cp);
+    return std::stoll(transaction.RunSqlStatementReturningOneRow(
+        "SELECT id FROM people WHERE email = $1", info.email).at("id"));
+}
+
+crow::response Post(
+    EndpointTestHelper& endpointHelper, const std::string& url, Json::JsonObject body) {
+    crow::request req;
+    req.method = crow::HTTPMethod::POST;
+    req.url = url;
+    req.body = Json::Value(std::move(body)).ToString();
+    crow::response resp;
+    endpointHelper.GetWebApp().GetApp().handle_full(req, resp);
+    // The confirmation mail is queued on the ThreadPool.
+    ThreadPool::GetInstance().Shutdown();
+    return resp;
+}
+
+Auth::PersonInfo Lookup(Transaction& transaction, TestDatabaseUtil& testDb, int64_t personId) {
+    Auth::PersonHelper personHelper(testDb.GetDatabaseHelper());
+    Auth::PersonInfo info;
+    EXPECT_TRUE(personHelper.LookupPerson(transaction, personId, info))
+        << "still a verified account";
+    return info;
+}
+
+std::string SecretIn(const ::Mail::MailMessage& message) {
+    std::smatch match;
+    const std::string body = message.GetBodyHtml();
+    EXPECT_TRUE(std::regex_search(body, match, std::regex("secret=([A-Za-z0-9_-]+)")));
+    return match.size() > 1 ? match[1].str() : std::string();
+}
 
 TEST(SetUserInfoTest, SetUserInfoBasicSetUserInfo) {
     Auth::ServerConfig::Shutdown();
@@ -25,65 +79,128 @@ TEST(SetUserInfoTest, SetUserInfoBasicSetUserInfo) {
     TestDatabaseUtil testDb;
     testDb.RunInTransaction("SetUserInfoBasicSetUserInfo", [&](Transaction& transaction) {
         EndpointTestHelper endpointHelper(transaction, testDb);
-
-        auto secrets = endpointHelper.GetSecretsHelper();
-        secrets->AddSecret(transaction, Secrets::kAuthSessionMaxDuractioninMicros,
-            std::to_string(15LL * 60LL * 1000000LL)); // 15 minutes
-
-        Auth::PersonHelper personHelper(testDb.GetDatabaseHelper());
-
-        // Create user
         Auth::PersonInfo info{ "info_user@example.com", "First", "Last" };
-        personHelper.CreateFullyValidatedUser(transaction, info, "MyPassword!");
+        const int64_t personId = SignIn(transaction, testDb, endpointHelper, info, "MyPassword!");
 
-        // Create a session token and seed cookie
-        std::string sessionToken;
-        ASSERT_TRUE(personHelper.CreateSessionToken(transaction, secrets, info.email, sessionToken));
-        ASSERT_FALSE(sessionToken.empty());
+        // The account page sends its own address back with the names: no
+        // change, and no password needed.
+        crow::response resp = Post(endpointHelper, "/api/set_user_info", Json::JsonObject{
+            { "email", std::string("Info_User@example.com") },
+            { "first_name", std::string("NewFirst") },
+            { "last_name", std::string("NewLast") } });
 
-        auto cookieMgr = endpointHelper.GetCookieManagerTest();
-        Auth::CookieProperties cp;
-        cp.path = "/";
-        cp.sameSite = Auth::CookieSameSitePolicy::None;
-        cookieMgr->SetCookie("session_token", sessionToken, cp);
+        EXPECT_EQ(resp.code, 200);
+        EXPECT_EQ(Json::Value::FromText(resp.body)["email_change"].Get<std::string>(), "none");
+        Auth::PersonInfo after = Lookup(transaction, testDb, personId);
+        EXPECT_EQ(after.email, "info_user@example.com");
+        EXPECT_EQ(after.firstName, "NewFirst");
+        EXPECT_EQ(after.lastName, "NewLast");
+        EXPECT_TRUE(endpointHelper.GetMailHelper()->GetMessages().empty());
+    });
 
-        // Lookup person id (so we can validate via LookupPerson after update)
-        Auth::PersonInfo before;
-        {
-            // Need personId from session creation path: easiest is to lookup by email using PersonHelper.
-            // PersonHelper::LookupPerson expects id, so get id via a direct db query against people.
-            KeyValueTable row = transaction.RunSqlStatementReturningOneRow(
-                "SELECT id FROM people WHERE email = $1", info.email);
-            ASSERT_FALSE(row.empty());
-            int64_t personId = std::stoll(row.at("id"));
+    Auth::ServerConfig::Shutdown();
+}
 
-            ASSERT_TRUE(personHelper.LookupPerson(transaction, personId, before));
-            ASSERT_EQ(before.email, "info_user@example.com");
-            ASSERT_EQ(before.firstName, "First");
-            ASSERT_EQ(before.lastName, "Last");
+// Security finding S3: posting a new email used to write it straight into
+// people.email, and the account stayed verified under an address its member
+// need not own. Now the email is unchanged until the link mailed to the new
+// address is followed.
+TEST(SetUserInfoTest, ANewEmailIsUnchangedUntilTheConfirmationLinkIsUsed) {
+    Auth::ServerConfig::Shutdown();
+    Auth::ServerConfig::InitializeTestMode();
 
-            // Update via endpoint (all 3 fields)
-            Json::JsonObject body;
-            body["email"] = "new_email@example.com";
-            body["first_name"] = "NewFirst";
-            body["last_name"] = "NewLast";
+    TestDatabaseUtil testDb;
+    testDb.RunInTransaction("SetUserInfoNewEmailPending", [&](Transaction& transaction) {
+        EndpointTestHelper endpointHelper(transaction, testDb);
+        Auth::PersonInfo info{ "info_user@example.com", "First", "Last" };
+        const int64_t personId = SignIn(transaction, testDb, endpointHelper, info, "MyPassword!");
 
-            crow::request req;
-            req.method = crow::HTTPMethod::POST;
-            req.url = "/api/set_user_info";
-            req.body = Json::Value(std::move(body)).ToString();
+        crow::response resp = Post(endpointHelper, "/api/set_user_info", Json::JsonObject{
+            { "email", std::string("new_email@example.com") },
+            { "current_password", std::string("MyPassword!") },
+            { "first_name", std::string("NewFirst") } });
 
-            crow::response resp;
-            endpointHelper.GetWebApp().GetApp().handle_full(req, resp);
+        EXPECT_EQ(resp.code, 200);
+        EXPECT_EQ(Json::Value::FromText(resp.body)["email_change"].Get<std::string>(), "pending");
+        Auth::PersonInfo pending = Lookup(transaction, testDb, personId);
+        EXPECT_EQ(pending.email, "info_user@example.com") << "unchanged until confirmed";
+        EXPECT_EQ(pending.firstName, "NewFirst") << "the names are saved at once";
+        Auth::PersonHelper personHelper(testDb.GetDatabaseHelper());
+        EXPECT_FALSE(personHelper.IsPerson(transaction, "new_email@example.com"));
+        EXPECT_EQ(std::stoll(transaction.RunSqlStatementReturningOneValue(
+                      "SELECT COUNT(*) FROM auth_events WHERE kind = $1 AND person_id = $2",
+                      std::string(DbSchema::kAuthEventsKindEmailChangeRequested),
+                      std::to_string(personId))),
+                  1);
 
-            EXPECT_EQ(resp.code, 200);
+        const auto& messages = endpointHelper.GetMailHelper()->GetMessages();
+        ASSERT_EQ(messages.size(), 1u);
+        EXPECT_EQ(messages[0].GetTo()[0].address, "new_email@example.com");
+        const std::string secret = SecretIn(messages[0]);
 
-            Auth::PersonInfo after;
-            ASSERT_TRUE(personHelper.LookupPerson(transaction, personId, after));
-            EXPECT_EQ(after.email, "new_email@example.com");
-            EXPECT_EQ(after.firstName, "NewFirst");
-            EXPECT_EQ(after.lastName, "NewLast");
-        }
+        crow::response confirm = Post(endpointHelper, "/api/confirm_email_change", Json::JsonObject{
+            { "email", std::string("info_user@example.com") },
+            { "new_email", std::string("new_email@example.com") },
+            { "secret", secret } });
+
+        EXPECT_EQ(confirm.code, 200);
+        EXPECT_EQ(Lookup(transaction, testDb, personId).email, "new_email@example.com");
+    });
+
+    Auth::ServerConfig::Shutdown();
+}
+
+TEST(SetUserInfoTest, ANewEmailWithoutTheRightCurrentPasswordIsRefused) {
+    Auth::ServerConfig::Shutdown();
+    Auth::ServerConfig::InitializeTestMode();
+
+    TestDatabaseUtil testDb;
+    testDb.RunInTransaction("SetUserInfoNewEmailNeedsPassword", [&](Transaction& transaction) {
+        EndpointTestHelper endpointHelper(transaction, testDb);
+        Auth::PersonInfo info{ "info_user@example.com", "First", "Last" };
+        const int64_t personId = SignIn(transaction, testDb, endpointHelper, info, "MyPassword!");
+
+        crow::response missing = Post(endpointHelper, "/api/set_user_info", Json::JsonObject{
+            { "email", std::string("someone_else@gmail.com") },
+            { "first_name", std::string("Renamed") } });
+        crow::response wrong = Post(endpointHelper, "/api/set_user_info", Json::JsonObject{
+            { "email", std::string("someone_else@gmail.com") },
+            { "current_password", std::string("not-my-password") },
+            { "first_name", std::string("Renamed") } });
+
+        EXPECT_EQ(missing.code, 401);
+        EXPECT_EQ(wrong.code, 401);
+        EXPECT_EQ(Json::Value::FromText(wrong.body)["type"].Get<std::string>(),
+                  ErrorCodes::kInvalidCredentials);
+        Auth::PersonInfo after = Lookup(transaction, testDb, personId);
+        EXPECT_EQ(after.email, "info_user@example.com");
+        EXPECT_EQ(after.firstName, "First") << "a refused change changes nothing";
+        EXPECT_TRUE(endpointHelper.GetMailHelper()->GetMessages().empty());
+    });
+
+    Auth::ServerConfig::Shutdown();
+}
+
+TEST(SetUserInfoTest, AnEmailAnotherAccountHasIsRefused) {
+    Auth::ServerConfig::Shutdown();
+    Auth::ServerConfig::InitializeTestMode();
+
+    TestDatabaseUtil testDb;
+    testDb.RunInTransaction("SetUserInfoEmailTaken", [&](Transaction& transaction) {
+        EndpointTestHelper endpointHelper(transaction, testDb);
+        Auth::PersonHelper personHelper(testDb.GetDatabaseHelper());
+        personHelper.CreateFullyValidatedUser(
+            transaction, Auth::PersonInfo{ "taken@example.com", "Bob", "Jones" }, "pw");
+        Auth::PersonInfo info{ "info_user@example.com", "First", "Last" };
+        const int64_t personId = SignIn(transaction, testDb, endpointHelper, info, "MyPassword!");
+
+        crow::response resp = Post(endpointHelper, "/api/set_user_info", Json::JsonObject{
+            { "email", std::string("taken@example.com") },
+            { "current_password", std::string("MyPassword!") } });
+
+        EXPECT_EQ(resp.code, 400);
+        EXPECT_EQ(Lookup(transaction, testDb, personId).email, "info_user@example.com");
+        EXPECT_TRUE(endpointHelper.GetMailHelper()->GetMessages().empty());
     });
 
     Auth::ServerConfig::Shutdown();
@@ -175,6 +292,7 @@ TEST(SetUserInfoTest, SetUserInfoIgnoresPersonIdInBody) {
             body["id"] = static_cast<int64_t>(bId);
             body["person_id"] = static_cast<int64_t>(bId);
             body["email"] = "attacker_picked@example.com";
+            body["current_password"] = "Password!";
             body["first_name"] = "Attacker";
             body["last_name"] = "Renamed";
 
@@ -184,13 +302,20 @@ TEST(SetUserInfoTest, SetUserInfoIgnoresPersonIdInBody) {
             req.body = Json::Value(std::move(body)).ToString();
             crow::response resp;
             endpointHelper.GetWebApp().GetApp().handle_full(req, resp);
+            ThreadPool::GetInstance().Shutdown();
             EXPECT_EQ(resp.code, 200);
 
             // User A's row was updated (the session user, not the body's
-            // id).
+            // id); the new email waits for its confirmation link, which went
+            // to it as user A's change.
             Auth::PersonInfo aAfter;
             ASSERT_TRUE(personHelper.LookupPerson(transaction, aId, aAfter));
-            EXPECT_EQ(aAfter.email, "attacker_picked@example.com");
+            EXPECT_EQ(aAfter.email, aInfo.email);
+            const auto& messages = endpointHelper.GetMailHelper()->GetMessages();
+            ASSERT_EQ(messages.size(), 1u);
+            EXPECT_EQ(messages[0].GetTo()[0].address, "attacker_picked@example.com");
+            EXPECT_THAT(messages[0].GetBodyHtml(),
+                        ::testing::HasSubstr("email=victim_a%40example.com"));
             EXPECT_EQ(aAfter.firstName, "Attacker");
             EXPECT_EQ(aAfter.lastName, "Renamed");
 

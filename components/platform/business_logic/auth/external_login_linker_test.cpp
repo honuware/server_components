@@ -4,6 +4,7 @@
 #include <gmock/gmock.h>
 
 #include "business_logic/auth/auth_helper.h"
+#include "business_logic/auth/email_change_helper.h"
 #include "business_logic/auth/person.h"
 #include "db_schema/people.h"
 #include "sql_util/table_helpers/external_login_codes.h"
@@ -383,6 +384,32 @@ TEST(ExternalLoginLinkerTest, AnAccountWithNoPasswordCanNotBeEnteredThroughThePa
         EXPECT_EQ(f.Finish(code, "anything").outcome, Outcome::Refused);
         EXPECT_EQ(f.Finish(code, " ").outcome, Outcome::Refused);
         EXPECT_EQ(f.LinkCount(personId), 1) << "only the Google link";
+    });
+}
+
+// Security finding S3: a member asks to move their account to an address they
+// don't own (someone else's Gmail) and never confirms it. When that address's
+// real owner continues with Google, Google vouches for the address, but no
+// account has it: the owner is asked for a name for an account of their own,
+// and never lands in the member's.
+TEST(ExternalLoginLinkerTest, AnUnconfirmedEmailChangeDoesNotLetGoogleIntoTheAccount) {
+    WithFixture("LinkerPendingEmailChange", [](Fixture& f) {
+        const int64_t memberId = f.AddPerson("member@example.com");
+        EmailChangeHelper emailChange(f.testDb.GetDatabaseHelper());
+        ASSERT_EQ(emailChange.RequestChange(
+                      f.transaction, f.secrets, nullptr, memberId,
+                      "right-password", "owner@gmail.example.com"),
+                  EmailChangeRequestOutcome::Mailed);
+
+        const std::string code =
+            f.MakeCode("google", "g-owner", "owner@gmail.example.com", true, "Olivia", "Owner");
+        ExternalSignInResult result = f.Finish(code);
+
+        EXPECT_EQ(result.outcome, Outcome::NameRequired);
+        EXPECT_NE(result.personId, memberId);
+        EXPECT_EQ(f.LinkCount(memberId), 0);
+        EXPECT_EQ(f.people.GetPersonById(f.transaction, memberId).at("email"),
+                  "member@example.com");
     });
 }
 

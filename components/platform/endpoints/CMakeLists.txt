@@ -112,6 +112,9 @@ target_sources(honuware_platform
     stand_in_sign_in.cpp
     reset_password.h
     reset_password.cpp
+    # Security finding S3: following the email-change confirmation link.
+    confirm_email_change.h
+    confirm_email_change.cpp
     has_photo.h
     has_photo.cpp
     upload_photo.h
@@ -211,6 +214,7 @@ target_sources(${HONUWARE_TESTS_TARGET}
     external_logins_test.cpp
     stand_in_sign_in_test.cpp
     reset_password_test.cpp
+    confirm_email_change_test.cpp
     has_photo_test.cpp
     upload_photo_test.cpp
     upload_user_photo_test.cpp

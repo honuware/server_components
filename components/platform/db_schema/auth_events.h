@@ -54,6 +54,10 @@ namespace DbSchema {
 	// when the address belongs to an account (there is no person otherwise).
 	inline constexpr std::string_view kAuthEventsKindPasswordResetRequested = "password_reset_requested";
 	inline constexpr std::string_view kAuthEventsKindPasswordResetCompleted = "password_reset_completed";
+	// Security finding S3: a member asked to change their email address (the
+	// link went to the new one), and a link was followed and changed it.
+	inline constexpr std::string_view kAuthEventsKindEmailChangeRequested = "email_change_requested";
+	inline constexpr std::string_view kAuthEventsKindEmailChanged = "email_changed";
 	// VAMP Phase 22.4: a Google or Microsoft account was linked to, or removed
 	// from, a person. A sign-in through one is a login_success or login_failure
 	// whose detail_json names the provider.

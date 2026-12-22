@@ -24,6 +24,11 @@ constexpr std::string_view kCsrfHeaderName = "X-CSRF-Token";
 // can only mail a link to the address's own inbox (and is capped), and a
 // forged reset_password would need the secret from that mail.
 //
+// Security finding S3: /api/confirm_email_change follows the link mailed to a
+// member's new address, which may be opened in another browser, with no
+// csrft cookie. It is safe for the same reason as reset_password: a forged
+// one would need the secret from that mail.
+//
 // Phase 13.2: /api/stripe/webhook is called by Stripe's servers, which have no
 // session and no cookie. It is authenticated by its Stripe-Signature (an HMAC
 // of the body under the studio's webhook secret), which a forged request
@@ -45,13 +50,14 @@ constexpr std::string_view kCsrfHeaderName = "X-CSRF-Token";
 // Phase 26: the same holds for /api/paypal/webhook (PayPal itself verifies the
 // event's signature before we act on it) and /api/authorize_net/webhook (an
 // HMAC-SHA512 of the body under the studio's signature key).
-constexpr std::array<std::string_view, 12> kBootstrapPaths = {
+constexpr std::array<std::string_view, 13> kBootstrapPaths = {
     "/api/login",
     "/api/register",
     "/api/remember",
     "/api/verify",
     "/api/forgot_password",
     "/api/reset_password",
+    "/api/confirm_email_change",
     "/api/stripe/webhook",
     "/api/external_sign_in/finish",
     "/api/stand_in_idp/google/token",

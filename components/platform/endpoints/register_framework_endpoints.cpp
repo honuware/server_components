@@ -48,6 +48,7 @@
 #include "endpoints/external_logins.h"
 #include "endpoints/stand_in_sign_in.h"
 #include "endpoints/reset_password.h"
+#include "endpoints/confirm_email_change.h"
 #include "endpoints/has_photo.h"
 #include "endpoints/upload_photo.h"
 #include "endpoints/upload_user_photo.h"
@@ -157,6 +158,7 @@ void RegisterFrameworkEndpoints() {
     // Finishing website Phase 11.4: forgot password.
     anchor = reinterpret_cast<AnchorFunc>(&ForgotPassword);
     anchor = reinterpret_cast<AnchorFunc>(&ResetPassword);
+    anchor = reinterpret_cast<AnchorFunc>(&ConfirmEmailChange);
     // VAMP Phase 22: sign in with Google and Microsoft.
     anchor = reinterpret_cast<AnchorFunc>(&GetExternalSignInProviders);
     anchor = reinterpret_cast<AnchorFunc>(&GetExternalLogins);

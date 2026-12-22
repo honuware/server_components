@@ -209,6 +209,17 @@ TEST(CsrfGuardTest, ResetPasswordPathBypasses) {
     EXPECT_FALSE(WasRejected(res));
 }
 
+// Security finding S3: the email-change link may be opened in a browser that
+// has never signed in, so it has no csrft cookie either.
+TEST(CsrfGuardTest, ConfirmEmailChangePathBypasses) {
+    CsrfGuard guard;
+    auto req = MakeReq(crow::HTTPMethod::Post, "/api/confirm_email_change");
+    crow::response res;
+    CsrfGuard::context ctx;
+    guard.before_handle(req, res, ctx);
+    EXPECT_FALSE(WasRejected(res));
+}
+
 // VAMP Phase 22.5: the person finishing a Google or Microsoft sign-in has no
 // session yet, so no csrft cookie; the stand-in's token swap is the server
 // calling itself, with no cookies at all.
