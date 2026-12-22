@@ -68,6 +68,36 @@ public:
         std::string_view tokenHash,
         const TokenComparator& compareTokens);
 
+    // A change of email address (security finding S3). For a VERIFIED person
+    // this table's one row is their pending change: the new address is not
+    // stored, it travels in the confirmation link, and the token hash is taken
+    // over the link's secret AND the new address, so the link can't be
+    // pointed at another one. A verified person has no activation row to
+    // collide with. Auth::EmailChangeHelper makes the hash and compares it;
+    // these three only read and write the row, with the caller's expiry
+    // rather than the activation window.
+
+    // Stores the person's pending change, deleting any row they already had
+    // first, so asking twice leaves only the second link working. Returns the
+    // new row's id.
+    int64_t ReplaceForPerson(
+        Transaction& transaction,
+        int64_t personId,
+        std::string_view tokenHash,
+        int64_t expiresAtUs);
+
+    // Counts one presented link against the person's row. A single
+    // conditional UPDATE: it matches only a row that has not expired and has
+    // had fewer than `attemptLimit` attempts, and returns the row as it is
+    // after the increment (token_hash included, for the caller to compare).
+    // Empty when nothing matched: no row, an expired one, or one out of tries.
+    KeyValueTable IncrementAttempts(
+        Transaction& transaction,
+        int64_t personId,
+        int64_t attemptLimit);
+
+    void DeleteForPerson(Transaction& transaction, int64_t personId);
+
 private:
     int64_t LookupExpirationWindowMicros(Transaction& transaction) const;
     int LookupAttemptLimit(Transaction& transaction) const;

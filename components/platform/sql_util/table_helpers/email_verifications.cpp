@@ -20,6 +20,14 @@ constexpr const char* kSelectExpiredSql =
 constexpr const char* kSelectAttemptsOverSql =
     "SELECT id FROM email_verifications "
     "WHERE attempts > $1 ORDER BY id ASC";
+
+constexpr const char* kIncrementAttemptsSql =
+    "UPDATE email_verifications "
+    "SET attempts = attempts + 1 "
+    "WHERE person_id = $1 "
+    "  AND attempts < $2::int "
+    "  AND expires_at > now_us() "
+    "RETURNING id, person_id, token_hash, expires_at, attempts";
 } // namespace
 
 EmailVerifications::EmailVerifications(
@@ -276,6 +284,49 @@ bool EmailVerifications::DoEmailVerification(
     }
 
     return false;
+}
+
+int64_t EmailVerifications::ReplaceForPerson(
+    Transaction& transaction,
+    int64_t personId,
+    std::string_view tokenHash,
+    int64_t expiresAtUs) {
+    DeleteForPerson(transaction, personId);
+    KeyValueTable kv = {
+        { std::string(DbSchema::kEmailVerificationsPersonId), StringFromInt(personId) },
+        { std::string(DbSchema::kEmailVerificationsTokenHash), std::string(tokenHash) },
+        { std::string(DbSchema::kEmailVerificationsExpiresAt), StringFromInt(expiresAtUs) }
+    };
+    return DbCrud::AddRowToTableFetchInt64PrimaryKey(
+        transaction,
+        databaseHelper_,
+        DbSchema::kEmailVerificationsTable,
+        kv);
+}
+
+KeyValueTable EmailVerifications::IncrementAttempts(
+    Transaction& transaction,
+    int64_t personId,
+    int64_t attemptLimit) {
+    KeyValueTableArray rows = transaction.RunSqlStatementReturningKeyValueTableArray(
+        kIncrementAttemptsSql,
+        StringFromInt(personId),
+        StringFromInt(attemptLimit));
+    if (rows.empty()) {
+        return {};
+    }
+    return rows[0];
+}
+
+void EmailVerifications::DeleteForPerson(
+    Transaction& transaction,
+    int64_t personId) {
+    DbCrud::DeleteRow(
+        transaction,
+        databaseHelper_,
+        DbSchema::kEmailVerificationsTable,
+        DbSchema::kEmailVerificationsPersonId,
+        StringFromInt(personId));
 }
 
 } // namespace TableHelpers

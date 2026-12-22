@@ -720,5 +720,108 @@ TEST(EmailVerifactionsTest, DoEmailVerificationUsesInjectedComparator) {
         });
 }
 
+// Security finding S3: a verified person's pending change of email. These
+// methods take the expiry from the caller and need no secrets.
+
+int64_t NowUs(Transaction& transaction) {
+    return std::stoll(transaction.RunSqlStatementReturningOneValue("SELECT now_us()"));
+}
+
+constexpr int64_t kHourUs = 60LL * 60LL * 1000000LL;
+
+TEST(EmailVerifactionsTest, ReplaceForPersonStoresTheRowWithTheGivenExpiry) {
+    TestDatabaseUtil testDb;
+    testDb.RunInTransaction("EmailChangeReplaceStores", [&](Transaction& transaction) {
+        int personId = AddTestPerson(transaction, testDb, "change_store@example.com");
+        EmailVerifications emailVerifications(testDb.GetDatabaseHelper(), nullptr);
+        const int64_t expiresAt = NowUs(transaction) + kHourUs;
+
+        int64_t id = emailVerifications.ReplaceForPerson(
+            transaction, personId, "hash-one", expiresAt);
+
+        KeyValueTable row = emailVerifications.GetEmailVerificationInfo(transaction, id);
+        EXPECT_EQ(row.at(std::string(DbSchema::kEmailVerificationsPersonId)),
+                  std::to_string(personId));
+        EXPECT_EQ(row.at(std::string(DbSchema::kEmailVerificationsTokenHash)), "hash-one");
+        EXPECT_EQ(row.at(std::string(DbSchema::kEmailVerificationsExpiresAt)),
+                  std::to_string(expiresAt));
+        EXPECT_EQ(row.at(std::string(DbSchema::kEmailVerificationsAttempts)), "0");
+    });
+}
+
+TEST(EmailVerifactionsTest, ReplaceForPersonKillsTheEarlierRowOnly) {
+    TestDatabaseUtil testDb;
+    testDb.RunInTransaction("EmailChangeReplaceKills", [&](Transaction& transaction) {
+        int personId = AddTestPerson(transaction, testDb, "change_twice@example.com");
+        int otherId = AddTestPerson(transaction, testDb, "change_other@example.com");
+        EmailVerifications emailVerifications(testDb.GetDatabaseHelper(), nullptr);
+        const int64_t expiresAt = NowUs(transaction) + kHourUs;
+
+        emailVerifications.ReplaceForPerson(transaction, otherId, "other-hash", expiresAt);
+        int64_t first = emailVerifications.ReplaceForPerson(
+            transaction, personId, "first-hash", expiresAt);
+        int64_t second = emailVerifications.ReplaceForPerson(
+            transaction, personId, "second-hash", expiresAt);
+
+        EXPECT_NE(first, second);
+        EXPECT_THROW(emailVerifications.GetEmailVerificationInfo(transaction, first),
+                     std::runtime_error);
+        KeyValueTable row = emailVerifications.IncrementAttempts(transaction, personId, 5);
+        EXPECT_EQ(row.at(std::string(DbSchema::kEmailVerificationsTokenHash)), "second-hash");
+        KeyValueTable other = emailVerifications.IncrementAttempts(transaction, otherId, 5);
+        EXPECT_EQ(other.at(std::string(DbSchema::kEmailVerificationsTokenHash)), "other-hash");
+    });
+}
+
+TEST(EmailVerifactionsTest, IncrementAttemptsCountsUpToTheLimit) {
+    TestDatabaseUtil testDb;
+    testDb.RunInTransaction("EmailChangeIncrement", [&](Transaction& transaction) {
+        int personId = AddTestPerson(transaction, testDb, "change_count@example.com");
+        EmailVerifications emailVerifications(testDb.GetDatabaseHelper(), nullptr);
+        emailVerifications.ReplaceForPerson(
+            transaction, personId, "hash", NowUs(transaction) + kHourUs);
+
+        KeyValueTable first = emailVerifications.IncrementAttempts(transaction, personId, 2);
+        ASSERT_FALSE(first.empty());
+        EXPECT_EQ(first.at(std::string(DbSchema::kEmailVerificationsAttempts)), "1");
+        KeyValueTable second = emailVerifications.IncrementAttempts(transaction, personId, 2);
+        ASSERT_FALSE(second.empty());
+        EXPECT_EQ(second.at(std::string(DbSchema::kEmailVerificationsAttempts)), "2");
+        EXPECT_TRUE(emailVerifications.IncrementAttempts(transaction, personId, 2).empty())
+            << "out of tries";
+    });
+}
+
+TEST(EmailVerifactionsTest, IncrementAttemptsIgnoresAnExpiredOrMissingRow) {
+    TestDatabaseUtil testDb;
+    testDb.RunInTransaction("EmailChangeIncrementExpired", [&](Transaction& transaction) {
+        int personId = AddTestPerson(transaction, testDb, "change_late@example.com");
+        int noRowId = AddTestPerson(transaction, testDb, "change_none@example.com");
+        EmailVerifications emailVerifications(testDb.GetDatabaseHelper(), nullptr);
+        emailVerifications.ReplaceForPerson(
+            transaction, personId, "hash", NowUs(transaction) - 1);
+
+        EXPECT_TRUE(emailVerifications.IncrementAttempts(transaction, personId, 5).empty());
+        EXPECT_TRUE(emailVerifications.IncrementAttempts(transaction, noRowId, 5).empty());
+    });
+}
+
+TEST(EmailVerifactionsTest, DeleteForPersonRemovesOnlyThatPersonsRow) {
+    TestDatabaseUtil testDb;
+    testDb.RunInTransaction("EmailChangeDelete", [&](Transaction& transaction) {
+        int personId = AddTestPerson(transaction, testDb, "change_delete@example.com");
+        int otherId = AddTestPerson(transaction, testDb, "change_keep@example.com");
+        EmailVerifications emailVerifications(testDb.GetDatabaseHelper(), nullptr);
+        const int64_t expiresAt = NowUs(transaction) + kHourUs;
+        emailVerifications.ReplaceForPerson(transaction, personId, "hash", expiresAt);
+        emailVerifications.ReplaceForPerson(transaction, otherId, "hash", expiresAt);
+
+        emailVerifications.DeleteForPerson(transaction, personId);
+
+        EXPECT_TRUE(emailVerifications.IncrementAttempts(transaction, personId, 5).empty());
+        EXPECT_FALSE(emailVerifications.IncrementAttempts(transaction, otherId, 5).empty());
+    });
+}
+
 } // namespace
 } // namespace TableHelpers
