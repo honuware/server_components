@@ -59,9 +59,9 @@ struct EmailChangeConfirmResult {
 //     address; people.email does not change;
 //   - following the link changes it, and the OLD address is told;
 //   - the pending change is the person's one email_verifications row (a
-//     verified person has no other). The new address is not stored: it
-//     travels in the link, and the stored hash is over the link's secret AND
-//     the new address, so a link can't be pointed at another address;
+//     verified person has no other), holding the new address. The stored
+//     hash is over the link's secret AND the new address, so a link can't be
+//     pointed at another address;
 //   - a link lasts kLinkTtlHours and a new request replaces it. Wrong links
 //     are not counted: the confirmation endpoint is public, and a cap anyone
 //     could reach would let a stranger spend the member's link. The 32-byte
@@ -87,6 +87,10 @@ public:
         int64_t personId,
         std::string_view currentPassword,
         std::string_view newEmail);
+
+    // The address the person's pending change waits on, for the account page
+    // to show; "" when there is none (or it has expired).
+    std::string GetPendingEmail(Transaction& transaction, int64_t personId);
 
     // Follows a link: `email` is the account's address now, `newEmail` and
     // `secret` the rest of the link. On Changed, people.email is the new

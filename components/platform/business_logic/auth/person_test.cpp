@@ -167,7 +167,8 @@ TEST(PersonHelperTest, VerifyPersonEmailOnAVerifiedAccountLeavesItsPendingChange
         TableHelpers::EmailVerifications emailVerifications(testDb.GetDatabaseHelper(), secrets);
         const int64_t farFuture = std::stoll(
             transaction.RunSqlStatementReturningOneValue("SELECT now_us()")) + 3600LL * 1000000LL;
-        emailVerifications.ReplaceForPerson(transaction, id, "pending-change-hash", farFuture);
+        emailVerifications.ReplaceForPerson(
+            transaction, id, "pending@example.org", "pending-change-hash", farFuture);
 
         AuthHelper auth;
         const std::string someSecret = auth.Base64Encode(auth.RandomBytes(64));

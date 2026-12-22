@@ -7,6 +7,7 @@
 #include "db_schema/admin_column_data_info.h"
 #include "db_schema/admin_column_redactions.h"
 #include "db_schema/device_tokens.h"
+#include "db_schema/email_verifications.h"
 #include "db_schema/make_framework_tables.h"
 #include "db_schema/external_login_codes.h"
 #include "db_schema/password_reset_tokens.h"
@@ -327,6 +328,22 @@ std::vector<Migration> BuildFrameworkMigrations() {
                         transaction, databaseInfo,
                         DbSchema::kExternalLoginCodesTable);
                 }
+            },
+        },
+        // Security finding S3: a verified member's pending change of address
+        // keeps the address the link went to, so the server can say what the
+        // change is waiting on. A new database gets the column from
+        // MakeEmailVerificationsTable; IF NOT EXISTS makes this a no-op there
+        // and on a second run. Rows from before it are activations, which
+        // have no new address.
+        Migration{
+            NamespacedMigrationId(kFrameworkMigrationNamespace,
+                                  "0010_email_change_new_email"),
+            [](Transaction& transaction) {
+                transaction.RunSqlStatement(
+                    "ALTER TABLE " + std::string(DbSchema::kEmailVerificationsTable)
+                    + " ADD COLUMN IF NOT EXISTS "
+                    + std::string(DbSchema::kEmailVerificationsNewEmail) + " VARCHAR");
             },
         },
     };

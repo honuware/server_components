@@ -69,22 +69,27 @@ public:
         const TokenComparator& compareTokens);
 
     // A change of email address (security finding S3). For a VERIFIED person
-    // this table's one row is their pending change: the new address is not
-    // stored, it travels in the confirmation link, and the token hash is taken
-    // over the link's secret AND the new address, so the link can't be
-    // pointed at another one. A verified person has no activation row to
-    // collide with. Auth::EmailChangeHelper makes the hash and compares it;
-    // these three only read and write the row, with the caller's expiry
-    // rather than the activation window.
+    // this table's one row is their pending change, and its new_email is the
+    // address the confirmation link was mailed to (an activation row has
+    // none). The token hash is taken over the link's secret AND the new
+    // address, so the link can't be pointed at another one. A verified person
+    // has no activation row to collide with. Auth::EmailChangeHelper makes
+    // the hash and compares it; these only read and write the row, with the
+    // caller's expiry rather than the activation window.
 
-    // Stores the person's pending change, deleting any row they already had
-    // first, so asking twice leaves only the second link working. Returns the
-    // new row's id.
+    // Stores the person's pending change to `newEmail`, deleting any row they
+    // already had first, so asking twice leaves only the second link working.
+    // Returns the new row's id.
     int64_t ReplaceForPerson(
         Transaction& transaction,
         int64_t personId,
+        std::string_view newEmail,
         std::string_view tokenHash,
         int64_t expiresAtUs);
+
+    // The address the person's pending change is waiting on; "" when they
+    // have none, it has expired, or their row is an activation.
+    std::string GetPendingNewEmail(Transaction& transaction, int64_t personId);
 
     // The person's row if it has not expired (token_hash included, for the
     // caller to compare), locked FOR UPDATE until the transaction ends, so two

@@ -2,6 +2,7 @@
 
 #include "endpoints/endpoint_auth_helper.h"
 #include "business_logic/auth/session.h"
+#include "business_logic/auth/email_change_helper.h"
 #include "business_logic/auth/person.h"
 #include "db_schema/people.h"
 #include "util/error_response.h"
@@ -100,6 +101,10 @@ Json::Value GetUserInfo(
             result["permissions"] = perms;
             result["created_at"] = people.GetCreatedAt(transaction, personId);
             result["must_change_password"] = mustChangePassword;
+            // The address a change of email is waiting on ("" for none), so
+            // the account page can say where the link went.
+            Auth::EmailChangeHelper emailChange(endpointAuthHelper.GetDatabaseHelper());
+            result["pending_email"] = emailChange.GetPendingEmail(transaction, personId);
 
             resp.code = 200;
         });

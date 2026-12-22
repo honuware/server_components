@@ -24,11 +24,15 @@ constexpr const char* kSelectAttemptsOverSql =
 // FOR UPDATE: a second presentation of the same link waits for the first to
 // commit, then finds the row gone.
 constexpr const char* kLockLiveForPersonSql =
-    "SELECT id, person_id, token_hash, expires_at, attempts "
+    "SELECT id, person_id, new_email, token_hash, expires_at, attempts "
     "FROM email_verifications "
     "WHERE person_id = $1 "
     "  AND expires_at > now_us() "
     "FOR UPDATE";
+
+constexpr const char* kSelectPendingNewEmailSql =
+    "SELECT COALESCE(new_email, '') AS new_email FROM email_verifications "
+    "WHERE person_id = $1 AND expires_at > now_us()";
 } // namespace
 
 EmailVerifications::EmailVerifications(
@@ -290,11 +294,13 @@ bool EmailVerifications::DoEmailVerification(
 int64_t EmailVerifications::ReplaceForPerson(
     Transaction& transaction,
     int64_t personId,
+    std::string_view newEmail,
     std::string_view tokenHash,
     int64_t expiresAtUs) {
     DeleteForPerson(transaction, personId);
     KeyValueTable kv = {
         { std::string(DbSchema::kEmailVerificationsPersonId), StringFromInt(personId) },
+        { std::string(DbSchema::kEmailVerificationsNewEmail), std::string(newEmail) },
         { std::string(DbSchema::kEmailVerificationsTokenHash), std::string(tokenHash) },
         { std::string(DbSchema::kEmailVerificationsExpiresAt), StringFromInt(expiresAtUs) }
     };
@@ -315,6 +321,19 @@ KeyValueTable EmailVerifications::LockLiveForPerson(
         return {};
     }
     return rows[0];
+}
+
+std::string EmailVerifications::GetPendingNewEmail(
+    Transaction& transaction,
+    int64_t personId) {
+    KeyValueTableArray rows = transaction.RunSqlStatementReturningKeyValueTableArray(
+        kSelectPendingNewEmailSql,
+        StringFromInt(personId));
+    if (rows.empty()) {
+        return {};
+    }
+    auto it = rows[0].find("new_email");
+    return (it == rows[0].end()) ? std::string() : it->second;
 }
 
 void EmailVerifications::DeleteForPerson(

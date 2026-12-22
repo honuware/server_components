@@ -13,6 +13,7 @@
 #include "business_logic/work_queue/work_queue.h"
 #include "db_schema/admin_column_data_info.h"
 #include "db_schema/device_tokens.h"
+#include "db_schema/email_verifications.h"
 #include "db_schema/external_login_codes.h"
 #include "db_schema/password_reset_tokens.h"
 #include "db_schema/person_external_logins.h"
@@ -32,6 +33,7 @@
 #include "sql_util/table_helpers/admin_column_data_info.h"
 #include "sql_util/table_helpers/admin_column_redactions.h"
 #include "sql_util/table_helpers/device_tokens.h"
+#include "sql_util/table_helpers/email_verifications.h"
 #include "sql_util/table_helpers/external_login_codes.h"
 #include "sql_util/table_helpers/password_reset_tokens.h"
 #include "sql_util/table_helpers/person_external_logins.h"
@@ -378,6 +380,39 @@ void EnsureRole(Transaction& transaction, DatabaseHelper databaseHelper, std::st
 // A database from before 12.1 has no Developer role. The migration adds the
 // role and its permission, and gives the role to every admin (and nobody
 // else), so the admins keep Manage Data. Run again, it changes nothing.
+// Security finding S3 (review finding 2): a database installed before a
+// pending change kept its new address gets the column, usable through the
+// production helper, and a second run leaves it alone.
+TEST(FrameworkMigrationsTest, EmailChangeNewEmailMigrationAddsTheColumn) {
+    TestDatabaseUtil testDb;
+    testDb.RunInTransaction("EmailChangeNewEmailMigration", [&](Transaction& transaction) {
+        transaction.RunSqlStatement("ALTER TABLE email_verifications DROP COLUMN new_email");
+
+        const Migration* newEmail = nullptr;
+        const std::vector<Migration> migrations = BuildFrameworkMigrations();
+        for (const Migration& migration : migrations) {
+            if (migration.id == NamespacedMigrationId(
+                    kFrameworkMigrationNamespace, "0010_email_change_new_email")) {
+                newEmail = &migration;
+            }
+        }
+        ASSERT_NE(newEmail, nullptr) << "the email_change_new_email migration is missing";
+
+        newEmail->apply(transaction);
+
+        TableHelpers::People people(testDb.GetDatabaseHelper());
+        int64_t personId = people.AddPerson(
+            transaction, "migrated_change@example.com", "F", "L", "hash");
+        TableHelpers::EmailVerifications rows(testDb.GetDatabaseHelper(), nullptr);
+        rows.ReplaceForPerson(transaction, personId, "moved@example.org", "the-hash",
+            std::stoll(transaction.RunSqlStatementReturningOneValue("SELECT now_us()"))
+                + 60'000'000);
+        EXPECT_EQ(rows.GetPendingNewEmail(transaction, personId), "moved@example.org");
+
+        EXPECT_NO_THROW(newEmail->apply(transaction));
+    });
+}
+
 TEST(FrameworkMigrationsTest, ManageDataMigrationGivesDeveloperToEveryAdmin) {
     TestDatabaseUtil testDb;
     testDb.RunInTransaction("ManageDataMigration", [&](Transaction& transaction) {

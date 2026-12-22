@@ -142,6 +142,13 @@ TEST(SetUserInfoTest, ANewEmailIsUnchangedUntilTheConfirmationLinkIsUsed) {
                       std::to_string(personId))),
                   1);
 
+        // The account page can show where the link went (review finding 2).
+        crow::response userInfo = Post(endpointHelper, "/api/get_user_info", Json::JsonObject{});
+        ASSERT_EQ(userInfo.code, 200);
+        Json::Value shown = Json::Value::FromText(userInfo.body);
+        EXPECT_EQ(shown["email"].Get<std::string>(), "info_user@example.com");
+        EXPECT_EQ(shown["pending_email"].Get<std::string>(), "new_email@example.com");
+
         const auto& messages = endpointHelper.GetMailHelper()->GetMessages();
         ASSERT_EQ(messages.size(), 1u);
         EXPECT_EQ(messages[0].GetTo()[0].address, "new_email@example.com");
@@ -154,6 +161,9 @@ TEST(SetUserInfoTest, ANewEmailIsUnchangedUntilTheConfirmationLinkIsUsed) {
 
         EXPECT_EQ(confirm.code, 200);
         EXPECT_EQ(Lookup(transaction, testDb, personId).email, "new_email@example.com");
+        crow::response after = Post(endpointHelper, "/api/get_user_info", Json::JsonObject{});
+        ASSERT_EQ(after.code, 200);
+        EXPECT_EQ(Json::Value::FromText(after.body)["pending_email"].Get<std::string>(), "");
     });
 
     Auth::ServerConfig::Shutdown();

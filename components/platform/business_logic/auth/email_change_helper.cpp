@@ -169,7 +169,7 @@ EmailChangeRequestOutcome EmailChangeHelper::RequestChange(
     const int64_t nowUs = std::stoll(
         transaction.RunSqlStatementReturningOneValue("SELECT now_us()"));
     pendingChanges_.ReplaceForPerson(
-        transaction, personId, HashLink(secret, wanted),
+        transaction, personId, wanted, HashLink(secret, wanted),
         nowUs + kLinkTtlHours * kHourUs);
 
     Mail::EmailChangeMailData data;
@@ -191,6 +191,11 @@ EmailChangeRequestOutcome EmailChangeHelper::RequestChange(
     message.SetBodyHtml(Mail::GenerateEmailChangeConfirmMailBody(data, branding));
     QueueMail(mail, message);
     return EmailChangeRequestOutcome::Mailed;
+}
+
+std::string EmailChangeHelper::GetPendingEmail(
+    Transaction& transaction, int64_t personId) {
+    return pendingChanges_.GetPendingNewEmail(transaction, personId);
 }
 
 EmailChangeConfirmResult EmailChangeHelper::ConfirmChange(

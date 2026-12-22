@@ -254,6 +254,25 @@ TEST(EmailChangeHelperTest, FollowingTheLinkChangesTheEmailKeepsItVerifiedAndTel
     });
 }
 
+// Review finding 2: the server keeps the address a change waits on, and
+// forgets it once the change is made.
+TEST(EmailChangeHelperTest, ThePendingAddressIsKeptUntilTheLinkIsFollowed) {
+    TestDatabaseUtil testDb;
+    testDb.RunInTransaction("EmailChangePendingAddress", [&](Transaction& tx) {
+        auto secrets = MakeSecrets();
+        const int64_t personId = AddVerifiedPerson(tx, testDb, kOldEmail);
+        EmailChangeHelper helper(testDb.GetDatabaseHelper());
+        EXPECT_EQ(helper.GetPendingEmail(tx, personId), "");
+
+        const std::string secret =
+            RequestAndReadSecret(tx, testDb, secrets, personId, " Alice.New@Example.org");
+        EXPECT_EQ(helper.GetPendingEmail(tx, personId), std::string(kNewEmail));
+
+        EXPECT_EQ(Confirm(tx, testDb, secrets, secret).outcome, ConfirmOutcome::Changed);
+        EXPECT_EQ(helper.GetPendingEmail(tx, personId), "");
+    });
+}
+
 TEST(EmailChangeHelperTest, ALinkCanNotBePointedAtAnotherAddress) {
     TestDatabaseUtil testDb;
     testDb.RunInTransaction("EmailChangeOtherAddress", [&](Transaction& tx) {

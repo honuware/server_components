@@ -737,12 +737,14 @@ TEST(EmailVerifactionsTest, ReplaceForPersonStoresTheRowWithTheGivenExpiry) {
         const int64_t expiresAt = NowUs(transaction) + kHourUs;
 
         int64_t id = emailVerifications.ReplaceForPerson(
-            transaction, personId, "hash-one", expiresAt);
+            transaction, personId, "new@example.org", "hash-one", expiresAt);
 
         KeyValueTable row = emailVerifications.GetEmailVerificationInfo(transaction, id);
         EXPECT_EQ(row.at(std::string(DbSchema::kEmailVerificationsPersonId)),
                   std::to_string(personId));
         EXPECT_EQ(row.at(std::string(DbSchema::kEmailVerificationsTokenHash)), "hash-one");
+        EXPECT_EQ(row.at(std::string(DbSchema::kEmailVerificationsNewEmail)), "new@example.org");
+        EXPECT_EQ(emailVerifications.GetPendingNewEmail(transaction, personId), "new@example.org");
         EXPECT_EQ(row.at(std::string(DbSchema::kEmailVerificationsExpiresAt)),
                   std::to_string(expiresAt));
         EXPECT_EQ(row.at(std::string(DbSchema::kEmailVerificationsAttempts)), "0");
@@ -757,11 +759,11 @@ TEST(EmailVerifactionsTest, ReplaceForPersonKillsTheEarlierRowOnly) {
         EmailVerifications emailVerifications(testDb.GetDatabaseHelper(), nullptr);
         const int64_t expiresAt = NowUs(transaction) + kHourUs;
 
-        emailVerifications.ReplaceForPerson(transaction, otherId, "other-hash", expiresAt);
+        emailVerifications.ReplaceForPerson(transaction, otherId, "new@example.org", "other-hash", expiresAt);
         int64_t first = emailVerifications.ReplaceForPerson(
-            transaction, personId, "first-hash", expiresAt);
+            transaction, personId, "new@example.org", "first-hash", expiresAt);
         int64_t second = emailVerifications.ReplaceForPerson(
-            transaction, personId, "second-hash", expiresAt);
+            transaction, personId, "new@example.org", "second-hash", expiresAt);
 
         EXPECT_NE(first, second);
         EXPECT_THROW(emailVerifications.GetEmailVerificationInfo(transaction, first),
@@ -779,7 +781,7 @@ TEST(EmailVerifactionsTest, LockLiveForPersonReturnsTheRowAndCountsNothing) {
         int personId = AddTestPerson(transaction, testDb, "change_count@example.com");
         EmailVerifications emailVerifications(testDb.GetDatabaseHelper(), nullptr);
         emailVerifications.ReplaceForPerson(
-            transaction, personId, "hash", NowUs(transaction) + kHourUs);
+            transaction, personId, "new@example.org", "hash", NowUs(transaction) + kHourUs);
 
         for (int i = 0; i < 10; ++i) {
             KeyValueTable row = emailVerifications.LockLiveForPerson(transaction, personId);
@@ -797,10 +799,12 @@ TEST(EmailVerifactionsTest, LockLiveForPersonIgnoresAnExpiredOrMissingRow) {
         int noRowId = AddTestPerson(transaction, testDb, "change_none@example.com");
         EmailVerifications emailVerifications(testDb.GetDatabaseHelper(), nullptr);
         emailVerifications.ReplaceForPerson(
-            transaction, personId, "hash", NowUs(transaction) - 1);
+            transaction, personId, "new@example.org", "hash", NowUs(transaction) - 1);
 
         EXPECT_TRUE(emailVerifications.LockLiveForPerson(transaction, personId).empty());
         EXPECT_TRUE(emailVerifications.LockLiveForPerson(transaction, noRowId).empty());
+        EXPECT_EQ(emailVerifications.GetPendingNewEmail(transaction, personId), "");
+        EXPECT_EQ(emailVerifications.GetPendingNewEmail(transaction, noRowId), "");
     });
 }
 
@@ -811,8 +815,8 @@ TEST(EmailVerifactionsTest, DeleteForPersonRemovesOnlyThatPersonsRow) {
         int otherId = AddTestPerson(transaction, testDb, "change_keep@example.com");
         EmailVerifications emailVerifications(testDb.GetDatabaseHelper(), nullptr);
         const int64_t expiresAt = NowUs(transaction) + kHourUs;
-        emailVerifications.ReplaceForPerson(transaction, personId, "hash", expiresAt);
-        emailVerifications.ReplaceForPerson(transaction, otherId, "hash", expiresAt);
+        emailVerifications.ReplaceForPerson(transaction, personId, "new@example.org", "hash", expiresAt);
+        emailVerifications.ReplaceForPerson(transaction, otherId, "new@example.org", "hash", expiresAt);
 
         emailVerifications.DeleteForPerson(transaction, personId);
 
