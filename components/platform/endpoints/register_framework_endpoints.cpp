@@ -69,6 +69,7 @@
 // Helpdesk Phase 3: the assistant.
 #include "endpoints/assistant.h"
 // Helpdesk Phase 10: the admins' Helpdesk page, and the platform team's queue.
+#include "endpoints/assistant_reports.h"
 #include "endpoints/platform_requests.h"
 
 namespace Endpoints {
@@ -196,6 +197,7 @@ void RegisterFrameworkEndpoints() {
     anchor = reinterpret_cast<AnchorFunc>(&GetAssistantStatus);
     anchor = reinterpret_cast<AnchorFunc>(&PostAssistantMessage);
     // Helpdesk Phase 10.
+    anchor = reinterpret_cast<AnchorFunc>(&GetAssistantUsage);
     anchor = reinterpret_cast<AnchorFunc>(&GetPlatformRequests);
 }
 
