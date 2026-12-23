@@ -57,7 +57,8 @@ public:
     // PreliminaryRegisterPerson for a caller who mustn't learn whether the
     // address already has an account. When it has one, nothing is made or
     // changed: the owner gets an email saying so, at the stored address, and
-    // this returns false. True when a new account was made.
+    // this returns false. True when a new account was made. A reserved address
+    // throws std::invalid_argument, as it does there.
     //
     // Every other failure throws the same thing for both kinds of address, an
     // email that can't be written, a mail server that can't be reached and one

@@ -230,6 +230,11 @@ bool PersonHelper::RegisterPersonOrTellTheOwner(
     if (personInfo.firstName.size() + personInfo.lastName.size() > kMaxRegisteredNameBytes) {
         throw std::invalid_argument("The name is too long");
     }
+    // Before anything is looked up, and the same for every reserved address,
+    // so it says nothing about who has an account.
+    if (TableHelpers::IsReservedEmailAddress(personInfo.email)) {
+        throw std::invalid_argument(std::string(kUnreachableEmailMessage));
+    }
     const std::string hash = AuthHelper::HashPasswordWithSecrets(
         transaction, secrets, std::string(password));
     // Write a new account's email whether or not this makes one. mailio refuses
