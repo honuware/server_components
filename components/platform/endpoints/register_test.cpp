@@ -40,9 +40,9 @@ crow::response PostRegister(
     return resp;
 }
 
-std::string AccountBody(const std::string& email) {
+std::string AccountBody(const std::string& email, const std::string& firstName = "Alice") {
     return Json::Value(Json::JsonObject{
-        {"first_name", Json::Value("Alice")},
+        {"first_name", Json::Value(firstName)},
         {"last_name", Json::Value("Smith")},
         {"email", Json::Value(email)},
         {"password", Json::Value("Password123!")},
@@ -103,8 +103,17 @@ TEST(RegisterTest, AnAddressWithAnAccountGetsTheAnswerANewOneGets) {
         const KeyValueTable before = people.LookupPersonByEmail(transaction, "known@example.com");
         const size_t peopleBefore = people.GetPeople(transaction).size();
 
-        // Capitals and spaces don't make it another address, or another answer.
-        crow::response known = PostRegister(endpointHelper, AccountBody(" Known@Example.com "));
+        // Spaces around it: an email can't be sent to that, whoever has it.
+        crow::response knownSpaced =
+            PostRegister(endpointHelper, AccountBody(" known@example.com "));
+        crow::response unknownSpaced =
+            PostRegister(endpointHelper, AccountBody(" unknown@example.com "));
+        EXPECT_EQ(knownSpaced.code, unknownSpaced.code);
+        EXPECT_EQ(knownSpaced.body, unknownSpaced.body);
+        EXPECT_TRUE(endpointHelper.GetMailHelper()->GetMessages().empty());
+
+        // Capitals don't make it another address, or another answer.
+        crow::response known = PostRegister(endpointHelper, AccountBody("Known@Example.com"));
         EXPECT_EQ(people.GetPeople(transaction).size(), peopleBefore);
         crow::response unknown = PostRegister(endpointHelper, AccountBody("unknown@example.com"));
 
@@ -128,6 +137,39 @@ TEST(RegisterTest, AnAddressWithAnAccountGetsTheAnswerANewOneGets) {
         // The app's hook is for new accounts.
         EXPECT_EQ(hooked, std::vector<std::string>{"unknown@example.com"});
     });
+}
+
+// Only a new account's email has the name in it, so a name an email can't hold
+// must not be found out there.
+TEST(RegisterTest, WhateverTheNameBothKindsOfAddressGetOneAnswer) {
+    TestDatabaseUtil testDb;
+    const std::vector<std::string> names = {
+        "The \"Om\"", "Two\r\nLines", "One\nLine feed", "Back\\slash", "A <b>tag</b>", "a@b, c",
+        "Jos\xc3\xa9", std::string(5000, 'x')};
+    for (const std::string& name : names) {
+        testDb.RunInTransaction("RegisterAnyName", [&](Transaction& transaction) {
+            EndpointTestHelper endpointHelper(transaction, testDb);
+            Auth::PersonHelper(testDb.GetDatabaseHelper()).CreateFullyValidatedUser(
+                transaction, Auth::PersonInfo{"known@example.com", "Known", "Person"}, "pw");
+
+            crow::response known =
+                PostRegister(endpointHelper, AccountBody("known@example.com", name));
+            crow::response unknown =
+                PostRegister(endpointHelper, AccountBody("unknown@example.com", name));
+
+            EXPECT_EQ(known.code, unknown.code) << name;
+            EXPECT_EQ(known.body, unknown.body) << name;
+            // Either both were answered with an email, or neither was.
+            const auto& messages = endpointHelper.GetMailHelper()->GetMessages();
+            EXPECT_EQ(messages.size(), known.code == 200 ? 2u : 0u) << name;
+            EXPECT_EQ(HasAccount(transaction, testDb, "unknown@example.com"),
+                      known.code == 200) << name;
+            // What was answered 200 is an email that can really be sent.
+            for (const auto& message : messages) {
+                EXPECT_NO_THROW((void)Mail::MailMessageText(message)) << name;
+            }
+        });
+    }
 }
 
 // Registering twice, the first email never opened.

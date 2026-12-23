@@ -26,6 +26,7 @@
 #include "sql_util/table_helpers/permissions.h"
 #include "sql_util/table_helpers/role_permissions.h"
 #include "sql_util/table_helpers/role_assignments.h"
+#include "util/logging.h"
 #include "util/types.h"
 #include "util/thread_pool.h"
 
@@ -97,6 +98,87 @@ PersonHelper::PersonHelper(
     : databaseHelper_(databaseHelper), people_(databaseHelper) {
 }
 
+namespace {
+
+// The secret in a verification link, and the hash of it that is stored.
+struct VerifyToken {
+    std::string hash;
+    std::string urlSafe;
+};
+
+VerifyToken MakeVerifyToken() {
+    AuthHelper auth;
+    Blob tokenBytes = auth.RandomBytes(64);
+    return { auth.HashBinary(tokenBytes), URLEncode(auth.Base64Encode(tokenBytes)) };
+}
+
+::Mail::MailMessage MakeVerifyMail(
+    Transaction& transaction,
+    const Secrets::SecretsHelperPtr& secrets,
+    const PersonInfo& personInfo,
+    const std::string& tokenUrlSafeEncoded) {
+    // Phase 3.3 of the security review: the verification link points
+    // at the SPA (kWebsiteAddressLogin), not the API. The SPA reads
+    // email + secret from the query string and immediately POSTs to
+    // /api/verify. apiLinkPrefix is no longer used in the template
+    // — we still pass it through for backwards compatibility with
+    // the existing function signature.
+    std::string spaBaseUrl = secrets->LookupSecret(
+        transaction, Secrets::kWebsiteAddressLogin);
+    std::string apiLinkPrefix = secrets->LookupSecret(
+        transaction, Secrets::kWebsiteApiLinkPrefix);
+    std::string activationLink = secrets->LookupSecret(
+        transaction, Secrets::kWebsiteActivationLink);
+
+    // Phase 1.3 componentization: brand identity for the (framework)
+    // activation-mail builder comes from app-registered secrets rather than
+    // being hardcoded in the template. The studio name doubles as the
+    // From-header display name today; TenantBranding keeps the fields
+    // separate so the tenancy project can diverge them per-tenant.
+    ::Mail::TenantBranding branding;
+    branding.studioName =
+        secrets->LookupSecret(transaction, Secrets::kMailSenderName);
+    branding.senderName = branding.studioName;
+    branding.senderAddress =
+        secrets->LookupSecret(transaction, Secrets::kMailSenderAddress);
+    branding.websiteUrl = spaBaseUrl;
+
+    std::string mailBody = Auth::Mail::GenerateVerifyMailBody(
+        personInfo.email,
+        tokenUrlSafeEncoded,
+        personInfo.firstName,
+        personInfo.lastName,
+        branding,
+        apiLinkPrefix,
+        activationLink);
+    ::Mail::MailAddress mailAddressFrom = {
+        branding.senderName, branding.senderAddress };
+    ::Mail::MailAddress mailAddressTo = {
+        personInfo.firstName + " " + personInfo.lastName,
+        personInfo.email };
+    ::Mail::MailMessage message(mailAddressFrom, mailAddressTo);
+    message.SetSubject(secrets->LookupSecret(
+        transaction, Secrets::kMailActivationEmailSubject));
+    message.SetBodyHtml(mailBody);
+    return message;
+}
+
+// Sends in the background, so neither how long it takes nor whether it works
+// shows in the answer. The task never touches the database.
+void QueueMail(const ::Mail::MailHelperPtr& mailHelper, const ::Mail::MailMessage& message) {
+    ThreadPool::GetInstance().Queue([mailHelper, message]() {
+        try {
+            mailHelper->SendMail(message);
+        } catch (const std::exception& e) {
+            LogError() << "[register] event=mail_failed error=\"" << e.what() << "\"\n";
+        } catch (...) {
+            LogError() << "[register] event=mail_failed error=unknown\n";
+        }
+    });
+}
+
+}  // namespace
+
 // Email validation workflow
 void PersonHelper::PreliminaryRegisterPerson(
     Transaction& transaction,
@@ -106,65 +188,18 @@ void PersonHelper::PreliminaryRegisterPerson(
     std::string_view password,
     bool sendEmail /*= true*/) {
     // Hash the password and create a person with unverified email (verified_at remains null).
-    AuthHelper auth;
     std::string hash = AuthHelper::HashPasswordWithSecrets(
         transaction, secrets, std::string(password));
     int64_t id = people_.AddPerson(
         transaction, personInfo.email, personInfo.firstName, personInfo.lastName, hash);
     // Add entry to email verification table
-    Blob tokenBytes = auth.RandomBytes(64);
-    std::string tokenBytesHash = auth.HashBinary(tokenBytes);
-    std::string tokenBase64Encoded = auth.Base64Encode(tokenBytes);
-    std::string tokenUrlSafeEncoded = URLEncode(tokenBase64Encoded);
+    const VerifyToken token = MakeVerifyToken();
     TableHelpers::EmailVerifications emailVerifications(
         databaseHelper_, secrets);
-    emailVerifications.AddEmailVerificationById(transaction, id, tokenBytesHash);
+    emailVerifications.AddEmailVerificationById(transaction, id, token.hash);
     if (sendEmail) {
-        // Phase 3.3 of the security review: the verification link points
-        // at the SPA (kWebsiteAddressLogin), not the API. The SPA reads
-        // email + secret from the query string and immediately POSTs to
-        // /api/verify. apiLinkPrefix is no longer used in the template
-        // — we still pass it through for backwards compatibility with
-        // the existing function signature.
-        std::string spaBaseUrl = secrets->LookupSecret(
-            transaction, Secrets::kWebsiteAddressLogin);
-        std::string apiLinkPrefix = secrets->LookupSecret(
-            transaction, Secrets::kWebsiteApiLinkPrefix);
-        std::string activationLink = secrets->LookupSecret(
-            transaction, Secrets::kWebsiteActivationLink);
-
-        // Phase 1.3 componentization: brand identity for the (framework)
-        // activation-mail builder comes from app-registered secrets rather than
-        // being hardcoded in the template. The studio name doubles as the
-        // From-header display name today; TenantBranding keeps the fields
-        // separate so the tenancy project can diverge them per-tenant.
-        ::Mail::TenantBranding branding;
-        branding.studioName =
-            secrets->LookupSecret(transaction, Secrets::kMailSenderName);
-        branding.senderName = branding.studioName;
-        branding.senderAddress =
-            secrets->LookupSecret(transaction, Secrets::kMailSenderAddress);
-        branding.websiteUrl = spaBaseUrl;
-
-        std::string mailBody = Auth::Mail::GenerateVerifyMailBody(
-            personInfo.email,
-            tokenUrlSafeEncoded,
-            personInfo.firstName,
-            personInfo.lastName,
-            branding,
-            apiLinkPrefix,
-            activationLink);
-        ::Mail::MailAddress mailAddressFrom = {
-            branding.senderName, branding.senderAddress };
-        ::Mail::MailAddress mailAddressTo = {
-            personInfo.firstName + " " + personInfo.lastName,
-            personInfo.email };
         // Send verification email
-        ::Mail::MailMessage message(mailAddressFrom, mailAddressTo);
-        message.SetSubject(secrets->LookupSecret(
-            transaction, Secrets::kMailActivationEmailSubject));
-        message.SetBodyHtml(mailBody);
-        mailHelper->SendMail(message);
+        mailHelper->SendMail(MakeVerifyMail(transaction, secrets, personInfo, token.urlSafe));
     }
 }
 
@@ -174,19 +209,36 @@ bool PersonHelper::RegisterPersonOrTellTheOwner(
     ::Mail::MailHelperPtr mailHelper,
     const PersonInfo& personInfo,
     std::string_view password) {
+    const std::string hash = AuthHelper::HashPasswordWithSecrets(
+        transaction, secrets, std::string(password));
+    // Write a new account's email whether or not this makes one. mailio refuses
+    // some names (one with a quote in it, say), and only a new account's email
+    // has the name that was typed: left until the send, the refusal would be
+    // seen for a free address and never for a taken one.
+    const VerifyToken token = MakeVerifyToken();
+    const ::Mail::MailMessage verifyMail =
+        MakeVerifyMail(transaction, secrets, personInfo, token.urlSafe);
+    (void)::Mail::MailMessageText(verifyMail);
+
     // Let the insert say whether the address is taken. Looking first would let
     // a request that can't be stored (a name that isn't UTF-8, say) succeed for
     // a taken address and fail for a free one.
     transaction.RunSqlStatement("SAVEPOINT register_person");
+    bool isNew = true;
     try {
-        PreliminaryRegisterPerson(
-            transaction, secrets, mailHelper, personInfo, password, /*sendEmail=*/true);
-        transaction.RunSqlStatement("RELEASE SAVEPOINT register_person");
-        return true;
+        const int64_t id = people_.AddPerson(
+            transaction, personInfo.email, personInfo.firstName, personInfo.lastName, hash);
+        TableHelpers::EmailVerifications(databaseHelper_, secrets)
+            .AddEmailVerificationById(transaction, id, token.hash);
     }
     catch (const pqxx::unique_violation&) {
+        isNew = false;
         transaction.RunSqlStatement("ROLLBACK TO SAVEPOINT register_person");
-        transaction.RunSqlStatement("RELEASE SAVEPOINT register_person");
+    }
+    transaction.RunSqlStatement("RELEASE SAVEPOINT register_person");
+    if (isNew) {
+        QueueMail(mailHelper, verifyMail);
+        return true;
     }
 
     const KeyValueTable person = people_.LookupPersonByEmail(transaction, personInfo.email);
@@ -205,7 +257,7 @@ bool PersonHelper::RegisterPersonOrTellTheOwner(
     message.SetSubject(Mail::GenerateAccountExistsMailSubject(branding));
     message.SetBodyHtml(Mail::GenerateAccountExistsMailBody(
         branding, secrets->LookupSecret(transaction, Secrets::kWebsiteLoginLink)));
-    mailHelper->SendMail(message);
+    QueueMail(mailHelper, message);
     return false;
 }
 

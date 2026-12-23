@@ -3,6 +3,8 @@
 #include <gtest/gtest.h>
 #include <gmock/gmock.h>
 #include <algorithm>
+#include <atomic>
+#include <memory>
 #include <regex>
 #include <thread>
 
@@ -89,6 +91,7 @@ TEST(PersonHelperTest, RegisterPersonOrTellTheOwnerMakesANewAccount) {
         EXPECT_TRUE(helper.RegisterPersonOrTellTheOwner(
             transaction, secrets, mailHelper,
             PersonInfo{ "user1@example.com", "First", "Last" }, "Password123!"));
+        ThreadPool::GetInstance().Shutdown();
 
         TableHelpers::People people(testDb.GetDatabaseHelper());
         EXPECT_FALSE(people.LookupPersonByEmail(transaction, "user1@example.com").empty());
@@ -112,6 +115,7 @@ TEST(PersonHelperTest, RegisterPersonOrTellTheOwnerEmailsTheOwnerOfATakenAddress
         EXPECT_FALSE(helper.RegisterPersonOrTellTheOwner(
             transaction, secrets, mailHelper,
             PersonInfo{ "OWNER@example.com", "Mallory", "Somebody" }, "Other456!"));
+        ThreadPool::GetInstance().Shutdown();
 
         EXPECT_EQ(people.LookupPersonByEmail(transaction, "owner@example.com"), before);
         ASSERT_EQ(mailHelper->GetMessages().size(), 1u);
@@ -128,31 +132,66 @@ TEST(PersonHelperTest, RegisterPersonOrTellTheOwnerEmailsTheOwnerOfATakenAddress
     });
 }
 
-// What can't be stored fails for a taken address as it does for a free one.
+// What can't be written or stored fails for a taken address as it does for a
+// free one: a name mailio won't put in an email, and one that isn't UTF-8.
 TEST(PersonHelperTest, RegisterPersonOrTellTheOwnerFailsAlikeForBothKindsOfAddress) {
     TestDatabaseUtil testDb;
-    std::vector<std::string> errors;
-    for (const char* email : { "owner@example.com", "nobody@example.com" }) {
-        testDb.RunInTransaction("RegisterOrTellFails", [&](Transaction& transaction) {
-            TestMailHelperPtr mailHelper = MakeTestMailHelper();
-            auto secrets = Secrets::Test::MakeTestSecretsHelper();
-            PersonHelper helper = MakePersonHelper(transaction, testDb.GetDatabaseHelper());
-            helper.CreateFullyValidatedUser(
-                transaction, PersonInfo{ "owner@example.com", "Olive", "Owner" }, "Password123!");
-            try {
-                helper.RegisterPersonOrTellTheOwner(
-                    transaction, secrets, mailHelper,
-                    PersonInfo{ email, "not UTF-8: \xff", "Last" }, "Password123!");
-                ADD_FAILURE() << "stored for " << email;
-            }
-            catch (const std::exception& e) {
-                errors.push_back(e.what());
-            }
-            EXPECT_TRUE(mailHelper->GetMessages().empty());
-        });
+    for (const char* firstName : { "The \"Om\"", "not UTF-8: \xff" }) {
+        std::vector<std::string> errors;
+        for (const char* email : { "owner@example.com", "nobody@example.com" }) {
+            testDb.RunInTransaction("RegisterOrTellFails", [&](Transaction& transaction) {
+                TestMailHelperPtr mailHelper = MakeTestMailHelper();
+                auto secrets = Secrets::Test::MakeTestSecretsHelper();
+                PersonHelper helper = MakePersonHelper(transaction, testDb.GetDatabaseHelper());
+                helper.CreateFullyValidatedUser(
+                    transaction, PersonInfo{ "owner@example.com", "Olive", "Owner" },
+                    "Password123!");
+                try {
+                    helper.RegisterPersonOrTellTheOwner(
+                        transaction, secrets, mailHelper,
+                        PersonInfo{ email, firstName, "Last" }, "Password123!");
+                    ADD_FAILURE() << "stored " << firstName << " for " << email;
+                }
+                catch (const std::exception& e) {
+                    errors.push_back(e.what());
+                }
+                ThreadPool::GetInstance().Shutdown();
+                EXPECT_TRUE(mailHelper->GetMessages().empty());
+            });
+        }
+        ASSERT_EQ(errors.size(), 2u);
+        EXPECT_EQ(errors[0], errors[1]);
     }
-    ASSERT_EQ(errors.size(), 2u);
-    EXPECT_EQ(errors[0], errors[1]);
+}
+
+class RefusingMailHelper : public ::Mail::MailHelper {
+public:
+    void SendMail(const ::Mail::MailMessage&) override {
+        ++tries;
+        throw std::runtime_error("Mail message rejection.");
+    }
+    std::atomic<int> tries{0};
+};
+
+// A mail server that refuses the email, or is away, doesn't show either.
+TEST(PersonHelperTest, RegisterPersonOrTellTheOwnerKeepsAMailFailureToItself) {
+    TestDatabaseUtil testDb;
+    testDb.RunInTransaction("RegisterOrTellMailFails", [&](Transaction& transaction) {
+        auto mailHelper = std::make_shared<RefusingMailHelper>();
+        auto secrets = Secrets::Test::MakeTestSecretsHelper();
+        PersonHelper helper = MakePersonHelper(transaction, testDb.GetDatabaseHelper());
+        const PersonInfo info{ "user1@example.com", "First", "Last" };
+
+        EXPECT_TRUE(helper.RegisterPersonOrTellTheOwner(
+            transaction, secrets, mailHelper, info, "Password123!"));
+        EXPECT_FALSE(helper.RegisterPersonOrTellTheOwner(
+            transaction, secrets, mailHelper, info, "Password123!"));
+
+        ThreadPool::GetInstance().Shutdown();
+        EXPECT_EQ(mailHelper->tries, 2);
+        EXPECT_FALSE(TableHelpers::People(testDb.GetDatabaseHelper())
+            .LookupPersonByEmail(transaction, info.email).empty());
+    });
 }
 
 TEST(PersonHelperTest, PreliminaryRegisterPersonNoEmail) {

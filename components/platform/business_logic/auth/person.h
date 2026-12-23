@@ -52,8 +52,11 @@ public:
     // changed: the owner gets an email saying so, at the stored address, and
     // this returns false. True when a new account was made.
     //
-    // Every other failure throws the same thing for both kinds of address, and
-    // both do the same slow work (one password hash, one email sent).
+    // Every other failure throws the same thing for both kinds of address, an
+    // email that can't be written included, and both do the same slow work. The
+    // email is sent in the background, as a password reset's is: if that fails
+    // it is logged, and the account stands. Its owner can register again, or
+    // reset the password, and is sent another.
     bool RegisterPersonOrTellTheOwner(
         Transaction& transaction,
         Secrets::SecretsHelperPtr secrets,
