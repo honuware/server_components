@@ -193,7 +193,8 @@ std::string URLEncodeQueryValue(std::string_view value);
 std::pair<std::string_view, std::string_view> SplitString(
     std::string_view strToBeSplit, std::string_view delimiter);
 
-// Normalizes all \n without a preceding \r to be \r\n
+// Makes every line break \r\n: a \n without a \r before it, and a \r without a
+// \n after it.
 std::string NormalizeCrLf(std::string_view str);
 
 // Returns `str` with every \r and \n removed. For a value that must stay on one

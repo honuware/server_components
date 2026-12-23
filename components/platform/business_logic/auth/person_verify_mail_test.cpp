@@ -3,6 +3,7 @@
 #include <gtest/gtest.h>
 #include <gmock/gmock.h>
 
+#include "util/mail/mail_helper.h"
 #include "util/mail/tenant_branding.h"
 #include "util/types.h"
 
@@ -94,6 +95,25 @@ TEST(PersonVerifyMailTest, GenerateVerifyMailBodyBasic) {
         kEmailFrom, kEncodedSecret, kFirstName, kLastName, MakeBranding(),
         kApiPrefix, kActivation);
     EXPECT_EQ(body, NormalizeCrLf(kExpectedFull));
+}
+
+// The greeting holds the name as it was typed, and mailio refuses a body with a
+// line break that isn't CRLF: any line break in a name must still make a mail.
+TEST(PersonVerifyMailTest, LineBreakInNameStillMakesAMail) {
+    for (const std::string lineBreak : { "\r", "\n", "\r\n" }) {
+        const std::string name = "Pat" + lineBreak + "Lee";
+        SCOPED_TRACE(testing::PrintToString(name));
+        ::Mail::MailMessage message(
+            ::Mail::MailAddress{ "Studio", "sender@example.com" },
+            ::Mail::MailAddress{ name, "user@example.com" });
+        message.SetSubject("Activate");
+        message.SetBodyHtml(GenerateVerifyMailBody(
+            kEmailFrom, kEncodedSecret, name, kLastName, MakeBranding(),
+            kApiPrefix, kActivation));
+        std::string text;
+        ASSERT_NO_THROW(text = ::Mail::MailMessageText(message));
+        EXPECT_THAT(text, testing::HasSubstr("Greetings Pat\r\nLee,"));
+    }
 }
 
 // Phase 1.3 componentization: the studio name in the <h1> is substituted from
