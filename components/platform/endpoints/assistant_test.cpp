@@ -14,12 +14,15 @@
 #include "business_logic/assistant/engine/assistant_prompt.h"
 #include "business_logic/assistant/engine/assistant_worker_pool.h"
 #include "business_logic/auth/cookie_manager_test_util.h"
+#include "business_logic/tenancy/tenant_resolver.h"
+#include "db_schema/tenants.h"
 #include "endpoints/assistant_service.h"
 #include "test/src/util/database_test_helper.h"
 #include "endpoints/endpoint_test_helper.h"
 #include "db_schema/permissions.h"
 #include "db_schema/roles.h"
 #include "sql_util/table_helpers/roles.h"
+#include "util/aws/aws_signature.h"
 #include "util/claude/claude_stand_in.h"
 #include "util/json_value.h"
 #include "util/secrets/secret_keys.h"
@@ -430,6 +433,28 @@ TEST(AssistantEndpointTest, ASpentBudgetRestsUntilNextMonth) {
     });
 }
 
+TEST(AssistantEndpointTest, APersonIsHashedWithTheirSitesKeyOrItsDatabaseWithoutOne) {
+    WithSite("AssistantUserHash", [](Site& site) {
+        site.GotIt();
+        const std::string conversation = site.Start();
+        const std::string database = site.helper.GetWebApp().GetDatabaseName();
+        ASSERT_FALSE(database.empty());
+        for (const auto& [siteKey, studio] :
+            std::vector<std::pair<std::string, std::string>>{{"studio-one", "studio-one"}, {"", database}}) {
+            Tenancy::TenantContext context;
+            context.tenantId = 1;
+            context.siteKey = siteKey;
+            context.status = std::string(DbSchema::kTenantStatusActive);
+            site.helper.GetWebApp().SetTenantResolver(
+                std::make_shared<Tenancy::FixedTenantResolver>(context), Tenancy::TenancyMode::Fixed);
+            site.claude->QueueText("Hello.");
+            ASSERT_EQ(site.Say(conversation, "Hi").code, 200);
+            EXPECT_EQ(site.claude->GetRequests().back().userId,
+                Aws::Sha256Hex("assistant-user:" + studio + ":" + std::to_string(site.person)));
+        }
+    });
+}
+
 TEST(AssistantEndpointTest, AUsedUpAllowanceRestsUntilNextMonth) {
     WithSite("AssistantAllowance", [](Site& site) {
         site.GotIt();
@@ -439,7 +464,6 @@ TEST(AssistantEndpointTest, AUsedUpAllowanceRestsUntilNextMonth) {
         site.claude->QueueText("Hello.");
         ASSERT_EQ(site.Say(conversation, "Hi").code, 200);
         EXPECT_EQ(site.claude->GetRequests().back().userProfileId, "uprof_one");
-        EXPECT_EQ(site.claude->GetRequests().back().userId.size(), 64u) << "a hash";
         const Reply reply = site.Say(conversation, "Again");
         EXPECT_EQ(reply.code, 429);
         EXPECT_EQ(reply.json["limit"].Get<std::string>(), "allowance");

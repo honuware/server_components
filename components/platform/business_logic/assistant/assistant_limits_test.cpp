@@ -2,6 +2,7 @@
 
 #include <atomic>
 #include <chrono>
+#include <stdexcept>
 #include <string>
 #include <thread>
 #include <vector>
@@ -663,6 +664,12 @@ constexpr const char* kJanuary = "2027-01-01T00:00:00-08:00";
 ExtraMonth Extra(Transaction& transaction, TestDatabaseUtil& testDb, const char* monthsFirst) {
     return ExtraUsage::Load(transaction, *Secrets::MakeSecretsHelper(testDb.GetDatabaseHelper()))
         .Get(DateTimeUtil::LocalDateTokenUs(At(monthsFirst), kPacific));
+}
+
+TEST(AssistantLimitsTest, WithoutTheStudiosSecretsThereAreNoLimitsToMake) {
+    TestDatabaseUtil testDb;
+    EXPECT_THROW(AssistantLimits(testDb.GetDatabaseHelper(), RoomySettings(), kPacific, nullptr),
+        std::invalid_argument);
 }
 
 TEST(AssistantLimitsTest, WithAnAllowanceItRestsAtItPlusWhatTheLimitBuysAndNotBefore) {

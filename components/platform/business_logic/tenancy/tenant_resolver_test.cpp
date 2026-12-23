@@ -130,6 +130,16 @@ TEST(TenantResolverTest, ControlDbListsTheActiveSitesAsTheyAreNow) {
     });
 }
 
+TEST(TenantResolverTest, AResolverThatDoesntSaySoCantListItsSites) {
+    class Plain : public TenantResolver {
+    public:
+        std::optional<TenantContext> Resolve(std::string_view) override { return std::nullopt; }
+        void Invalidate(std::string_view) override {}
+        void InvalidateAll() override {}
+    } resolver;
+    EXPECT_FALSE(resolver.ListActive().has_value()) << "which isn't an empty list";
+}
+
 TEST(TenantResolverTest, FixedResolverListsItsOneSite) {
     TenantContext context;
     context.siteKey = "knotty";

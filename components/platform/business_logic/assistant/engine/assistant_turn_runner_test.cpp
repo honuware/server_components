@@ -762,7 +762,9 @@ TEST(AssistantTurnRunnerTest, ATurnThatFailsBeforeAnythingIsAnsweredIsntCounted)
         bench.claude->QueueFailure(Claude::Failure::Overloaded, 529);
         EXPECT_EQ(bench.Say("Find a").messagesLeft, 1);
         EXPECT_EQ(counted(), "1 1");
-        bench.claude->QueueText("Hello.");
+        // It had begun to, and stopped after a pause.
+        bench.claude->QueueResponse(ResponseJson(R"([{"type":"text","text":"Searching"}])", "pause_turn"));
+        bench.claude->QueueFailure(Claude::Failure::Overloaded, 529);
         EXPECT_EQ(bench.Say("Hi").messagesLeft, 0);
         EXPECT_EQ(counted(), "2 2");
         EXPECT_EQ(bench.Say("Hi").limit.limit, Limit::Allowance);

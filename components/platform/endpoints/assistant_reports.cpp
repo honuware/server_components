@@ -32,7 +32,6 @@
 #include "util/date_time_util.h"
 #include "util/error_codes.h"
 #include "util/error_response.h"
-#include "util/logging.h"
 #include "util/mail/mail_helper.h"
 #include "util/mail/tenant_branding.h"
 #include "util/thread_pool.h"
@@ -251,27 +250,6 @@ std::vector<::Mail::MailMessage> LimitMails(EndpointAuthHelper& helper, Transact
     return mails;
 }
 
-// One after another, and one that fails doesn't keep it from the other admins.
-void SendLater(EndpointAuthHelper& helper, const std::vector<::Mail::MailMessage>& mails) {
-    const ::Mail::MailHelperPtr mail = helper.GetMailHelper();
-    if (!mail) {
-        LogError() << "[assistant] event=no_mail about=extra_charge_limit\n";
-        return;
-    }
-    ThreadPool::GetInstance().Queue([mail, mails] {
-        for (const ::Mail::MailMessage& message : mails) {
-            try {
-                mail->SendMail(message);
-            } catch (const std::exception& e) {
-                LogError() << "[assistant] event=mail_failed about=extra_charge_limit error=\""
-                           << e.what() << "\"\n";
-            } catch (...) {
-                LogError() << "[assistant] event=mail_failed about=extra_charge_limit\n";
-            }
-        }
-    });
-}
-
 // ---- Flagged ----
 
 Json::JsonObject FlaggedJson(const KeyValueTable& row) {
@@ -421,7 +399,10 @@ void PutAssistantExtraChargeLimit(
         resp = JsonAnswer({{"cents", toCents}});
     });
     // Once it's committed: nobody hears of a change that wasn't kept.
-    if (!mails.empty()) SendLater(helper, mails);
+    if (!mails.empty()) {
+        ThreadPool::GetInstance().Queue(
+            [mail = helper.GetMailHelper(), mails] { SendExtraChargeLimitMails(mail, mails); });
+    }
 }
 
 void GetAssistantFlagged(EndpointAuthHelper& helper, const crow::request& req, crow::response& resp) {

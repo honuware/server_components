@@ -2,6 +2,7 @@
 
 #include "business_logic/assistant/assistant_amounts.h"
 #include "util/date_time_util.h"
+#include "util/logging.h"
 #include "util/types.h"
 
 namespace Assistant {
@@ -24,6 +25,24 @@ namespace Assistant {
           "If this isn't what you want, any admin can change it on the website, in the\n"
           "studio's settings.\n"));
     return message;
+}
+
+void SendExtraChargeLimitMails(
+    const ::Mail::MailHelperPtr& mail, const std::vector<::Mail::MailMessage>& messages) {
+    if (!mail) {
+        LogError() << "[assistant] event=no_mail about=extra_charge_limit\n";
+        return;
+    }
+    for (const ::Mail::MailMessage& message : messages) {
+        try {
+            mail->SendMail(message);
+        } catch (const std::exception& e) {
+            LogError() << "[assistant] event=mail_failed about=extra_charge_limit error=\""
+                       << e.what() << "\"\n";
+        } catch (...) {
+            LogError() << "[assistant] event=mail_failed about=extra_charge_limit\n";
+        }
+    }
 }
 
 }  // namespace Assistant
