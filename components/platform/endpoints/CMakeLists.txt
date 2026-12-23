@@ -120,6 +120,8 @@ target_sources(honuware_platform
     upload_user_photo.cpp
     delete_photo.h
     delete_photo.cpp
+    photo_access.h
+    photo_access.cpp
     get_photo.h
     get_photo.cpp
     # CommunityFinder CM3 Phase 2 §13.1: the image upload limit.

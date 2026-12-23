@@ -1,6 +1,7 @@
 #include "get_scaled_photo.h"
 
 #include "endpoints/endpoint_auth_helper.h"
+#include "endpoints/photo_access.h"
 #include "endpoints/public_photo_tables.h"
 #include "business_logic/auth/session.h"
 #include "business_logic/images/image_helper.h"
@@ -128,9 +129,10 @@ void GetScaledPhoto(
         // unauthenticated branch would otherwise reject
         // `home_page_photos` here even though we already permitted
         // it above. Bypass IsTableAllowed for the public rows; keep it
-        // for everything else.
+        // for everything else. MayReadPhoto adds one row to it: the
+        // caller's own in `people`.
         if (!isPublicRow &&
-            !endpointAuthHelper.IsTableAllowed(transaction, tableName)) {
+            !MayReadPhoto(endpointAuthHelper, transaction, tableName, tableItemId)) {
             resp = ErrorResponse::ValidationError(
                 "Table(" + std::string(tableName) + ") is not an allowed table.");
             return;
