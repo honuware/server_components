@@ -265,7 +265,10 @@ TEST(GetScaledPhotoTest, ASignedInPersonReadsTheirOwnPhoto) {
         const int64_t ownId = PersonIdOf(transaction, testDb, "reader@example.com");
 
         // None yet: what an admin gets for a row with no photo.
-        EXPECT_EQ(GetPersonPhoto(endpointHelper, ownId).code, 404);
+        crow::response none = GetPersonPhoto(endpointHelper, ownId);
+        EXPECT_EQ(none.code, 404);
+        // Kept by a shared cache, it would tell the next person who asks.
+        EXPECT_EQ(none.get_header_value("Cache-Control"), "private, no-cache");
 
         AddPhoto(transaction, testDb, ownId);
         crow::response resp = GetPersonPhoto(endpointHelper, ownId);

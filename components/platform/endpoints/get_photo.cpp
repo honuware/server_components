@@ -81,6 +81,9 @@ void GetPhoto(
 
         if (!photoData.has_value()) {
             resp = ErrorResponse::NotFound("No photo found for this item");
+            // Whether there is a photo is as private as the photo, and a shared
+            // cache may keep a 404 that doesn't say otherwise.
+            resp.set_header("Cache-Control", "private, no-cache");
             return;
         }
 

@@ -285,7 +285,10 @@ TEST(GetPhotoTest, ASignedInPersonReadsTheirOwnPhoto) {
         const std::string own = "people/" + std::to_string(personId);
 
         // None yet: what an admin gets for a row with no photo.
-        EXPECT_EQ(GetPhotoAt(endpointHelper, own).code, 404);
+        crow::response none = GetPhotoAt(endpointHelper, own);
+        EXPECT_EQ(none.code, 404);
+        // Kept by a shared cache, it would tell the next person who asks.
+        EXPECT_EQ(none.get_header_value("Cache-Control"), "private, no-cache");
 
         TableHelpers::PhotoSupportTables(testDb.GetDatabaseHelper())
             .AddPhotoSupportTable(transaction, "people");

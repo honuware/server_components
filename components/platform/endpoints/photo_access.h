@@ -18,7 +18,8 @@ namespace Endpoints {
 // asking, and the photo isn't looked up, so the refusal is the same whether or
 // not somebody else has one. False for a signed-out caller's row of `people`.
 //
-// A photo read this way is the caller's alone: send it `private`.
+// A photo read this way is the caller's alone: send it `private`, and the 404
+// when there is none too.
 bool MayReadPhoto(
     EndpointAuthHelper& endpointAuthHelper,
     Transaction& transaction,
