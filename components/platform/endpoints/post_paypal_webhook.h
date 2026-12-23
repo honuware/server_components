@@ -21,7 +21,14 @@ namespace Endpoints {
 //
 // Cheap checks come first, so a request that is plainly not PayPal's costs no
 // call to PayPal: all five headers must be there, the certificate address must
-// be PayPal's, and the body must be an event.
+// be PayPal's, and the body must be an event. Those are easily forged, so an
+// address whose events PayPal didn't vouch for too often lately (LoginGate) is
+// answered 429 without asking PayPal; PayPal sends a genuine event again.
+//
+// No database transaction is open while PayPal is asked: a studio's requests
+// share one connection, so they would all wait for PayPal's answer. The studio's
+// PayPal client, and with it the access token, is kept from one event to the
+// next (WebApp::GetPayPalClientCache).
 //
 // A verified event is handed to the app's PayPal::WebhookEventHandler
 // (registered with WebApp::SetService); an exception from it answers 500, so
@@ -30,7 +37,7 @@ namespace Endpoints {
 // handler keeps the event's id.
 //
 // The calls to PayPal use the Http::HttpClient registered with
-// WebApp::SetService, or a new one when there is none.
+// WebApp::SetService when the client is made, or a new one when there is none.
 //
 // Public and exempt from the CSRF check (PayPal has no cookie): PayPal's own
 // verification is its authentication.
