@@ -40,8 +40,8 @@ struct TableRule {
 class PersonMergeRules {
 public:
     // The framework's own tables that point at a person: sign-in state is
-    // deleted (the duplicate's sessions, remembered devices and pending
-    // tokens), role assignments move.
+    // deleted (the duplicate's sessions, remembered devices, pending tokens and
+    // linked Google and Microsoft sign-ins), role assignments move.
     static PersonMergeRules Framework();
 
     // Each returns this, so an application can chain its rules.

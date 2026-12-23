@@ -1,10 +1,14 @@
 #include "business_logic/auth/external_login_linker.h"
 
+#include <optional>
+
 #include <gtest/gtest.h>
 #include <gmock/gmock.h>
 
 #include "business_logic/auth/auth_helper.h"
 #include "business_logic/auth/person.h"
+#include "business_logic/person_merge/person_merge_helper.h"
+#include "business_logic/person_merge/person_merge_rules.h"
 #include "db_schema/people.h"
 #include "sql_util/table_helpers/external_login_codes.h"
 #include "sql_util/table_helpers/people.h"
@@ -596,6 +600,34 @@ TEST(ExternalLoginLinkerTest, ABrowserBindingIsRandomAndWellFormedAndSoIsItsHash
     EXPECT_FALSE(IsWellFormedBrowserBinding(one + "A"));
     EXPECT_FALSE(IsWellFormedBrowserBinding("=" + one.substr(1)));
     EXPECT_FALSE(IsWellFormedBrowserBinding("." + one.substr(1)));
+}
+
+// Someone makes a second account under a member's name through Microsoft, and
+// staff merge it into the member's. Their Microsoft account must not then sign
+// them in as the member.
+TEST(ExternalLoginLinkerTest, TheSignInOfAnAccountMergedAwayDoesNotSignInAsTheKeptAccount) {
+    WithFixture("LinkerAfterMerge", [](Fixture& f) {
+        const int64_t kept = f.AddPerson("pat@example.com");
+        const int64_t duplicate = f.AddPerson("other-pat@example.com");
+        f.logins.AddLink(f.transaction, duplicate, "microsoft", "t.other", "other-pat@example.com");
+        const ExternalSignInResult before = f.Finish(
+            f.MakeCode("microsoft", "t.other", "other-pat@example.com", false));
+        ASSERT_EQ(before.outcome, Outcome::SignedIn);
+        ASSERT_EQ(before.personId, duplicate);
+
+        PersonMerge::PersonMergeHelper merger(
+            f.testDb.GetDatabaseHelper(), PersonMerge::PersonMergeRules::Framework());
+        const PersonMerge::MergeResult merge =
+            merger.Merge(f.transaction, kept, duplicate, std::nullopt);
+        ASSERT_TRUE(merge.Ok()) << merge.message;
+
+        const ExternalSignInResult after = f.Finish(
+            f.MakeCode("microsoft", "t.other", "other-pat@example.com", false));
+        // A stranger to the studio again: asked for a name, signed in as nobody.
+        EXPECT_EQ(after.outcome, Outcome::NameRequired);
+        EXPECT_NE(after.personId, kept);
+        EXPECT_EQ(f.LinkCount(kept), 0);
+    });
 }
 
 }  // namespace

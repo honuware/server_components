@@ -5,6 +5,7 @@
 #include "db_schema/device_tokens.h"
 #include "db_schema/email_verifications.h"
 #include "db_schema/password_reset_tokens.h"
+#include "db_schema/person_external_logins.h"
 #include "db_schema/role_assignments.h"
 #include "db_schema/sessions.h"
 
@@ -46,12 +47,13 @@ TEST(PersonMergeRulesTest, FrameworkRulesDeleteSignInStateAndMoveRoles) {
 
     for (std::string_view table : {
              DbSchema::kSessionsTable, DbSchema::kDeviceTokensTable,
-             DbSchema::kEmailVerificationsTable, DbSchema::kPasswordResetTokensTable }) {
+             DbSchema::kEmailVerificationsTable, DbSchema::kPasswordResetTokensTable,
+             DbSchema::kPersonExternalLoginsTable }) {
         EXPECT_EQ(rules.RuleFor(table).action, RowAction::Delete) << table;
     }
     EXPECT_TRUE(rules.HasRule(DbSchema::kRoleAssignmentsTable));
     EXPECT_EQ(rules.RuleFor(DbSchema::kRoleAssignmentsTable).action, RowAction::Move);
-    EXPECT_EQ(rules.Rules().size(), 5u);
+    EXPECT_EQ(rules.Rules().size(), 6u);
 }
 
 TEST(PersonMergeRulesTest, AddBringsAnotherSetOfRulesInAndItsRuleWins) {

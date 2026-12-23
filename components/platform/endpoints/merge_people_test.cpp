@@ -9,11 +9,13 @@
 #include "business_logic/auth/person.h"
 #include "business_logic/auth/server_config.h"
 #include "db_schema/people.h"
+#include "db_schema/person_external_logins.h"
 #include "db_schema/person_merges.h"
 #include "db_schema/roles.h"
 #include "endpoints/endpoint_test_helper.h"
 #include "endpoints/web_app.h"
 #include "sql_util/table_helpers/people.h"
+#include "sql_util/table_helpers/person_external_logins.h"
 #include "sql_util/table_helpers/person_merges.h"
 #include "sql_util/table_helpers/role_assignments.h"
 #include "sql_util/table_helpers/roles.h"
@@ -288,6 +290,38 @@ TEST(MergePeopleTest, MergeMovesTheRowsDeactivatesTheDuplicateAndRecordsWhoDidIt
         EXPECT_EQ(audit.at(std::string(DbSchema::kPersonMergesMergedByPersonId)), std::to_string(scene.admin));
         EXPECT_EQ(audit.at(std::string(DbSchema::kPersonMergesId)),
                   std::to_string(body["merge_id"].Get<int64_t>()));
+    });
+}
+
+TEST(MergePeopleTest, TheDuplicatesMicrosoftLinkIsShownAsDeletedAndTheMergeDeletesIt) {
+    ServerConfigScope scope;
+    TestDatabaseUtil testDb;
+    testDb.RunInTransaction("MergeDeletesLink", [&](Transaction& transaction) {
+        EndpointTestHelper endpointHelper(transaction, testDb);
+        Scene scene = MakeScene(transaction, testDb, endpointHelper);
+        TableHelpers::PersonExternalLogins logins(testDb.GetDatabaseHelper());
+        logins.AddLink(transaction, scene.duplicate, DbSchema::kExternalProviderMicrosoft,
+                       "tenant.dupe", "dupe@example.com");
+
+        for (const char* url : { kPreview, kMerge }) {
+            crow::response resp = Post(endpointHelper, url, Ids(scene.kept, scene.duplicate));
+
+            ASSERT_EQ(resp.code, 200) << url << ": " << resp.body;
+            Json::Value body = Json::Value::FromText(resp.body);
+            bool sawLinks = false;
+            for (const auto& table : body["tables"].GetArray()) {
+                if (table["table"].Get<std::string>() == DbSchema::kPersonExternalLoginsTable) {
+                    sawLinks = true;
+                    EXPECT_EQ(table["action"].Get<std::string>(), "delete") << url;
+                    EXPECT_EQ(table["deleted"].Get<int64_t>(), 1) << url;
+                    EXPECT_EQ(table["moved"].Get<int64_t>(), 0) << url;
+                }
+            }
+            EXPECT_TRUE(sawLinks) << url;
+        }
+
+        EXPECT_EQ(logins.CountForPerson(transaction, scene.kept), 0);
+        EXPECT_EQ(logins.CountForPerson(transaction, scene.duplicate), 0);
     });
 }
 

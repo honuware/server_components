@@ -3,6 +3,7 @@
 #include "db_schema/device_tokens.h"
 #include "db_schema/email_verifications.h"
 #include "db_schema/password_reset_tokens.h"
+#include "db_schema/person_external_logins.h"
 #include "db_schema/role_assignments.h"
 #include "db_schema/sessions.h"
 
@@ -10,14 +11,17 @@ namespace PersonMerge {
 
 PersonMergeRules PersonMergeRules::Framework() {
     PersonMergeRules rules;
-    // The duplicate's way into the system goes with it: a session or a
-    // remembered device that survived the merge would sign the person in as the
-    // kept account, and a pending verification or password reset is for an
-    // address that is no longer in use.
+    // The duplicate's way into the system goes with it: a session, a remembered
+    // device or a linked Google or Microsoft sign-in that survived the merge
+    // would sign whoever made the duplicate in as the kept account, and a
+    // pending verification or password reset is for an address that is no
+    // longer in use. If a linked sign-in really is the kept person's, they can
+    // link it again from their own account.
     rules.DeleteRows(DbSchema::kSessionsTable);
     rules.DeleteRows(DbSchema::kDeviceTokensTable);
     rules.DeleteRows(DbSchema::kEmailVerificationsTable);
     rules.DeleteRows(DbSchema::kPasswordResetTokensTable);
+    rules.DeleteRows(DbSchema::kPersonExternalLoginsTable);
     // Both accounts' roles end up on the one that is kept. A role both had is
     // kept once (the unique person-and-role constraint).
     rules.MoveRows(DbSchema::kRoleAssignmentsTable);
