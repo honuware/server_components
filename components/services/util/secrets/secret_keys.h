@@ -245,6 +245,10 @@ inline constexpr std::string_view kAssistantDisplayName = "assistant_display_nam
 inline constexpr std::string_view kAssistantStudioNotes = "assistant_studio_notes";
 // Whether admins may read a conversation someone gave a thumbs-down.
 inline constexpr std::string_view kAssistantShareFlagged = "assistant_share_flagged";
+// The key that signs signed-out visitors' cookies and scrambles their network
+// addresses. Made at random the first time it is needed, so it has no default,
+// and it isn't a setting.
+inline constexpr std::string_view kAssistantVisitorKey = "assistant_visitor_key";
 
 // NOTE: yoga-studio DOMAIN keys (Square, subscription, scheduling, class
 // check-in, provider/time-off/shift, facility buffers, non-member margin) moved
