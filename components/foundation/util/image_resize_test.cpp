@@ -188,6 +188,33 @@ namespace ImageResize {
             }
         }
 
+        // What libjpeg allocates for the whole image before it gives a pixel.
+        TEST(ImageResizeTest, GetImageDimensionsSaysWhatAJpegOfSeveralScansTakesToDecode)
+        {
+            using ImageResize::Test::JpegScans;
+            using ImageResize::Test::MakeJpegWithoutPixels;
+            const auto extraBytes = [](const std::vector<char>& bytes, ImageType type) {
+                return GetImageDimensions(bytes, type).extraDecodeBytes;
+            };
+            EXPECT_EQ(extraBytes(MakeJpegWithoutPixels(8060, 8060), IMAGE_TYPE_JPEG), 0);
+            EXPECT_EQ(extraBytes(
+                ImageResize::Test::MakePngWithoutPixels(8060, 8060), IMAGE_TYPE_PNG), 0);
+
+            // 1008 x 1008 blocks of 64 coefficients, 2 bytes each, in 3 colours.
+            constexpr int64_t kEveryCoefficient = int64_t{1008} * 1008 * 64 * 2 * 3;
+            EXPECT_EQ(extraBytes(
+                MakeJpegWithoutPixels(8060, 8060, JpegScans::kProgressive), IMAGE_TYPE_JPEG),
+                kEveryCoefficient);
+            EXPECT_EQ(extraBytes(
+                MakeJpegWithoutPixels(8060, 8060, JpegScans::kOnePerColour), IMAGE_TYPE_JPEG),
+                kEveryCoefficient);
+
+            // A block for each pixel, still of 64 coefficients.
+            EXPECT_EQ(extraBytes(
+                MakeJpegWithoutPixels(1000, 1000, JpegScans::kOnePixelBlocks), IMAGE_TYPE_JPEG),
+                int64_t{1000} * 1000 * 64 * 2 * 3);
+        }
+
         TEST(ImageResizeTest, GetImageDimensionsReadsABmpsHeaderWithoutItsPixels)
         {
             boost::gil::rgb8_image_t img(12, 7);

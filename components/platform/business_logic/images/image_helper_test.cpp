@@ -192,6 +192,63 @@ TEST(ImageHelperTest, UploadRefusesAJpegWithASideOverWhatLibjpegDecodes) {
     });
 }
 
+// 65 million pixels are allowed 4 bytes each. A progressive JPEG takes 9 for
+// each of its own, so it is refused well under 65 million.
+TEST(ImageHelperTest, UploadRefusesAJpegThatTakesMoreMemoryThanThePixelLimitAllows) {
+    using ImageResize::Test::JpegScans;
+    using ImageResize::Test::MakeJpegWithoutPixels;
+    TestDatabaseUtil testDb;
+    testDb.RunInTransaction("JpegMemory", [&](Transaction& transaction) {
+        DatabaseHelper databaseHelper = testDb.GetDatabaseHelper();
+        TableHelpers::PhotoSupportTables photoSupportTables(databaseHelper);
+        photoSupportTables.AddPhotoSupportTable(transaction, "people");
+        ImageHelper imageHelper(databaseHelper, Secrets::Test::MakeTestSecretsHelper());
+        const auto upload = [&](const std::vector<char>& bytes) {
+            return imageHelper.UploadAndAssociatePhoto(transaction, "people", 1, bytes, "jpeg");
+        };
+
+        for (JpegScans scans : {JpegScans::kProgressive, JpegScans::kOnePerColour}) {
+            const UploadResult result = upload(MakeJpegWithoutPixels(8060, 8060, scans));
+            EXPECT_FALSE(result.success);
+            EXPECT_EQ(result.errorMessage,
+                      "This image is too large: 8060 by 8060 pixels. "
+                      "Please upload a smaller copy of it.");
+        }
+        // A million pixels, and 384 MB of coefficients.
+        EXPECT_EQ(upload(MakeJpegWithoutPixels(1000, 1000, JpegScans::kOnePixelBlocks)).errorMessage,
+                  "This image is too large: 1000 by 1000 pixels. "
+                  "Please upload a smaller copy of it.");
+        EXPECT_FALSE(imageHelper.HasPhoto(transaction, "people", 1));
+    });
+}
+
+// 64 x 48 progressive is 3072 pixels, and 48 blocks of 128 bytes in 3 colours:
+// 18432 bytes, which count as 4608 more.
+TEST(ImageHelperTest, AProgressiveJpegWithinThePixelLimitIsDecoded) {
+    TestDatabaseUtil testDb;
+    testDb.RunInTransaction("ProgressiveLimit", [&](Transaction& transaction) {
+        DatabaseHelper databaseHelper = testDb.GetDatabaseHelper();
+        TableHelpers::PhotoSupportTables photoSupportTables(databaseHelper);
+        photoSupportTables.AddPhotoSupportTable(transaction, "people");
+        auto secretsHelper = Secrets::Test::MakeTestSecretsHelper();
+        ImageHelper imageHelper(databaseHelper, secretsHelper);
+        const auto jpeg = ImageResize::Test::MakeJpegWithoutPixels(
+            64, 48, ImageResize::Test::JpegScans::kProgressive);
+
+        secretsHelper->AddSecret(transaction, Secrets::kImageMaxSourcePixels, "7679");
+        EXPECT_EQ(imageHelper.UploadAndAssociatePhoto(
+                      transaction, "people", 1, jpeg, "jpeg").errorMessage,
+                  "This image is too large: 64 by 48 pixels. "
+                  "Please upload a smaller copy of it.");
+
+        // Past the check, the decoder is asked for the pixels, and has none.
+        secretsHelper->AddSecret(transaction, Secrets::kImageMaxSourcePixels, "7680");
+        EXPECT_THROW(
+            imageHelper.UploadAndAssociatePhoto(transaction, "people", 1, jpeg, "jpeg"),
+            std::exception);
+    });
+}
+
 TEST(ImageHelperTest, ARefusedImageLeavesTheOldPhotoInPlace) {
     TestDatabaseUtil testDb;
     testDb.RunInTransaction("RefusedKeepsOld", [&](Transaction& transaction) {

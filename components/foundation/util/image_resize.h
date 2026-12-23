@@ -1,6 +1,7 @@
 #pragma once
 
 #include <cstddef>
+#include <cstdint>
 #include <vector>
 
 namespace ImageResize {
@@ -18,6 +19,12 @@ namespace ImageResize {
     struct ImageDimensions {
         int width = 0;
         int height = 0;
+        // What the decoder has to hold for the whole image besides its pixels.
+        // 0 for a PNG, a BMP and an ordinary JPEG, which are decoded a few rows
+        // at a time. A JPEG sent in several scans (a progressive one) needs
+        // every coefficient of every colour in memory at once: twice as much as
+        // its pixels, without chroma subsampling, and far more in a crafted file.
+        int64_t extraDecodeBytes = 0;
     };
 
     struct RgbColor {
@@ -36,7 +43,7 @@ namespace ImageResize {
     ImageDimensions GetImageDimensions(const std::vector<char>& srcImage, ImageType imageType);
 
     // Decodes the whole image and throws a std::exception if it can't be. It
-    // takes width x height x 3 bytes, so check GetImageDimensions first.
+    // takes width x height x 3 bytes and extraDecodeBytes, so check GetImageDimensions first.
     void RequireDecodableImage(const std::vector<char>& srcImage, ImageType imageType);
 
     std::vector<char> ResizeImage(const std::vector<char>& srcImage, int width, int height, ImageType imageType);

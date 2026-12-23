@@ -171,6 +171,27 @@ namespace ImageResize {
 
         void IgnoreJpegWarning(j_common_ptr) {}
 
+        // What libjpeg allocates for the coefficients of a JPEG whose header it has
+        // read: nothing when all of it comes in one scan, or every colour's whole
+        // blocks, rounded up to its sampling factors (jdcoefct.c). Counted in
+        // blocks, not pixels, because a file can choose blocks of one pixel, each
+        // still taking the memory of 64.
+        int64_t JpegCoefficientBytes(const jpeg_decompress_struct& jpeg) {
+            if (!jpeg_has_multiple_scans(const_cast<jpeg_decompress_struct*>(&jpeg))) {
+                return 0;
+            }
+            const auto roundUp = [](int64_t blocks, int factor) {
+                return (blocks + factor - 1) / factor * factor;
+            };
+            int64_t blocks = 0;
+            for (int i = 0; i < jpeg.num_components; ++i) {
+                const jpeg_component_info& colour = jpeg.comp_info[i];
+                blocks += roundUp(colour.width_in_blocks, colour.h_samp_factor)
+                    * roundUp(colour.height_in_blocks, colour.v_samp_factor);
+            }
+            return blocks * static_cast<int64_t>(sizeof(JBLOCK));
+        }
+
         // The size a JPEG declares. jpeg_read_header stops where the pixels start.
         //
         // Not asked of GIL's read_image_info: libjpeg refuses a side over
@@ -189,7 +210,7 @@ namespace ImageResize {
             errors.base.output_message = IgnoreJpegWarning;
             if (setjmp(errors.jump)) {
                 const ImageDimensions declared{
-                    static_cast<int>(jpeg.image_width), static_cast<int>(jpeg.image_height) };
+                    static_cast<int>(jpeg.image_width), static_cast<int>(jpeg.image_height), 0 };
                 jpeg_destroy_decompress(&jpeg);
                 if (errors.base.msg_code == JERR_IMAGE_TOO_BIG) {
                     return declared;
@@ -201,7 +222,8 @@ namespace ImageResize {
                 &jpeg, reinterpret_cast<const unsigned char*>(srcImage.data()), srcImage.size());
             jpeg_read_header(&jpeg, TRUE);
             const ImageDimensions dimensions{
-                static_cast<int>(jpeg.image_width), static_cast<int>(jpeg.image_height) };
+                static_cast<int>(jpeg.image_width), static_cast<int>(jpeg.image_height),
+                JpegCoefficientBytes(jpeg) };
             jpeg_destroy_decompress(&jpeg);
             return dimensions;
         }

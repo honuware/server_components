@@ -162,7 +162,11 @@ std::optional<PhotoData> ImageHelper::EnforceMaxDimensions(
     // few pixels it has.
     const bool overJpegSide = imageTypeEnum == ImageResize::IMAGE_TYPE_JPEG
         && std::max(dims.width, dims.height) > ImageResize::kMaxJpegSide;
-    if (overJpegSide || static_cast<int64_t>(dims.width) * dims.height > maxPixels) {
+    // The limit allows for a pixel's own bytes; whatever else the decoder has to
+    // hold counts as the pixels it would have been.
+    const int64_t pixels = static_cast<int64_t>(dims.width) * dims.height
+        + dims.extraDecodeBytes / kImagePixelLimitBytesPerPixel;
+    if (overJpegSide || pixels > maxPixels) {
         errorMessage = FormatString(kTooManyPixelsMessage, {
             {"width", std::to_string(dims.width)},
             {"height", std::to_string(dims.height)}});

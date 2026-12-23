@@ -39,17 +39,37 @@ std::vector<char> MakePngWithoutPixels(uint32_t width, uint32_t height) {
     return std::vector<char>(png.begin(), png.end());
 }
 
-std::vector<char> MakeJpegWithoutPixels(uint16_t width, uint16_t height) {
+std::vector<char> MakeJpegWithoutPixels(uint16_t width, uint16_t height, JpegScans scans) {
     const std::string size = BigEndian((static_cast<uint32_t>(height) << 16) | width);
+    // The frame's marker says how the file is coded: C0 baseline, C1 extended
+    // (which allows other block sizes), C2 progressive.
+    char frameMarker = '\xc0';
+    // The last coefficient the first scan holds. A progressive file's first scan
+    // has only number 0; and outside one, a last coefficient of 0 is how libjpeg
+    // is told that the blocks are one pixel.
+    char lastCoefficient = 63;
+    if (scans == JpegScans::kProgressive) {
+        frameMarker = '\xc2';
+        lastCoefficient = 0;
+    } else if (scans == JpegScans::kOnePixelBlocks) {
+        frameMarker = '\xc1';
+        lastCoefficient = 0;
+    }
+    // The scan's colours, each its number and its Huffman tables: all three, or
+    // the first alone when each has a scan of its own.
+    const bool threeColours = scans == JpegScans::kOne || scans == JpegScans::kProgressive;
+    const std::string scanColours = threeColours
+        ? std::string("\x03\x01\x00\x02\x00\x03\x00", 7) : std::string("\x01\x01\x00", 3);
+
     // Each part is its marker, its length (2 bytes), then its data.
     const std::string jpeg = std::string("\xff\xd8")
         // The frame: 8 bits a sample, the size, and three colours, each its
         // number, its sampling (1 x 1) and its quantization table.
-        + std::string("\xff\xc0\x00\x11\x08", 5) + size
+        + "\xff" + frameMarker + std::string("\x00\x11\x08", 3) + size
         + std::string("\x03\x01\x11\x00\x02\x11\x00\x03\x11\x00", 10)
-        // The scan: the same three colours, each with its Huffman tables, then
-        // which coefficients it holds (0 to 63).
-        + std::string("\xff\xda\x00\x0c\x03\x01\x00\x02\x00\x03\x00\x00\x3f\x00", 14);
+        // The scan: its colours, then the first and last coefficient it holds.
+        + std::string("\xff\xda\x00", 3) + static_cast<char>(scanColours.size() + 5)
+        + scanColours + '\0' + lastCoefficient + '\0';
     return std::vector<char>(jpeg.begin(), jpeg.end());
 }
 
