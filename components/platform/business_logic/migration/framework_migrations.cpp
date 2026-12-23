@@ -20,6 +20,7 @@
 #include "db_schema/role_assignments.h"
 #include "db_schema/role_permissions.h"
 #include "db_schema/person_merges.h"
+#include "db_schema/platform_requests.h"
 #include "db_schema/roles.h"
 #include "db_schema/site_assets.h"
 #include "db_schema/work_items.h"
@@ -387,6 +388,25 @@ std::vector<Migration> BuildFrameworkMigrations() {
                     [&](std::string_view key, std::string_view value) {
                         transaction.RunSqlStatement(sql, std::string(key), std::string(value));
                     });
+            },
+        },
+        // Helpdesk Phase 10: what studios asked the platform team. A new
+        // database gets the table from CreateFrameworkTables; this brings it to
+        // one installed before it existed. Skipped when present, as 0008 is, and
+        // like it has no foreign keys, so this table alone describes it.
+        Migration{
+            NamespacedMigrationId(kFrameworkMigrationNamespace,
+                                  "0011_platform_requests"),
+            [](Transaction& transaction) {
+                for (const std::string& table : DbMeta::ListTables(transaction)) {
+                    if (table == DbSchema::kPlatformRequestsTable) {
+                        return;
+                    }
+                }
+                DbSchema::DatabaseInfo databaseInfo("");
+                DbSchema::MakePlatformRequestsTable(databaseInfo);
+                DbOps::CreateTable(
+                    transaction, databaseInfo, DbSchema::kPlatformRequestsTable);
             },
         },
     };

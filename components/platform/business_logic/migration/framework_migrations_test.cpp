@@ -23,6 +23,7 @@
 #include "db_schema/role_assignments.h"
 #include "db_schema/role_permissions.h"
 #include "db_schema/person_merges.h"
+#include "db_schema/platform_requests.h"
 #include "db_schema/roles.h"
 #include "db_schema/site_assets.h"
 #include "db_schema/work_items.h"
@@ -34,6 +35,7 @@
 #include "sql_util/table_helpers/admin_column_data_info.h"
 #include "sql_util/table_helpers/assistant_conversations.h"
 #include "sql_util/table_helpers/assistant_messages.h"
+#include "sql_util/table_helpers/platform_requests.h"
 #include "sql_util/table_helpers/admin_column_redactions.h"
 #include "sql_util/table_helpers/device_tokens.h"
 #include "sql_util/table_helpers/email_verifications.h"
@@ -645,6 +647,38 @@ TEST(FrameworkMigrationsTest, AssistantMigrationCreatesTheTablesAndSeedsTheSetti
     });
 }
 
+// Helpdesk Phase 10: a database installed before platform_requests existed gets
+// it from `--migrate`, and the next deploy's run leaves its rows alone.
+TEST(FrameworkMigrationsTest, PlatformRequestsMigrationCreatesTheTableAndIsSafeTwice) {
+    TestDatabaseUtil testDb;
+    testDb.RunInTransaction("PlatformRequestsMigration", [&](Transaction& transaction) {
+        DbOps::DropTable(transaction, DbSchema::kPlatformRequestsTable);
+
+        const std::vector<Migration> migrations = BuildFrameworkMigrations();
+        const Migration* platformRequests = nullptr;
+        for (const Migration& migration : migrations) {
+            if (migration.id == NamespacedMigrationId(
+                    kFrameworkMigrationNamespace, "0011_platform_requests")) {
+                platformRequests = &migration;
+            }
+        }
+        ASSERT_NE(platformRequests, nullptr) << "the migration is missing from the chain";
+        platformRequests->apply(transaction);
+
+        TableHelpers::PlatformRequests requests(testDb.GetDatabaseHelper());
+        const TableHelpers::NewPlatformRequest request{
+            "a", "Studio A", "Sam Staff", "staff", "sam@example.com", "question", "How?", ""};
+        const int64_t id = requests.AddRequest(transaction, request);
+        EXPECT_NO_THROW(platformRequests->apply(transaction));
+        EXPECT_EQ(requests.GetRequest(transaction, id).at("words"), "How?");
+
+        TableHelpers::NewPlatformRequest unknown = request;
+        unknown.kind = "complaint";
+        EXPECT_THROW(requests.AddRequest(transaction, unknown), std::exception)
+            << "the checks came with it";
+    });
+}
+
 TEST(FrameworkMigrationsTest, TheChainIsSafeOnAFreshDatabaseThatAlreadyHasEverything) {
     // The case a migration chain is easiest to get wrong: `--recreate_database`
     // builds every table and records NOTHING in schema_migrations, so the next
@@ -672,6 +706,7 @@ TEST(FrameworkMigrationsTest, RunningTheChainTwiceIsSafe) {
         DbOps::DropTable(transaction, DbSchema::kExternalLoginCodesTable);
         DbOps::DropTable(transaction, DbSchema::kWorkItemsTable);
         DbOps::DropTable(transaction, DbSchema::kPersonMergesTable);
+        DbOps::DropTable(transaction, DbSchema::kPlatformRequestsTable);
         for (std::string_view table : DbSchema::AssistantTables()) {
             DbOps::DropTable(transaction, table);
         }
