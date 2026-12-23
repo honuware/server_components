@@ -30,6 +30,9 @@ constexpr int64_t kDefaultPasswordResetMaxFailuresPerIp = 30;
 constexpr int64_t kDefaultPasswordResetFailureWindowMicros = 900LL * 1000000LL;
 constexpr int64_t kDefaultPayPalWebhookMaxFailuresPerIp = 20;
 constexpr int64_t kDefaultPayPalWebhookFailureWindowMicros = 900LL * 1000000LL;
+constexpr int64_t kDefaultRegisterMaxRequestsPerEmail = 5;
+constexpr int64_t kDefaultRegisterMaxRequestsPerIp = 20;
+constexpr int64_t kDefaultRegisterRequestWindowMicros = 3600LL * 1000000LL;  // 1 hour
 
 }  // namespace
 
@@ -215,6 +218,46 @@ LoginGateResult LoginGate::CheckBeforeForgotPassword(
         int64_t ipRequests = attempts.RecentAttemptCountForIp(
             transaction, ip,
             DbSchema::kLoginAttemptsKindPasswordResetRequest,
+            windowMicros);
+        if (ipRequests >= ipThreshold) {
+            return LoginGateResult::RateLimitedIp;
+        }
+    }
+    return LoginGateResult::Allow;
+}
+
+LoginGateResult LoginGate::CheckBeforeRegister(
+    Transaction& transaction,
+    Secrets::SecretsHelperPtr secrets,
+    std::string_view email,
+    std::string_view ip) {
+    int64_t windowMicros = LookupInt64Secret(
+        transaction, secrets,
+        Secrets::kAuthRegisterRequestWindowInMicros,
+        kDefaultRegisterRequestWindowMicros);
+    int64_t emailThreshold = LookupInt64Secret(
+        transaction, secrets,
+        Secrets::kAuthRegisterMaxRequestsPerEmailPerWindow,
+        kDefaultRegisterMaxRequestsPerEmail);
+    int64_t ipThreshold = LookupInt64Secret(
+        transaction, secrets,
+        Secrets::kAuthRegisterMaxRequestsPerIpPerWindow,
+        kDefaultRegisterMaxRequestsPerIp);
+
+    TableHelpers::LoginAttempts attempts(databaseHelper_);
+    if (!email.empty()) {
+        int64_t emailRequests = attempts.RecentAttemptCountForEmail(
+            transaction, email,
+            DbSchema::kLoginAttemptsKindRegister,
+            windowMicros);
+        if (emailRequests >= emailThreshold) {
+            return LoginGateResult::RateLimitedEmail;
+        }
+    }
+    if (!ip.empty()) {
+        int64_t ipRequests = attempts.RecentAttemptCountForIp(
+            transaction, ip,
+            DbSchema::kLoginAttemptsKindRegister,
             windowMicros);
         if (ipRequests >= ipThreshold) {
             return LoginGateResult::RateLimitedIp;

@@ -1,5 +1,6 @@
 #include "password_reset_mail.h"
 
+#include "util/html_escape.h"
 #include "util/types.h"
 
 namespace Auth {
@@ -62,7 +63,7 @@ std::string GeneratePasswordResetMailBody(
     params["reset_link"] = BuildPasswordResetLink(
         branding.websiteUrl, data.resetPath, data.email, data.secret);
     params["ttl_minutes"] = std::to_string(data.ttlMinutes);
-    return NormalizeCrLf(FormatString(kBodyTemplate, params));
+    return NormalizeCrLf(FormatHtml(kBodyTemplate, params));
 }
 
 }  // namespace Mail

@@ -2,8 +2,12 @@
 
 #include "endpoints/endpoint_auth_helper.h"
 #include "endpoints/registration_hooks.h"
+#include "business_logic/auth/login_gate.h"
 #include "business_logic/auth/person.h"
+#include "business_logic/auth/proxy_trust.h"
+#include "db_schema/login_attempts.h"
 #include "db_schema/people.h"
+#include "sql_util/table_helpers/login_attempts.h"
 #include "sql_util/table_helpers/people.h"
 #include "util/error_response.h"
 #include "util/json_value.h"
@@ -49,7 +53,7 @@ public:
 
 void Register(
     EndpointAuthHelper& endpointAuthHelper,
-    const crow::request&,
+    const crow::request& req,
     crow::response& resp,
     const Json::Value& message) {
     if (!message.HasChildren()) {
@@ -94,6 +98,31 @@ void Register(
     std::string lastName = lastNameValue->Get<std::string>();
     std::string email = emailValue->Get<std::string>();
     std::string password = passwordValue->Get<std::string>();
+
+    // A registration mails whatever address was typed, so requests are capped
+    // per address and per IP. The request is counted here, in a transaction of
+    // its own: one that goes on to fail still counts, and a burst can't get
+    // ahead of its own count while the password is being hashed.
+    const std::string clientIp = Auth::ResolveClientIp(req);
+    bool allowed = false;
+    endpointAuthHelper.GetTransactionProvider()->RunInTransaction(
+        [&](Transaction& transaction) {
+            const std::string countedEmail = TableHelpers::NormalizePersonEmail(email);
+            Auth::LoginGate gate(endpointAuthHelper.GetDatabaseHelper());
+            allowed = gate.CheckBeforeRegister(
+                transaction, endpointAuthHelper.GetSecretsHelper(),
+                countedEmail, clientIp) == Auth::LoginGateResult::Allow;
+            if (allowed) {
+                TableHelpers::LoginAttempts attempts(
+                    endpointAuthHelper.GetDatabaseHelper());
+                attempts.RecordAttempt(transaction, countedEmail, clientIp,
+                    DbSchema::kLoginAttemptsKindRegister, /*success=*/true);
+            }
+        });
+    if (!allowed) {
+        resp = ErrorResponse::TooManyAttempts();
+        return;
+    }
 
     endpointAuthHelper.GetTransactionProvider()->RunInTransaction(
         [&](Transaction& transaction) {

@@ -347,3 +347,14 @@ std::string NormalizeCrLf(std::string_view in) {
     }
     return out;
 }
+
+std::string RemoveCrLf(std::string_view str) {
+    std::string out;
+    out.reserve(str.size());
+    for (char c : str) {
+        if (c != '\r' && c != '\n') {
+            out += c;
+        }
+    }
+    return out;
+}

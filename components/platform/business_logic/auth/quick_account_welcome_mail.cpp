@@ -54,10 +54,8 @@ std::string GenerateQuickAccountWelcomeBody(
     params["temporary_password"] = data.temporaryPassword;
     params["studio_name"] = branding.studioName;
     // Beta feedback 9.2: the studio's body font and theme colours, as every
-    // app email has them since 5.11.
-    ::Mail::AddMailLookParams(branding.look, params);
-
-    return NormalizeCrLf(FormatString(kWelcomeMailTemplate, params));
+    // app email has them since 5.11. Everything else is escaped.
+    return ::Mail::FormatMailBody(kWelcomeMailTemplate, params, branding.look);
 }
 
 }  // namespace Mail

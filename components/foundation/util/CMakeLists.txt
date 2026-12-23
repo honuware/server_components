@@ -21,6 +21,8 @@ target_sources(honuware_foundation
     error_codes.h
     error_response.h
     error_response.cpp
+    html_escape.h
+    html_escape.cpp
     ical_generator.h
     ical_generator.cpp
     file_util.h
@@ -61,6 +63,7 @@ target_sources(${HONUWARE_TESTS_TARGET}
     destructive_guard_test.cpp
     env_test.cpp
     error_response_test.cpp
+    html_escape_test.cpp
     ical_generator_test.cpp
     image_resize_test.cpp
     image_resize_test_util_test.cpp

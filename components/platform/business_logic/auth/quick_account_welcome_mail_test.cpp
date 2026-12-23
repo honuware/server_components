@@ -145,6 +145,27 @@ TEST(QuickAccountWelcomeMailTest, APlainBrandingKeepsTheNeutralLook) {
     EXPECT_THAT(body, testing::HasSubstr(".header { background-color: #4a5568;"));
 }
 
+// The front desk types the name and the address; neither may become markup.
+TEST(QuickAccountWelcomeMailTest, TypedMarkupArrivesAsText) {
+    QuickAccountWelcomeData data;
+    data.firstName = "<a href=\"x\">Pay</a> & co";
+    data.email = "\"<b>x</b>\"@example.com";
+    data.temporaryPassword = "Temp<Pass>";
+    ::Mail::MailLook look;
+    look.fontFamily = ::Mail::MailFontStack("Open Sans");
+
+    std::string body = GenerateQuickAccountWelcomeBody(
+        data, ::Mail::MailBranding(MakeBranding(), look));
+
+    EXPECT_THAT(body, testing::HasSubstr(
+        "<p>Hello &lt;a href=&quot;x&quot;&gt;Pay&lt;/a&gt; &amp; co,</p>"));
+    EXPECT_THAT(body, testing::Not(testing::HasSubstr("<a href=\"x\">")));
+    EXPECT_THAT(body, testing::HasSubstr("&quot;&lt;b&gt;x&lt;/b&gt;&quot;@example.com"));
+    EXPECT_THAT(body, testing::HasSubstr("Temp&lt;Pass&gt;"));
+    // The styles are the server's own: a quoted font name keeps its quotes.
+    EXPECT_THAT(body, testing::HasSubstr("font-family: 'Open Sans', Arial, sans-serif;"));
+}
+
 }  // namespace
 }  // namespace Mail
 }  // namespace Auth

@@ -143,6 +143,11 @@ defined unconditionally on every platform.
 
 - Use `FormatString` with `{placeholder}` template constants (`util/types.h`) for
   dynamic strings, not line-by-line stream building.
+- Build HTML with `FormatHtml` (`util/html_escape.h`), or an email body with
+  `::Mail::FormatMailBody` (`business_logic/branding/mail_layout.h`): every value
+  is escaped unless its key is named as HTML the server built. Never `FormatString`
+  for HTML: it would make markup of a name or note someone typed. Subjects and
+  plain-text bodies do use `FormatString`, unescaped; `SetSubject` removes CR and LF.
 - Wrap generated email HTML bodies with `NormalizeCrLf(...)` — mailio requires
   `\r\n` line endings and rejects the bare `\n` in raw string literals.
 - Resolve a mail From-address via `::Mail::LoadSenderAddress(secrets, txn)` (note

@@ -229,6 +229,15 @@ TEST(MailHelperTest, TestMailHelperSend) {
     ASSERT_EQ(testMailHelper->GetMessages()[1], message2);
 }
 
+TEST(MailHelperTest, SubjectIsOneLineOfPlainText) {
+    MailMessage message(MailAddress{ "Sender", "sender@test.com" },
+                        MailAddress{ "Recipient", "recipient@test.com" });
+    message.SetSubject("<b>Pat</b> & co\r\nBcc: everyone@test.com\ninvited you");
+    // Not escaped: a subject would show "&amp;" as those characters.
+    EXPECT_EQ(message.GetSubject(),
+              "<b>Pat</b> & coBcc: everyone@test.cominvited you");
+}
+
 TEST(MailHelperTest, AddAttachmentBasic) {
     MailAddress from{ "Sender", "sender@test.com" };
     MailAddress to{ "Recipient", "recipient@test.com" };

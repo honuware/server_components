@@ -256,5 +256,26 @@ TEST(MailLayoutTest, AddsTheSharedStylesAndEveryColourToATemplatesParameters) {
     EXPECT_EQ(rendered.find("{mail_"), std::string::npos);
 }
 
+// --- FormatMailBody ---
+
+TEST(MailLayoutTest, FormatMailBodyEscapesTheDataAndKeepsTheStyles) {
+    MailLook look;
+    look.fontFamily = MailFontStack("Open Sans");
+    const std::string body = FormatMailBody(
+        "<style>\n{mail_base_styles}\n.x { font-family: {mail_font_family}; }\n</style>\n"
+        "<p>{first_name}</p>{footer}",
+        { { "first_name", "<b>Ada</b>" }, { "footer", "<p>Bye</p>" } },
+        look, { "footer" });
+    EXPECT_EQ(body, NormalizeCrLf(
+        "<style>\n" + MailBaseStyles(look) +
+        "\n.x { font-family: 'Open Sans', Arial, sans-serif; }\n</style>\n"
+        "<p>&lt;b&gt;Ada&lt;/b&gt;</p><p>Bye</p>"));
+}
+
+TEST(MailLayoutTest, FormatMailBodyEscapesAPieceNotNamedAsRaw) {
+    EXPECT_EQ(FormatMailBody("{footer}\n", { { "footer", "<p>Bye</p>" } }, MailLook()),
+              "&lt;p&gt;Bye&lt;/p&gt;\r\n");
+}
+
 }  // namespace
 }  // namespace Mail

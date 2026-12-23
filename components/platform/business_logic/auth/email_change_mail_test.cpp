@@ -47,7 +47,7 @@ R"(<!DOCTYPE html>
     <h1>Test Studio</h1>
     <p>Hello Alice,</p>
     <p>Someone asked to change the email address of the Test Studio account alice@example.com to this one, alice.new@example.org.</p>
-    <p><a href="https://example.com/confirm-email-change?email=alice%40example.com&new_email=alice.new%40example.org&secret=AbC-123_xyz">Confirm your new email address</a></p>
+    <p><a href="https://example.com/confirm-email-change?email=alice%40example.com&amp;new_email=alice.new%40example.org&amp;secret=AbC-123_xyz">Confirm your new email address</a></p>
     <p>This link expires in 24 hours and works once. Until it is followed, the account keeps its old address.</p>
     <p>If you didn't ask for this, ignore this email. Nothing has changed.</p>
 </body>
@@ -90,6 +90,23 @@ TEST(EmailChangeMailTest, NoticeBodyMatchesTheTemplate) {
     EXPECT_EQ(GenerateEmailChangedNoticeBody(
                   "Alice", "alice@example.com", "alice.new@example.org", MakeBranding()),
               NormalizeCrLf(kExpectedNoticeBody));
+}
+
+TEST(EmailChangeMailTest, TypedTextIsShownAsTypedInBothBodies) {
+    const std::string typed = "<a href=\"x\">Pay</a> & co";
+    const std::string shown = "&lt;a href=&quot;x&quot;&gt;Pay&lt;/a&gt; &amp; co";
+    EmailChangeMailData data = MakeData();
+    data.firstName = typed;
+    data.currentEmail = typed;
+    data.newEmail = typed;
+
+    for (const std::string& body : {
+             GenerateEmailChangeConfirmMailBody(data, MakeBranding()),
+             GenerateEmailChangedNoticeBody(typed, typed, typed, MakeBranding())}) {
+        EXPECT_THAT(body, HasSubstr("Hello " + shown + ","));
+        EXPECT_THAT(body, HasSubstr(shown + " to "));
+        EXPECT_THAT(body, Not(HasSubstr("<a href=\"x\">")));
+    }
 }
 
 TEST(EmailChangeMailTest, BodiesUseCrLfLineEndings) {

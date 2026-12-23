@@ -5,27 +5,13 @@
 #include "business_logic/auth/form_encoding.h"
 #include "business_logic/auth/stand_in_identity_provider.h"
 #include "util/error_response.h"
+#include "util/html_escape.h"
 
 namespace Endpoints {
 namespace {
 
 const char* const kAuthorizeFields[] = {
     "client_id", "redirect_uri", "state", "nonce", "code_challenge", "code_challenge_method" };
-
-std::string EscapeHtml(const std::string& text) {
-    std::string escaped;
-    for (char c : text) {
-        switch (c) {
-        case '&': escaped += "&amp;"; break;
-        case '<': escaped += "&lt;"; break;
-        case '>': escaped += "&gt;"; break;
-        case '"': escaped += "&quot;"; break;
-        case '\'': escaped += "&#39;"; break;
-        default: escaped += c;
-        }
-    }
-    return escaped;
-}
 
 std::string Query(const crow::request& req, const char* name) {
     const char* value = req.url_params.get(name);

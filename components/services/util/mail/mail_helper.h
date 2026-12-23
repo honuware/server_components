@@ -6,6 +6,8 @@
 #include <string_view>
 #include <memory>
 
+#include "util/types.h"
+
 namespace Secrets {
 
     class SecretsHelper;
@@ -39,7 +41,10 @@ public:
     MailMessage& operator=(const MailMessage&) = default;
     ~MailMessage() = default;
 
-    void SetSubject(const std::string_view subject) { subject_ = subject; }
+    // A subject is one line of plain text: any CR or LF is removed, whatever a
+    // value put into it held, so it can't start another header. It is not HTML,
+    // so nothing in it is escaped.
+    void SetSubject(const std::string_view subject) { subject_ = RemoveCrLf(subject); }
     void SetBodyText(const std::string_view bodyText) { bodyText_ = bodyText; }
     void SetBodyHtml(const std::string_view bodyHtml) { bodyHtml_ = bodyHtml; }
     void AddAttachment(const std::string& filename, const std::string& content,

@@ -196,6 +196,10 @@ std::pair<std::string_view, std::string_view> SplitString(
 // Normalizes all \n without a preceding \r to be \r\n
 std::string NormalizeCrLf(std::string_view str);
 
+// Returns `str` with every \r and \n removed. For a value that must stay on one
+// line, such as an email's subject.
+std::string RemoveCrLf(std::string_view str);
+
 // Implementation detail for ContainerContains
 namespace detail {
 

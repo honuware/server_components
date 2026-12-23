@@ -469,6 +469,13 @@ namespace
             Eq("Mixed\r\nLines\r\nAnd\r\nNewlines"));
     }
 
+    TEST(TypesTest, RemoveCrLfBasic) {
+        EXPECT_THAT(RemoveCrLf(""), Eq(""));
+        EXPECT_THAT(RemoveCrLf("One line"), Eq("One line"));
+        EXPECT_THAT(
+            RemoveCrLf("\r\nPat\r\nBcc: x\n\ry\r"), Eq("PatBcc: xy"));
+    }
+
     TEST(TypesTest, ContainerContainsBasic) {
         StringSet stringSet;
         stringSet.insert("value1");

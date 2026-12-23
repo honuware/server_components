@@ -66,7 +66,7 @@ TEST(ForgotPasswordTest, AKnownEmailGets200AndOneMail) {
             endpointHelper.GetMailHelper()->GetMessages()[0];
         EXPECT_EQ(message.GetTo()[0].address, "alice@example.com");
         EXPECT_THAT(message.GetBodyHtml(),
-                    HasSubstr("reset-password?email=alice%40example.com&secret="));
+                    HasSubstr("reset-password?email=alice%40example.com&amp;secret="));
     });
 }
 

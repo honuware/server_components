@@ -46,7 +46,7 @@ R"(<!DOCTYPE html>
     <h1>Test Studio</h1>
     <p>Hello Alice,</p>
     <p>Someone asked to reset the password for the Test Studio account alice@example.com.</p>
-    <p><a href="https://example.com/reset-password?email=alice%40example.com&secret=AbC-123_xyz">Reset your password</a></p>
+    <p><a href="https://example.com/reset-password?email=alice%40example.com&amp;secret=AbC-123_xyz">Reset your password</a></p>
     <p>This link expires in 60 minutes and works once.</p>
     <p>If you didn't ask for this, ignore this email. Your password has not changed.</p>
 </body>
@@ -109,6 +109,25 @@ TEST(PasswordResetMailTest, LinkEncodesAPlusAddressedEmail) {
 TEST(PasswordResetMailTest, LinkEncodesEverythingOutsideTheUnreservedSet) {
     EXPECT_EQ(BuildPasswordResetLink("https://e.com/", "r", "a b&c=d/e?", "s"),
               "https://e.com/r?email=a%20b%26c%3Dd%2Fe%3F&secret=s");
+}
+
+TEST(PasswordResetMailTest, TypedMarkupArrivesAsText) {
+    PasswordResetMailData data = MakeData();
+    data.firstName = "<a href=\"x\">Pay</a> & co";
+    data.email = "\"<b>x</b>\"@example.com";
+    ::Mail::TenantBranding branding = MakeBranding();
+    branding.studioName = "Tom & Jo's";
+
+    const std::string body = GeneratePasswordResetMailBody(data, branding);
+    EXPECT_THAT(body, HasSubstr(
+        "<p>Hello &lt;a href=&quot;x&quot;&gt;Pay&lt;/a&gt; &amp; co,</p>"));
+    EXPECT_THAT(body, Not(HasSubstr("<a href=\"x\">")));
+    EXPECT_THAT(body, HasSubstr("account &quot;&lt;b&gt;x&lt;/b&gt;&quot;@example.com."));
+    EXPECT_THAT(body, HasSubstr("<h1>Tom &amp; Jo&#39;s</h1>"));
+
+    // A subject is plain text: escaped, it would read "Tom &amp; Jo&#39;s".
+    EXPECT_EQ(GeneratePasswordResetMailSubject(branding),
+              "Reset your Tom & Jo's password");
 }
 
 }  // namespace
