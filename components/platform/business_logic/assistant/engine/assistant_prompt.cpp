@@ -54,9 +54,29 @@ constexpr std::string_view kNotice = R"({display_name} is an AI assistant for {s
 
 AI answers can be wrong. Check before you pay.
 
-What you type, and what it looks up for you, is sent to Amazon Bedrock, a service of Amazon Web Services, to write each answer. It may be processed outside your country. Conversations are kept for {days}, then deleted.
+What you type, and what it looks up for you, {sent} Conversations are kept for {days}, then deleted.
 
 Please don't type health details, card numbers or passwords.)";
+
+// What becomes of the words, for each place they can go.
+std::string_view SentText(Claude::Source source) {
+    switch (source) {
+    case Claude::Source::Bedrock:
+        return "is sent to Amazon Bedrock, a service of Amazon Web Services, to write each answer. It "
+               "may be processed outside your country.";
+    case Claude::Source::ClaudePlatformAws:
+        return "is sent through Amazon Web Services to Anthropic, the company that makes the AI model, "
+               "to write each answer. It may be processed outside your country.";
+    case Claude::Source::ClaudeApi:
+        return "is sent to Anthropic, the company that makes the AI model, to write each answer. It may "
+               "be processed outside your country.";
+    case Claude::Source::Off:
+    case Claude::Source::StandIn:
+        break;
+    }
+    return "stays on this website's server: a stand-in for the AI model, made for testing, writes each "
+           "answer.";
+}
 
 // Each {name} replaced once over, so a value that holds braces stays as it is.
 std::string Fill(
@@ -150,10 +170,23 @@ std::string RulesText(std::string_view studioName) {
     return Fill(kRules, {{"{studio_name}", std::string(studioName)}});
 }
 
-std::string NoticeText(
-    std::string_view displayName, std::string_view studioName, int64_t retentionDays) {
+int NoticeVersion(Claude::Source source) {
+    // Never renumber these: people's Got it is stored with them.
+    int place = 0;
+    switch (source) {
+    case Claude::Source::Off:
+    case Claude::Source::StandIn: place = 0; break;
+    case Claude::Source::Bedrock: place = 1; break;
+    case Claude::Source::ClaudePlatformAws: place = 2; break;
+    case Claude::Source::ClaudeApi: place = 3; break;
+    }
+    return kNoticeWording * 10 + place;
+}
+
+std::string NoticeText(std::string_view displayName, std::string_view studioName,
+    int64_t retentionDays, Claude::Source source) {
     return Fill(kNotice, {{"{display_name}", std::string(displayName)},
-        {"{studio_name}", std::string(studioName)},
+        {"{studio_name}", std::string(studioName)}, {"{sent}", std::string(SentText(source))},
         {"{days}", retentionDays == 1 ? "1 day" : std::to_string(retentionDays) + " days"}});
 }
 

@@ -68,10 +68,10 @@ struct AssistantParts {
 };
 
 // Registers what the /api/assistant routes need with WebApp::SetService: the
-// client, its prices, the turns' threads and the application's parts. Call it
-// once at start-up. With no client (HONUWARE_ASSISTANT_SOURCE=off) it does
-// nothing, and the routes say the assistant isn't available, as they do in a
-// program that never calls it:
+// client, its prices, where it sends messages, the turns' threads and the
+// application's parts. Call it once at start-up. With no client
+// (HONUWARE_ASSISTANT_SOURCE=off) it does nothing, and the routes say the
+// assistant isn't available, as they do in a program that never calls it:
 //
 //   auto config = Claude::ClaudeConfig::FromEnvironment();
 //   Endpoints::InstallAssistant(webApp, config, Claude::MakeClaudeClient(config), parts);

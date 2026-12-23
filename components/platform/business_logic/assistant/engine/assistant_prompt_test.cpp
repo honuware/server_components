@@ -59,11 +59,25 @@ TEST(AssistantPromptTest, TheRulesNameNoToolButThePlatformsAndNoSitesFeatures) {
 }
 
 TEST(AssistantPromptTest, TheNoticeNamesTheHelpdeskTheStudioAndTheDays) {
-    const std::string notice = NoticeText("Help", "Test Studio", 30);
+    const std::string notice = NoticeText("Help", "Test Studio", 30, Claude::Source::Bedrock);
     EXPECT_THAT(notice, StartsWith("Help is an AI assistant for Test Studio and this website."));
     EXPECT_THAT(notice, HasSubstr("kept for 30 days, then"));
-    EXPECT_THAT(NoticeText("Help", "Test Studio", 1), HasSubstr("kept for 1 day, then"));
+    EXPECT_THAT(NoticeText("Help", "Test Studio", 1, Claude::Source::Bedrock),
+        HasSubstr("kept for 1 day, then"));
     EXPECT_THAT(notice, Not(HasSubstr("{")));
+}
+
+TEST(AssistantPromptTest, TheNoticeSaysWhereMessagesGoAndEachPlaceHasItsOwnVersion) {
+    const auto notice = [](Claude::Source source) { return NoticeText("Help", "Test Studio", 30, source); };
+    EXPECT_THAT(notice(Claude::Source::Bedrock), HasSubstr("is sent to Amazon Bedrock"));
+    EXPECT_THAT(notice(Claude::Source::ClaudePlatformAws),
+        HasSubstr("is sent through Amazon Web Services to Anthropic"));
+    EXPECT_THAT(notice(Claude::Source::ClaudeApi), HasSubstr("is sent to Anthropic"));
+    EXPECT_THAT(notice(Claude::Source::ClaudeApi), Not(HasSubstr("Amazon")));
+    EXPECT_THAT(notice(Claude::Source::StandIn), HasSubstr("stays on this website's server"));
+    EXPECT_EQ((std::set<int>{NoticeVersion(Claude::Source::Bedrock),
+                  NoticeVersion(Claude::Source::ClaudePlatformAws), NoticeVersion(Claude::Source::ClaudeApi),
+                  NoticeVersion(Claude::Source::StandIn)}).size(), 4u);
 }
 
 TEST(AssistantPromptTest, TheSystemBlocksComeBackAndAreCachedTogetherForAnHour) {

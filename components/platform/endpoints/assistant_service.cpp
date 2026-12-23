@@ -34,6 +34,7 @@ void InstallAssistant(WebApp& webApp, const Claude::ClaudeConfig& config,
     }
     webApp.SetService<Claude::ClaudeClient>(std::move(client));
     webApp.SetService<Claude::PriceTable>(std::make_shared<Claude::PriceTable>(config.prices));
+    webApp.SetService<Claude::Source>(std::make_shared<Claude::Source>(config.source));
     webApp.SetService<AssistantToolProvider>(std::move(parts.tools));
     webApp.SetService<Assistant::AssistantCatalogs>(std::move(parts.catalogs));
     webApp.SetService<Assistant::AssistantContextProvider>(std::move(parts.context));

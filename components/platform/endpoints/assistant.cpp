@@ -100,6 +100,7 @@ struct Caller {
     AssistantSettings settings;
     std::string studioName;
     std::string timeZone;
+    Claude::Source source = Claude::Source::Off;  // where messages are sent
 };
 
 // The person asking, or std::nullopt with `resp` set: 401 signed out, 403 when
@@ -119,7 +120,7 @@ std::optional<Caller> Admit(
             const AssistantContextProvider::Studio studio{
                 transaction, helper.GetDatabaseHelper(), *helper.GetSecretsHelper()};
             return Caller{std::move(*person), std::move(settings), context->StudioName(studio),
-                context->StudioTimeZone(studio)};
+                context->StudioTimeZone(studio), *helper.GetService<Claude::Source>()};
         }
     }
     resp = Unavailable();
@@ -352,7 +353,7 @@ void GetAssistantStatus(EndpointAuthHelper& helper, crow::response& resp) {
         }
         const AssistantSettings& settings = caller->settings;
         const bool seen = TableHelpers::AssistantNoticeAcknowledgements(helper.GetDatabaseHelper())
-            .HasAcknowledged(transaction, caller->person.id, kNoticeVersion);
+            .HasAcknowledged(transaction, caller->person.id, NoticeVersion(caller->source));
         Json::JsonObject json{
             {"available", true},
             {"display_name", settings.displayName},
@@ -360,8 +361,9 @@ void GetAssistantStatus(EndpointAuthHelper& helper, crow::response& resp) {
             {"share_flagged", settings.shareFlagged},
             {"notice", Json::Value(Json::JsonObject{
                 {"needed", !seen},
-                {"version", kNoticeVersion},
-                {"text", NoticeText(settings.displayName, caller->studioName, settings.retentionDays)},
+                {"version", NoticeVersion(caller->source)},
+                {"text", NoticeText(settings.displayName, caller->studioName, settings.retentionDays,
+                    caller->source)},
             })},
             {"limit", nullptr},
         };
@@ -389,13 +391,13 @@ void PostAssistantNotice(EndpointAuthHelper& helper, const crow::request& req, c
             return;
         }
         // A page left open while the notice changed showed the old one.
-        if (version->Get<int64_t>() != kNoticeVersion) {
+        if (version->Get<int64_t>() != NoticeVersion(caller.source)) {
             resp = Conflict("The notice has changed. Read the new one.", "assistant_notice_changed");
             return;
         }
         TableHelpers::AssistantNoticeAcknowledgements(helper.GetDatabaseHelper())
-            .Acknowledge(transaction, caller.person.id, kNoticeVersion);
-        resp = JsonAnswer({{"version", kNoticeVersion}});
+            .Acknowledge(transaction, caller.person.id, NoticeVersion(caller.source));
+        resp = JsonAnswer({{"version", NoticeVersion(caller.source)}});
     });
 }
 
@@ -509,7 +511,7 @@ bool PostAssistantMessage(EndpointAuthHelper& helper, const crow::request& req,
     const std::string text = TypedText(req, "text");
     ForCaller(helper, resp, [&](Transaction& transaction, const Caller& caller) {
         if (!TableHelpers::AssistantNoticeAcknowledgements(helper.GetDatabaseHelper())
-                 .HasAcknowledged(transaction, caller.person.id, kNoticeVersion)) {
+                 .HasAcknowledged(transaction, caller.person.id, NoticeVersion(caller.source))) {
             resp = Conflict("Read the notice and press Got it first.", "assistant_notice_required");
             return;
         }

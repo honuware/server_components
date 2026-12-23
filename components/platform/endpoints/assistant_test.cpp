@@ -55,15 +55,20 @@ struct Site {
     Site(Transaction& transaction, TestDatabaseUtil& database, bool install = true)
         : txn(transaction), testDb(database), helper(transaction, database) {
         Set(Secrets::kAssistantEnabledForMembers, "true");
-        if (install) {
-            Claude::ClaudeConfig config;
-            config.workers = 1;
-            config.queueSize = 1;
-            InstallAssistant(helper.GetWebApp(), config, claude,
-                {tools, std::make_shared<Assistant::AssistantCatalogs>(Assistant::Test::MakeCatalogs()),
-                    std::make_shared<Assistant::Test::SiteContext>()});
-        }
+        if (install) Install(source);
         person = SignIn("member@example.com");
+    }
+
+    // As a server set to send messages to `where` starts.
+    void Install(Claude::Source where) {
+        source = where;
+        Claude::ClaudeConfig config;
+        config.source = where;
+        config.workers = 1;
+        config.queueSize = 1;
+        InstallAssistant(helper.GetWebApp(), config, claude,
+            {tools, std::make_shared<Assistant::AssistantCatalogs>(Assistant::Test::MakeCatalogs()),
+                std::make_shared<Assistant::Test::SiteContext>()});
     }
 
     void Set(std::string_view key, std::string_view value) {
@@ -93,7 +98,7 @@ struct Site {
     }
 
     void GotIt() {
-        EXPECT_EQ(Post("notice", R"({"version":)" + std::to_string(Assistant::kNoticeVersion) + "}").code, 200);
+        EXPECT_EQ(Post("notice", R"({"version":)" + std::to_string(Assistant::NoticeVersion(source)) + "}").code, 200);
     }
     std::string Start() {
         return std::to_string(Post("conversations").json["conversation_id"].Get<int64_t>());
@@ -109,6 +114,7 @@ struct Site {
     TestDatabaseUtil& testDb;
     std::shared_ptr<Claude::ScriptedClaude> claude = std::make_shared<Claude::ScriptedClaude>();
     std::shared_ptr<SiteTools> tools = std::make_shared<SiteTools>();
+    Claude::Source source = Claude::Source::Bedrock;
     EndpointTestHelper helper;
     int64_t person = 0;
 };
@@ -187,7 +193,7 @@ TEST(AssistantEndpointTest, NothingIsSentUntilTheNoticeIsRead) {
         const Reply status = site.Get("status");
         const Json::Value& notice = status.json["notice"];
         EXPECT_TRUE(notice["needed"].Get<bool>());
-        EXPECT_EQ(notice["version"].Get<int64_t>(), Assistant::kNoticeVersion);
+        EXPECT_EQ(notice["version"].Get<int64_t>(), Assistant::NoticeVersion(site.source));
         EXPECT_THAT(notice["text"].Get<std::string>(), HasSubstr("Test Studio"));
 
         const std::string conversation = site.Start();
@@ -213,6 +219,27 @@ TEST(AssistantEndpointTest, NothingIsSentUntilTheNoticeIsRead) {
         site.txn.RunSqlStatement("UPDATE assistant_notice_acknowledgements SET notice_version = 0");
         EXPECT_TRUE(site.Get("status").json["notice"]["needed"].Get<bool>());
         EXPECT_EQ(site.Say(conversation, "Hi").code, 409);
+    });
+}
+
+TEST(AssistantEndpointTest, TheNoticeSaysWhereThisServerSendsMessagesAndAsksAgainWhenThatChanges) {
+    WithSite("AssistantNoticeSource", [](Site& site) {
+        const auto text = [&] { return site.Get("status").json["notice"]["text"].Get<std::string>(); };
+        const auto needed = [&] { return site.Get("status").json["notice"]["needed"].Get<bool>(); };
+        EXPECT_THAT(text(), HasSubstr("Amazon Bedrock"));
+        const int bedrock = Assistant::NoticeVersion(site.source);
+        site.GotIt();
+        EXPECT_FALSE(needed());
+
+        site.Install(Claude::Source::ClaudeApi);
+        EXPECT_THAT(text(), HasSubstr("sent to Anthropic"));
+        EXPECT_THAT(text(), Not(HasSubstr("Amazon")));
+        EXPECT_TRUE(needed()) << "they agreed to something else";
+        EXPECT_EQ(site.Say(site.Start(), "Hi").Code(), "assistant_notice_required");
+        EXPECT_EQ(site.Post("notice", R"({"version":)" + std::to_string(bedrock) + "}").Code(),
+            "assistant_notice_changed");
+        site.GotIt();
+        EXPECT_FALSE(needed());
     });
 }
 

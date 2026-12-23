@@ -128,7 +128,7 @@ TEST(AssistantLiveServerTest, ASlowAnswerDelaysNobodyElse) {
         };
         withoutToken = send("POST", "/api/assistant/conversations", "{}", "");
         send("POST", "/api/assistant/notice",
-            R"({"version":)" + std::to_string(Assistant::kNoticeVersion) + "}", csrf);
+            R"({"version":)" + std::to_string(Assistant::NoticeVersion(Claude::Source::Off)) + "}", csrf);
         const Json::Value conversation = Json::Value::FromText(
             send("POST", "/api/assistant/conversations", "{}", csrf).body);
         const std::string path = "/api/assistant/conversations/"

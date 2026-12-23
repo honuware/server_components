@@ -9,6 +9,7 @@
 
 #include "business_logic/assistant/engine/assistant_catalogs.h"
 #include "business_logic/assistant/engine/assistant_context.h"
+#include "util/claude/claude_config.h"
 #include "util/claude/claude_messages.h"
 #include "util/json_value.h"
 #include "util/types.h"
@@ -32,12 +33,16 @@ std::vector<Claude::SystemBlock> SystemBlocks(std::string_view systemJson);
 
 // ---- The notice before the first message (5.3) ----
 
-// Raise it whenever NoticeText's wording changes, or where messages are sent
-// does: everyone is then asked once more.
-inline constexpr int kNoticeVersion = 1;
+// Raise it whenever NoticeText's wording changes: everyone is then asked once
+// more.
+inline constexpr int kNoticeWording = 1;
 
-std::string NoticeText(
-    std::string_view displayName, std::string_view studioName, int64_t retentionDays);
+// The version a person's Got it is kept under. It changes with where messages
+// are sent as well, since that is what they agreed to.
+int NoticeVersion(Claude::Source source);
+
+std::string NoticeText(std::string_view displayName, std::string_view studioName,
+    int64_t retentionDays, Claude::Source source);
 
 // ---- What the browser says about the page (3.9) ----
 
