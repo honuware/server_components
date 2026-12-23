@@ -1,0 +1,123 @@
+#pragma once
+
+#include <chrono>
+#include <cstdint>
+#include <optional>
+#include <string>
+#include <string_view>
+#include <vector>
+
+namespace Claude {
+
+// The Claude Messages API's request and response, as far as the assistant uses
+// them. https://platform.claude.com/docs/en/api/messages
+
+// How long a prompt prefix stays in Claude's cache after it's last used.
+enum class CacheLifetime { None, FiveMinutes, OneHour };
+
+enum class Role { User, Assistant, System };
+
+struct SystemBlock {
+    std::string text;
+    // Anything but None puts a cache breakpoint after this block: the tools and
+    // every system block up to here are cached together. A longer lifetime must
+    // come before a shorter one.
+    CacheLifetime cache = CacheLifetime::None;
+};
+
+struct Message {
+    Role role = Role::User;
+    // The message's `content`, as JSON text: an array of blocks, or a string. It
+    // goes into the request byte for byte. For an assistant message, exactly the
+    // Response::contentJson it came from: Claude checks that its thinking blocks
+    // come back unchanged.
+    std::string contentJson;
+};
+
+enum class Effort { Low, Medium, High };
+
+enum class ToolChoice {
+    Auto,  // Claude decides
+    None,  // no tool calls this time; the tools stay in the cached prefix
+};
+
+struct MessagesRequest {
+    int maxTokens = 2048;  // thinking counts toward it
+    Effort effort = Effort::Low;
+    bool thinking = true;
+    ToolChoice toolChoice = ToolChoice::Auto;
+    // The whole `tools` array as JSON text, byte for byte. Empty for no tools.
+    std::string toolsJson;
+    std::vector<SystemBlock> system;
+    std::vector<Message> messages;
+    // Caches the conversation up to its last message for five minutes. The
+    // stored messages stay as they are: the API places the breakpoint itself.
+    bool cacheConversation = false;
+    // When whoever asked stops waiting. No attempt outlives it.
+    std::optional<std::chrono::steady_clock::time_point> deadline;
+};
+
+// The request's JSON body, built as text. Throws std::invalid_argument when a
+// stored piece isn't the JSON it should be, so a damaged row can't change what
+// the rest of the request says.
+std::string BuildRequestBody(const MessagesRequest& request, std::string_view model);
+
+struct Usage {
+    int64_t inputTokens = 0;  // read at the full price: neither from nor to the cache
+    int64_t outputTokens = 0;
+    int64_t cacheReadTokens = 0;
+    int64_t cacheWrite5mTokens = 0;
+    int64_t cacheWrite1hTokens = 0;
+
+    // Everything in the prompt, cached or not: what the 100,000-token price step
+    // and a conversation's length limit count.
+    int64_t PromptTokens() const {
+        return inputTokens + cacheReadTokens + cacheWrite5mTokens + cacheWrite1hTokens;
+    }
+};
+
+enum class StopReason {
+    EndTurn,
+    ToolUse,
+    MaxTokens,
+    StopSequence,
+    PauseTurn,
+    Refusal,
+    Other,  // one this code doesn't know; stopReasonText has it
+};
+
+struct ContentBlock {
+    std::string type;  // "text", "thinking", "tool_use", ...
+    std::string rawJson;  // the block exactly as it came
+};
+
+struct ToolCall {
+    std::string id;
+    std::string name;
+    std::string inputJson;  // a JSON object, as it came
+};
+
+struct Response {
+    std::string id;
+    std::string model;
+    // The `content` array exactly as it came: store this, and send it back as the
+    // assistant message's contentJson.
+    std::string contentJson;
+    std::vector<ContentBlock> blocks;
+    // The text blocks, a blank line between them.
+    std::string text;
+    // Run these only when stopReason is ToolUse: at any other stop one may be cut
+    // short.
+    std::vector<ToolCall> toolCalls;
+    StopReason stopReason = StopReason::Other;
+    std::string stopReasonText;
+    // Only with StopReason::Refusal, and either may still be empty.
+    std::string refusalCategory;
+    std::string refusalExplanation;
+    Usage usage;
+};
+
+// std::nullopt when `body` isn't a Messages API response.
+std::optional<Response> ParseResponse(std::string_view body);
+
+}  // namespace Claude

@@ -22,8 +22,8 @@ that isn't `claude/...`.
 ## The layer DAG is law
 
 Components stack low→high: `foundation → data → services → platform → testing →
-tests`, with `square` a side branch on `foundation` only. A target may link only
-targets **below** it. This is enforced at configure time by
+tests`, with `square` and `claude` side branches on `foundation` only (`platform`
+may link `claude`, never `square`). A target may link only targets **below** it. This is enforced at configure time by
 `cmake/honuware_layering.cmake`; an upward/sideways edge fails the build with a
 "honuware layering violation" message. To add a component or change an edge, edit
 the allow-lists in that file deliberately — it is the single source of truth for
@@ -42,6 +42,10 @@ Layer intent:
 - **platform** — framework `db_schema` + `table_helpers`, `business_logic`
   (auth / images / migration engine), and the web core (WebApp, middleware
   guards, generic CRUD + admin-metadata endpoints).
+- **claude** — `util/claude`, the client for Claude (Amazon Bedrock, Claude
+  Platform on AWS or the Claude API), its prices, and the stand-in models that
+  tests and walkthroughs use. It knows nothing of an assistant or a database.
+  AWS signing and credentials are `util/aws`, in foundation.
 - **testing** — the reusable harness (Postgres test support, gtest matchers,
   endpoint test helper, service doubles). Application-agnostic: it takes the
   composed schema as an injected input rather than calling any app root.
@@ -60,6 +64,31 @@ Layer intent:
   `CMakeLists.txt`), which establishes the `#include` prefixes (`util/...`,
   `sql_util/...`, `business_logic/...`, `test/src/util/...`). Includes use those
   full prefixes, not bare same-directory names.
+
+## Environment variables
+
+`README.md` has the general ones. These choose the model an assistant talks to:
+one set per deployment, read by `Claude::ClaudeConfig::FromEnvironment()`. A bad
+value stops the server at start-up. They have no legacy names.
+
+| variable | behaviour |
+|---|---|
+| `HONUWARE_ASSISTANT_SOURCE` | where requests go: `off` (default), `bedrock`, `claude_platform_aws`, `claude_api`, or `stand_in`, a made-up model for tests and walkthroughs that a production server refuses to start with |
+| `HONUWARE_ASSISTANT_REGION` | the AWS region; `us-west-2` by default |
+| `HONUWARE_ASSISTANT_BEDROCK_SERVICE` | which Bedrock address: `runtime` (default) or `mantle` |
+| `HONUWARE_ASSISTANT_ENDPOINT` | `global` (default), or `us` to have requests processed only in the US, at 10 percent more. `us` works only with `bedrock`, and with `mantle` it needs `HONUWARE_ASSISTANT_MODEL` too |
+| `HONUWARE_ASSISTANT_MODEL` | the model ID. By default Claude Haiku 5.5's: `global.anthropic.claude-haiku-5-5` (`us.` with `us`) on `runtime`, `anthropic.claude-haiku-5-5` on `mantle`, `claude-haiku-5-5` elsewhere |
+| `HONUWARE_ASSISTANT_BEDROCK_API_KEY` | optional Bedrock key, used instead of signing with AWS credentials |
+| `HONUWARE_ASSISTANT_ANTHROPIC_API_KEY` | needed for `claude_api` |
+| `HONUWARE_ASSISTANT_WORKSPACE_ID` | needed for `claude_platform_aws` |
+| `HONUWARE_ASSISTANT_PRICES` | replaces the prices in code: US dollars per million tokens of input, output, cache read, 5-minute cache write and 1-hour cache write, as `0.10,0.50,0.01,0.125,0.20` |
+| `HONUWARE_ASSISTANT_WORKERS` | threads that run assistant turns, 1 to 64; 4 by default |
+| `HONUWARE_ASSISTANT_QUEUE` | turns that may wait for a thread, 1 to 1000; 16 by default |
+| `HONUWARE_ASSISTANT_STAND_IN` | with `stand_in`: `rules` (default) for the built-in rules, or the path of a JSON file of rules (`claude_stand_in.h` has the format) |
+
+Signing uses AWS's own variables (`AWS_ACCESS_KEY_ID`, `AWS_SECRET_ACCESS_KEY`,
+`AWS_SESSION_TOKEN`, `AWS_PROFILE`, `AWS_SHARED_CREDENTIALS_FILE`, and the ones
+ECS sets), then the EC2 instance's role: see `util/aws/aws_credentials.h`.
 
 ## Testing conventions
 

@@ -131,6 +131,9 @@ include(${CMAKE_CURRENT_LIST_DIR}/cmake/honuware_layering.cmake)
 #   honuware_authorize_net = util/authorize_net Authorize.Net client (Accept.js
 #                         tokens, CIM profiles, void/refund) + webhook signature
 #                         check; links payments + foundation
+#   honuware_claude     = util/claude Claude Messages API client (Amazon Bedrock,
+#                         Claude Platform on AWS or the Claude API), its prices
+#                         and the stand-in models; links foundation only
 #   honuware_scheduler  = generic scheduled-jobs engine; links foundation only
 #   honuware_platform   = framework db_schema + table_helpers, business_logic
 #                         auth/images/migration engine, web core; links services
@@ -146,6 +149,7 @@ honuware_add_component(NAME honuware_square)
 honuware_add_component(NAME honuware_stripe)
 honuware_add_component(NAME honuware_paypal)
 honuware_add_component(NAME honuware_authorize_net)
+honuware_add_component(NAME honuware_claude)
 honuware_add_component(NAME honuware_scheduler)
 honuware_add_component(NAME honuware_platform)
 honuware_add_component(NAME honuware_testing)
@@ -225,6 +229,7 @@ add_subdirectory(components/square)
 add_subdirectory(components/stripe)
 add_subdirectory(components/paypal)
 add_subdirectory(components/authorize_net)
+add_subdirectory(components/claude)
 add_subdirectory(components/scheduler)
 add_subdirectory(components/platform)
 add_subdirectory(components/testing)
@@ -241,6 +246,7 @@ add_subdirectory(components/testing)
 # fails to resolve. These run in BOTH modes — in consumed mode the app removed its
 # own copies of these edges and relies on us to declare them.
 target_link_libraries(honuware_platform PUBLIC
+    honuware_claude
     honuware_stripe
     honuware_paypal
     honuware_authorize_net
