@@ -64,6 +64,11 @@ namespace DbSchema {
 	inline constexpr std::string_view kAuthEventsKindExternalLoginLinked = "external_login_linked";
 	inline constexpr std::string_view kAuthEventsKindExternalLoginRemoved = "external_login_removed";
 
+	// Helpdesk Phase 11: an admin changed the most the studio will be charged for
+	// extra helpdesk messages. detail_json has from_cents and to_cents.
+	inline constexpr std::string_view kAuthEventsKindAssistantExtraChargeLimitChanged =
+		"assistant_extra_charge_limit_changed";
+
 	void MakeAuthEventsTable(DatabaseInfo databaseInfo);
 
 	// (person_id, when_us DESC) and (kind, when_us DESC) so an

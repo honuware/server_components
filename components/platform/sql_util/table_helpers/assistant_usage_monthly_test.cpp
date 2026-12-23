@@ -50,6 +50,7 @@ TEST(AssistantUsageMonthlyTableTest, TheStudioMonthIsEveryTiersCostAndAlerts) {
         EXPECT_EQ(usage.GetStudioMonth(transaction, kMonth).costMicros, 0);
         AssistantUsage cost;
         cost.costMicros = 10;
+        cost.messages = 3;
         usage.Add(transaction, kMonth, "member", cost);
         usage.Add(transaction, kMonth, "staff", cost);
         usage.Add(transaction, kOtherMonth, "staff", cost);
@@ -61,6 +62,7 @@ TEST(AssistantUsageMonthlyTableTest, TheStudioMonthIsEveryTiersCostAndAlerts) {
 
         const AssistantUsageMonthly::StudioMonth month = usage.GetStudioMonth(transaction, kMonth);
         EXPECT_EQ(month.costMicros, 20);
+        EXPECT_EQ(month.messages, 6);
         EXPECT_EQ(month.budgetAlert80Cents, 2500);
         EXPECT_EQ(month.budgetAlert100Cents, 0);
         EXPECT_EQ(Column(usage.GetMonth(transaction, kMonth, "member"),

@@ -27,7 +27,8 @@ constexpr std::string_view kSqlAdd =
     "refusals = u.refusals + EXCLUDED.refusals";
 
 constexpr std::string_view kSqlGetStudioMonth =
-    "SELECT COALESCE(SUM(cost_micros), 0)::bigint AS cost_micros, "
+    "SELECT COALESCE(SUM(messages), 0)::bigint AS messages, "
+    "COALESCE(SUM(cost_micros), 0)::bigint AS cost_micros, "
     "COALESCE(MAX(budget_alert_80_cents), 0) AS budget_alert_80_cents, "
     "COALESCE(MAX(budget_alert_100_cents), 0) AS budget_alert_100_cents "
     "FROM assistant_usage_monthly WHERE month_date_us = $1";
@@ -75,6 +76,7 @@ AssistantUsageMonthly::StudioMonth AssistantUsageMonthly::GetStudioMonth(
     const KeyValueTable row = transaction.RunSqlStatementReturningOneRow(
         kSqlGetStudioMonth, StringFromInt(monthDateUs));
     return StudioMonth{
+        Number(row, DbSchema::kAssistantUsageMonthlyMessages),
         Number(row, DbSchema::kAssistantUsageMonthlyCostMicros),
         Number(row, DbSchema::kAssistantUsageMonthlyBudgetAlert80Cents),
         Number(row, DbSchema::kAssistantUsageMonthlyBudgetAlert100Cents),

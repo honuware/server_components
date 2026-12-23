@@ -430,6 +430,24 @@ TEST(AssistantEndpointTest, ASpentBudgetRestsUntilNextMonth) {
     });
 }
 
+TEST(AssistantEndpointTest, AUsedUpAllowanceRestsUntilNextMonth) {
+    WithSite("AssistantAllowance", [](Site& site) {
+        site.GotIt();
+        const std::string conversation = site.Start();
+        site.Set(Secrets::kAssistantIncludedMessages, "1");
+        site.Set(Secrets::kAssistantUserProfileId, "uprof_one");
+        site.claude->QueueText("Hello.");
+        ASSERT_EQ(site.Say(conversation, "Hi").code, 200);
+        EXPECT_EQ(site.claude->GetRequests().back().userProfileId, "uprof_one");
+        EXPECT_EQ(site.claude->GetRequests().back().userId.size(), 64u) << "a hash";
+        const Reply reply = site.Say(conversation, "Again");
+        EXPECT_EQ(reply.code, 429);
+        EXPECT_EQ(reply.json["limit"].Get<std::string>(), "allowance");
+        EXPECT_GT(reply.json["resets_us"].Get<int64_t>(), 0);
+        EXPECT_EQ(site.claude->GetRequests().size(), 1u);
+    });
+}
+
 TEST(AssistantEndpointTest, AMessagePastALoweredTotalTellsTheAdmins) {
     WithSite("AssistantLoweredTotal", [](Site& site) {
         site.GotIt();

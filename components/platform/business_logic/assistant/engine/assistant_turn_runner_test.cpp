@@ -22,6 +22,7 @@
 #include "test/src/util/database_test_helper.h"
 #include "test/src/util/global_database_test_support.h"
 #include "test/src/util/test_transaction_provider.h"
+#include "util/aws/aws_signature.h"
 #include "util/claude/claude_stand_in.h"
 #include "util/claude/raw_json.h"
 #include "util/secrets/secret_keys.h"
@@ -72,6 +73,7 @@ struct TurnBench {
             .claude = claude,
             .prices = Claude::kHaiku55Prices,
             .context = context,
+            .studioKey = "studio-one",
         };
         parts.makeTools = [this](Transaction&, const AssistantPerson& who, std::shared_ptr<PageState> page) {
             std::vector<AssistantTool> tools =
@@ -712,6 +714,79 @@ TEST(AssistantTurnRunnerTest, APausedTurnGoesOn) {
         bench.claude->QueueText("Found.");
         EXPECT_EQ(bench.Say("Hi").text, "Found.");
         EXPECT_EQ(bench.LastRequest().messages.back().role, Claude::Role::Assistant);
+    });
+}
+
+TEST(AssistantTurnRunnerTest, EveryRequestSaysWhichStudioAndPersonWithoutNamingThem) {
+    WithBench("TurnWho", [](TurnBench& bench) {
+        bench.claude->QueueText("Hello.");
+        bench.Say("Hi");
+        EXPECT_EQ(bench.LastRequest().userProfileId, "") << "none until the platform sets one";
+        const std::string userId = bench.LastRequest().userId;
+        EXPECT_EQ(userId, Aws::Sha256Hex("assistant-user:studio-one:" + std::to_string(bench.person.id)));
+
+        bench.secrets->AddSecretTest(Secrets::kAssistantUserProfileId, "uprof_one");
+        bench.claude->QueueToolUse("t1", "things_find", R"({"text":"a"})");
+        bench.claude->QueueText("Found.");
+        bench.Say("Find a");
+        const std::vector<Claude::MessagesRequest> requests = bench.claude->GetRequests();
+        ASSERT_EQ(requests.size(), 3u);
+        for (size_t i = 1; i < requests.size(); ++i) {
+            EXPECT_EQ(requests[i].userProfileId, "uprof_one");
+            EXPECT_EQ(requests[i].userId, userId);
+        }
+    });
+}
+
+TEST(AssistantTurnRunnerTest, ATurnThatFailsBeforeAnythingIsAnsweredIsntCounted) {
+    WithBench("TurnUncounted", [](TurnBench& bench) {
+        bench.secrets->AddSecretTest(Secrets::kAssistantIncludedMessages, "2");
+        const auto counted = [&bench] {
+            return bench.txn.RunSqlStatementReturningOneValue(
+                "SELECT (SELECT COALESCE(SUM(messages), 0) FROM assistant_usage_monthly) || ' ' || "
+                "(SELECT COALESCE(SUM(messages), 0) FROM assistant_person_usage_daily)");
+        };
+        bench.claude->QueueFailure(Claude::Failure::Overloaded, 529);
+        EXPECT_EQ(bench.Say("Hi").messagesLeft, 2) << "it's still there to send";
+        EXPECT_EQ(counted(), "0 0");
+        bench.claude->QueueFailure(Claude::Failure::DeadlinePassed);
+        bench.Say("Hi");
+        EXPECT_EQ(counted(), "0 0");
+        bench.claude->onSend = [] { throw std::runtime_error("something broke"); };
+        EXPECT_THROW(bench.Say("Hi"), std::runtime_error);
+        bench.claude->onSend = nullptr;
+        EXPECT_EQ(counted(), "0 0");
+
+        // Claude answered, and a tool ran, before it stopped.
+        bench.claude->QueueToolUse("t1", "things_find", R"({"text":"a"})");
+        bench.claude->QueueFailure(Claude::Failure::Overloaded, 529);
+        EXPECT_EQ(bench.Say("Find a").messagesLeft, 1);
+        EXPECT_EQ(counted(), "1 1");
+        bench.claude->QueueText("Hello.");
+        EXPECT_EQ(bench.Say("Hi").messagesLeft, 0);
+        EXPECT_EQ(counted(), "2 2");
+        EXPECT_EQ(bench.Say("Hi").limit.limit, Limit::Allowance);
+    });
+}
+
+TEST(AssistantTurnRunnerTest, AnExtraMessageThatFailsIsntCharged) {
+    WithBench("TurnUncharged", [](TurnBench& bench) {
+        bench.secrets->AddSecretTest(Secrets::kAssistantIncludedMessages, "1");
+        bench.secrets->AddSecretTest(Secrets::kAssistantExtraMessagePriceCentsPerThousand, "100000");
+        bench.secrets->AddSecretTest(Secrets::kAssistantExtraChargeLimitCents, "100");
+        bench.claude->QueueText("Hello.");
+        bench.Say("Hi");
+        for (int i = 0; i < 3; ++i) {
+            bench.claude->QueueFailure(Claude::Failure::Overloaded, 529);
+            EXPECT_THAT(bench.Say("Hi").text, HasSubstr("can't answer right now"));
+        }
+        EXPECT_THAT(bench.secrets->LookupSecretTest(Secrets::kAssistantExtraUsage),
+            HasSubstr(R"("charge_millicents":0)"));
+        bench.claude->QueueText("Hello.");
+        EXPECT_EQ(bench.Say("Hi").text, "Hello.");
+        EXPECT_THAT(bench.secrets->LookupSecretTest(Secrets::kAssistantExtraUsage),
+            HasSubstr(R"("charge_millicents":100000)"));
+        EXPECT_EQ(bench.Say("Hi").limit.limit, Limit::Allowance);
     });
 }
 

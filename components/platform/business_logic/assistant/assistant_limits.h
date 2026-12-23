@@ -5,6 +5,7 @@
 #include <string>
 #include <string_view>
 
+#include "business_logic/assistant/assistant_allowance.h"
 #include "business_logic/assistant/assistant_settings.h"
 #include "business_logic/assistant/assistant_tier.h"
 #include "sql_util/database_access/database_helper.h"
@@ -14,6 +15,7 @@
 #include "sql_util/table_helpers/assistant_tool_usage_monthly.h"
 #include "sql_util/table_helpers/assistant_usage_monthly.h"
 #include "util/claude/claude_messages.h"
+#include "util/secrets/secrets_helper.h"
 
 namespace Assistant {
 
@@ -26,6 +28,7 @@ enum class Limit {
     PersonDay,
     PersonMonth,
     GroupMonth,
+    Allowance,  // what the plan includes and the studio's charge limit allows
     Budget,
 };
 
@@ -41,13 +44,40 @@ struct TurnDecision {
     int64_t messagesLeft = 0;
     // From StartTurn: hand it back to FinishTurn.
     int64_t startedUs = 0;
+    // From StartTurn, for UncountTurn: what the message costs the studio, in
+    // thousandths of a cent. 0 for one its plan includes.
+    int64_t extraMillicents = 0;
 
     bool Allowed() const { return limit == Limit::None; }
 };
 
+// Who asked for a change, for the record of it.
+struct ChangedBy {
+    int64_t personId = 0;
+    std::string ip;
+    std::string userAgent;
+};
+
+struct ExtraChargeLimitChange {
+    enum class Outcome {
+        Changed,
+        Same,         // it was that already; nothing is recorded
+        NoAllowance,  // the studio pays for no extra messages
+        NotALimit,    // out of range
+        BelowUsed,    // the month's extra messages have cost more
+    };
+    Outcome outcome = Outcome::Changed;
+    int64_t fromCents = 0;
+    std::string problem;  // what to tell the admin when it's refused
+
+    bool Refused() const { return !problem.empty(); }
+};
+
 // Helpdesk Phase 2: who may send the assistant another message, and what each
 // has used. Per person per studio day, per person per studio month, the group's
-// month and the studio's budget; the studio's settings say how much.
+// month and the studio's budget; the studio's settings say how much. For a studio
+// with an allowance (Phase 11), the allowance and the most it will be charged for
+// more take the budget's place, and the budget is only a safety net.
 //
 // Everything that changes a count first takes the studio's one lock, held until
 // the transaction ends, so two messages at the same moment can't both be the
@@ -57,7 +87,8 @@ struct TurnDecision {
 // application knows it; empty means UTC).
 class AssistantLimits {
 public:
-    AssistantLimits(DatabaseHelper databaseHelper, AssistantSettings settings, std::string timeZone);
+    AssistantLimits(DatabaseHelper databaseHelper, AssistantSettings settings, std::string timeZone,
+        Secrets::SecretsHelperPtr secrets);
     AssistantLimits(const AssistantLimits&) = default;
     AssistantLimits& operator=(const AssistantLimits&) = default;
     ~AssistantLimits() = default;
@@ -90,6 +121,18 @@ public:
     // started since.
     void FinishTurn(Transaction& transaction, int64_t conversationId, int64_t startedUs);
 
+    // Takes back what StartTurn counted, for a message nothing answered: it uses
+    // none of the person's messages and none of the studio's, and isn't charged
+    // for. Once at most for each decision.
+    void UncountTurn(
+        Transaction& transaction, Tier tier, int64_t personId, const TurnDecision& decision);
+
+    // Sets the most the studio will be charged this month and every month for
+    // messages beyond its allowance, and records who did. Raising it wakes the
+    // assistant at once. It can't go below what this month has already cost.
+    ExtraChargeLimitChange ChangeExtraChargeLimit(
+        Transaction& transaction, int64_t cents, const ChangedBy& by);
+
     // Counts a new conversation.
     void RecordConversation(Transaction& transaction, Tier tier);
 
@@ -114,14 +157,20 @@ private:
         int64_t nextMonthUs = 0;  // when its next month does
     };
     Moment Now(Transaction& transaction) const;
+    Moment MomentAt(int64_t timeUs) const;
+    // std::nullopt for a studio with no allowance.
+    std::optional<AllowanceUse> Allowance(
+        Transaction& transaction, const Moment& moment, int64_t messages) const;
     TurnDecision CheckAt(
         Transaction& transaction, const Moment& moment, Tier tier, int64_t personId) const;
     void AlertGroup(Transaction& transaction, const Moment& moment, Tier tier);
+    void AlertAllowance(Transaction& transaction, const Moment& moment);
     void AlertBudget(Transaction& transaction, const Moment& moment, Tier tier);
 
     DatabaseHelper databaseHelper_;
     AssistantSettings settings_;
     std::string timeZone_;
+    Secrets::SecretsHelperPtr secrets_;
     TableHelpers::AssistantConversations conversations_;
     TableHelpers::AssistantUsageMonthly usageMonthly_;
     TableHelpers::AssistantToolUsageMonthly toolUsageMonthly_;

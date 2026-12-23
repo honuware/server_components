@@ -78,6 +78,8 @@ public:
         Claude::ClaudeClientPtr claude;
         Claude::PriceTable prices;
         AssistantContextProviderPtr context;
+        // Which studio this is, for the hash Claude knows the person by.
+        std::string studioKey;
         // Every tool the site has for this person, page tools included, bound to
         // `page`. ToolSet then drops the ones their permissions don't allow.
         std::function<std::vector<AssistantTool>(
@@ -103,6 +105,9 @@ private:
     struct Turn {
         int64_t conversationId = 0;
         int64_t startedUs = 0;
+        // The message as it was counted, until the model has answered any of it:
+        // a turn that ends before that is taken back.
+        std::optional<TurnDecision> unanswered;
         int nextPosition = 0;
         std::string toolsJson;
         std::vector<Claude::SystemBlock> system;
@@ -144,6 +149,7 @@ private:
     // Ends the turn with words that aren't the model's.
     void EndWith(Turn& turn, const std::string& text, const Claude::Response* response = nullptr);
     void Finish(Transaction& transaction, Turn& turn);
+    void TakeBackUnanswered(Transaction& transaction, const Turn& turn);
 
     Parts parts_;
     AssistantPerson person_;

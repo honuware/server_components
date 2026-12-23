@@ -1,11 +1,19 @@
 #include "business_logic/assistant/assistant_limits.h"
 
 #include <algorithm>
+#include <stdexcept>
 #include <utility>
+#include <vector>
 
+#include "business_logic/assistant/assistant_amounts.h"
 #include "db_schema/assistant_tables.h"
+#include "db_schema/auth_events.h"
 #include "sql_util/table_helpers/admin_alerts.h"
+#include "sql_util/table_helpers/auth_events.h"
 #include "util/date_time_util.h"
+#include "util/json_value.h"
+#include "util/logging.h"
+#include "util/secrets/secret_keys.h"
 
 namespace Assistant {
 
@@ -21,11 +29,6 @@ constexpr std::string_view kSqlLock =
 
 void TakeLock(Transaction& transaction) {
     transaction.RunSqlStatementReturningOneValue(kSqlLock);
-}
-
-std::string Usd(int64_t cents) {
-    const std::string remainder = std::to_string(cents % 100);
-    return std::to_string(cents / 100) + (remainder.size() < 2 ? ".0" : ".") + remainder + " USD";
 }
 
 std::string_view GroupName(Tier tier) {
@@ -51,6 +54,9 @@ AlertDue DueAlert(int64_t used, int64_t total, int64_t sent80, int64_t sent100) 
     return used * 100 >= total * 80 && sent80 < total ? AlertDue::At80 : AlertDue::None;
 }
 
+constexpr const char* kResting =
+    "The helpdesk is resting for the rest of the month. More on the 1st.";
+
 TurnDecision Refuse(Limit limit, int64_t resetsUs, std::string message) {
     TurnDecision decision;
     decision.limit = limit;
@@ -62,14 +68,19 @@ TurnDecision Refuse(Limit limit, int64_t resetsUs, std::string message) {
 }  // namespace
 
 AssistantLimits::AssistantLimits(
-    DatabaseHelper databaseHelper, AssistantSettings settings, std::string timeZone)
+    DatabaseHelper databaseHelper, AssistantSettings settings, std::string timeZone,
+    Secrets::SecretsHelperPtr secrets)
     : databaseHelper_(databaseHelper),
       settings_(std::move(settings)),
       timeZone_(std::move(timeZone)),
+      secrets_(std::move(secrets)),
       conversations_(databaseHelper),
       usageMonthly_(databaseHelper),
       toolUsageMonthly_(databaseHelper),
       personUsageDaily_(databaseHelper) {
+    if (!secrets_) {
+        throw std::invalid_argument("AssistantLimits needs the studio's secrets");
+    }
 }
 
 void AssistantLimits::LockStudio(Transaction& transaction) {
@@ -77,8 +88,12 @@ void AssistantLimits::LockStudio(Transaction& transaction) {
 }
 
 AssistantLimits::Moment AssistantLimits::Now(Transaction& transaction) const {
+    return MomentAt(std::stoll(transaction.RunSqlStatementReturningOneValue("SELECT now_us()")));
+}
+
+AssistantLimits::Moment AssistantLimits::MomentAt(int64_t timeUs) const {
     Moment moment;
-    moment.nowUs = std::stoll(transaction.RunSqlStatementReturningOneValue("SELECT now_us()"));
+    moment.nowUs = timeUs;
     // Date tokens, not instants, so stepping a day or a month is exact across
     // daylight-saving changes; only the resets are turned back into instants.
     moment.dayDateUs = DateTimeUtil::LocalDateTokenUs(moment.nowUs, timeZone_);
@@ -87,6 +102,15 @@ AssistantLimits::Moment AssistantLimits::Now(Transaction& transaction) const {
     moment.nextMonthUs = DateTimeUtil::CalendarDateWallClockToUs(
         DateTimeUtil::EndOfContainingMonthUs(moment.dayDateUs), 0, timeZone_);
     return moment;
+}
+
+std::optional<AllowanceUse> AssistantLimits::Allowance(
+    Transaction& transaction, const Moment& moment, int64_t messages) const {
+    if (settings_.allowance.includedMessages == 0) {
+        return std::nullopt;
+    }
+    return UseOfAllowance(settings_.allowance,
+        ExtraUsage::Load(transaction, *secrets_).Get(moment.monthDateUs), messages);
 }
 
 TurnDecision AssistantLimits::Check(Transaction& transaction, Tier tier, int64_t personId) const {
@@ -98,8 +122,10 @@ TurnDecision AssistantLimits::CheckMessage(
     TurnDecision decision = Check(transaction, tier, personId);
     if (!decision.Allowed()) {
         TakeLock(transaction);
+        settings_.allowance = LoadAllowanceSettings(transaction, *secrets_);
         const Moment moment = Now(transaction);
         AlertBudget(transaction, moment, tier);
+        AlertAllowance(transaction, moment);
         AlertGroup(transaction, moment, tier);
     }
     return decision;
@@ -113,16 +139,24 @@ TurnDecision AssistantLimits::CheckAt(
 
     // The limits that last longest come first: "More tomorrow" would be wrong
     // for someone who has also used up their month.
-    const int64_t spentMicros = usageMonthly_.GetStudioMonth(transaction, moment.monthDateUs).costMicros;
-    if (spentMicros >= settings_.monthlyBudgetCents * kMicrosPerCent) {
-        return Refuse(Limit::Budget, moment.nextMonthUs,
-                      "The helpdesk is resting for the rest of the month. More on the 1st.");
+    const TableHelpers::AssistantUsageMonthly::StudioMonth month =
+        usageMonthly_.GetStudioMonth(transaction, moment.monthDateUs);
+    const std::optional<AllowanceUse> allowance = Allowance(transaction, moment, month.messages);
+    const int64_t budgetCents = allowance ? allowance->budgetCents : settings_.monthlyBudgetCents;
+    if (month.costMicros >= budgetCents * kMicrosPerCent) {
+        return Refuse(Limit::Budget, moment.nextMonthUs, kResting);
+    }
+    if (allowance && allowance->Left() == 0) {
+        return Refuse(Limit::Allowance, moment.nextMonthUs, kResting);
     }
 
     const TierSettings& limits = settings_.For(tier);
     const TableHelpers::AssistantPersonUsageDaily::Counts sent =
         personUsageDaily_.GetCounts(transaction, personId, moment.dayDateUs, moment.monthDateUs);
     int64_t left = limits.dailyMessages - sent.day;
+    if (allowance) {
+        left = std::min(left, allowance->Left());
+    }
 
     if (limits.groupMonthlyMessages) {
         const int64_t groupLeft = *limits.groupMonthlyMessages
@@ -157,15 +191,30 @@ TurnDecision AssistantLimits::CheckAt(
 TurnDecision AssistantLimits::StartTurn(
     Transaction& transaction, Tier tier, int64_t personId, int64_t conversationId) {
     TakeLock(transaction);
-    // Read after the lock: a turn may have waited for it past midnight.
+    // Read after the lock: a turn may have waited for it past midnight, or while
+    // an admin lowered the most the studio will be charged.
+    settings_.allowance = LoadAllowanceSettings(transaction, *secrets_);
     const Moment moment = Now(transaction);
     TurnDecision decision = CheckAt(transaction, moment, tier, personId);
     if (!decision.Allowed()) {
         // A total or budget set at or below what the month has used is reached
         // without a message or a model call to notice it.
         AlertBudget(transaction, moment, tier);
+        AlertAllowance(transaction, moment);
         AlertGroup(transaction, moment, tier);
         return decision;
+    }
+    const std::optional<AllowanceUse> allowance = Allowance(transaction, moment,
+        usageMonthly_.GetStudioMonth(transaction, moment.monthDateUs).messages);
+    if (allowance && allowance->includedLeft == 0) {
+        // CheckAt found room for one more at this price within the limit.
+        decision.extraMillicents = settings_.allowance.extraPriceCentsPerThousand;
+        ExtraUsage extra = ExtraUsage::Load(transaction, *secrets_);
+        ExtraMonth month = extra.Get(moment.monthDateUs);
+        ++month.messages;
+        month.chargeMillicents += decision.extraMillicents;
+        extra.Set(moment.monthDateUs, month);
+        extra.Save(transaction, *secrets_);
     }
     personUsageDaily_.AddMessage(transaction, personId, moment.dayDateUs, TierName(tier));
     TableHelpers::AssistantUsage usage;
@@ -173,6 +222,7 @@ TurnDecision AssistantLimits::StartTurn(
     usageMonthly_.Add(transaction, moment.monthDateUs, TierName(tier), usage);
     conversations_.StartTurn(transaction, conversationId, moment.nowUs);
     decision.startedUs = moment.nowUs;
+    AlertAllowance(transaction, moment);
     AlertGroup(transaction, moment, tier);
     return decision;
 }
@@ -180,6 +230,69 @@ TurnDecision AssistantLimits::StartTurn(
 void AssistantLimits::FinishTurn(
     Transaction& transaction, int64_t conversationId, int64_t startedUs) {
     conversations_.FinishTurn(transaction, conversationId, startedUs);
+}
+
+void AssistantLimits::UncountTurn(
+    Transaction& transaction, Tier tier, int64_t personId, const TurnDecision& decision) {
+    TakeLock(transaction);
+    // The day and month it was counted in, which may be over.
+    const Moment moment = MomentAt(decision.startedUs);
+    personUsageDaily_.RemoveMessage(transaction, personId, moment.dayDateUs, TierName(tier));
+    TableHelpers::AssistantUsage usage;
+    usage.messages = -1;
+    usageMonthly_.Add(transaction, moment.monthDateUs, TierName(tier), usage);
+    if (decision.extraMillicents > 0) {
+        ExtraUsage extra = ExtraUsage::Load(transaction, *secrets_);
+        ExtraMonth month = extra.Get(moment.monthDateUs);
+        --month.messages;
+        month.chargeMillicents -= decision.extraMillicents;
+        extra.Set(moment.monthDateUs, month);
+        extra.Save(transaction, *secrets_);
+    }
+}
+
+ExtraChargeLimitChange AssistantLimits::ChangeExtraChargeLimit(
+    Transaction& transaction, int64_t cents, const ChangedBy& by) {
+    using Outcome = ExtraChargeLimitChange::Outcome;
+    // The same lock the messages are counted under, so none is counted against
+    // the old limit while this looks at what they've cost.
+    TakeLock(transaction);
+    settings_.allowance = LoadAllowanceSettings(transaction, *secrets_);
+    ExtraChargeLimitChange change;
+    change.fromCents = settings_.allowance.extraChargeLimitCents;
+    const auto refuse = [&](Outcome outcome, std::string problem) {
+        change.outcome = outcome;
+        change.problem = std::move(problem);
+        return change;
+    };
+    if (settings_.allowance.includedMessages == 0) {
+        return refuse(Outcome::NoAllowance, "This studio isn't charged for extra messages.");
+    }
+    if (!AssistantPlatformSettingProblem(
+             Secrets::kAssistantExtraChargeLimitCents, std::to_string(cents)).empty()) {
+        return refuse(Outcome::NotALimit, "Choose an amount from 0.00 to 1,000.00 USD.");
+    }
+    const ExtraMonth month =
+        ExtraUsage::Load(transaction, *secrets_).Get(Now(transaction).monthDateUs);
+    if (cents * kMillicentsPerCent < month.chargeMillicents) {
+        // Rounded up: the amount it names is one the limit can be.
+        const int64_t used =
+            (month.chargeMillicents + kMillicentsPerCent - 1) / kMillicentsPerCent;
+        return refuse(Outcome::BelowUsed, "You've used " + Usd(used)
+            + " of extra messages this month, so the limit can't go below that until the 1st.");
+    }
+    if (cents == change.fromCents) {
+        change.outcome = Outcome::Same;
+        return change;
+    }
+    secrets_->AddSecret(
+        transaction, Secrets::kAssistantExtraChargeLimitCents, std::to_string(cents));
+    settings_.allowance.extraChargeLimitCents = cents;
+    TableHelpers::AuthEvents(databaseHelper_).RecordEvent(transaction,
+        DbSchema::kAuthEventsKindAssistantExtraChargeLimitChanged, by.personId, by.ip, by.userAgent,
+        Json::Value(Json::JsonObject{
+            { "from_cents", change.fromCents }, { "to_cents", cents } }).ToString());
+    return change;
 }
 
 void AssistantLimits::RecordConversation(Transaction& transaction, Tier tier) {
@@ -247,10 +360,75 @@ void AssistantLimits::AlertGroup(Transaction& transaction, const Moment& moment,
         *total);
 }
 
+void AssistantLimits::AlertAllowance(Transaction& transaction, const Moment& moment) {
+    const std::optional<AllowanceUse> use = Allowance(transaction, moment,
+        usageMonthly_.GetStudioMonth(transaction, moment.monthDateUs).messages);
+    if (!use) {
+        return;
+    }
+    const AllowanceSettings& allowance = settings_.allowance;
+    ExtraUsage extra = ExtraUsage::Load(transaction, *secrets_);
+    ExtraMonth month = extra.Get(moment.monthDateUs);
+    const std::string until = DateTimeUtil::FormatDateFromMicroseconds(moment.nextMonthUs, timeZone_);
+    const std::string limit = Usd(allowance.extraChargeLimitCents);
+    const bool pays = month.messages + use->extraLeft > 0;
+    std::vector<std::string> alerts;
+
+    const AlertDue included = DueAlert(use->includedUsed, allowance.includedMessages,
+        month.includedAlert80, month.includedAlert100);
+    const std::string price = Usd(allowance.extraPriceCentsPerThousand) + " per 1,000";
+    if (included == AlertDue::At80) {
+        month.includedAlert80 = allowance.includedMessages;
+        alerts.push_back("Helpdesk: 80 percent of the " + WithCommas(allowance.includedMessages)
+            + " messages your plan includes this month are used. "
+            + (pays ? "After them, extra messages cost " + price + ", up to your limit of " + limit
+                      + " a month."
+                    : "After them, it rests for everyone until " + until
+                      + ". To keep it awake, set the most you'll pay for extra messages."));
+    } else if (included == AlertDue::At100) {
+        month.includedAlert100 = allowance.includedMessages;
+        alerts.push_back("Helpdesk: the " + WithCommas(allowance.includedMessages)
+            + " messages your plan includes this month are used. "
+            + (pays ? "Extra messages now cost " + price + ", up to your limit of " + limit
+                      + " a month."
+                    : "It rests for everyone until " + until
+                      + ". To wake it now, set the most you'll pay for extra messages."));
+    }
+
+    if (month.chargeMillicents > 0) {
+        // Full once it can't buy another message, which may leave a few cents.
+        const int64_t total = allowance.extraChargeLimitCents * kMillicentsPerCent;
+        const bool full = use->Left() == 0;
+        const AlertDue due = DueAlert(full ? total : std::min(month.chargeMillicents, total - 1),
+            total, month.limitAlert80Cents * kMillicentsPerCent,
+            month.limitAlert100Cents * kMillicentsPerCent);
+        if (due == AlertDue::At80) {
+            month.limitAlert80Cents = allowance.extraChargeLimitCents;
+            alerts.push_back("Helpdesk: extra messages have used 80 percent of your limit of " + limit
+                + " for this month. When they reach it, it rests for everyone until " + until + ".");
+        } else if (due == AlertDue::At100) {
+            month.limitAlert100Cents = allowance.extraChargeLimitCents;
+            alerts.push_back("Helpdesk: extra messages have reached your limit of " + limit
+                + " for this month. It rests for everyone until " + until
+                + ". Raise the limit to wake it now.");
+        }
+    }
+
+    if (alerts.empty()) {
+        return;
+    }
+    for (const std::string& alert : alerts) {
+        TableHelpers::AdminAlerts(databaseHelper_).AddAdminAlert(transaction, alert);
+    }
+    extra.Set(moment.monthDateUs, month);
+    extra.Save(transaction, *secrets_);
+}
+
 void AssistantLimits::AlertBudget(Transaction& transaction, const Moment& moment, Tier tier) {
-    const int64_t budgetCents = settings_.monthlyBudgetCents;
     const TableHelpers::AssistantUsageMonthly::StudioMonth month =
         usageMonthly_.GetStudioMonth(transaction, moment.monthDateUs);
+    const std::optional<AllowanceUse> allowance = Allowance(transaction, moment, month.messages);
+    const int64_t budgetCents = allowance ? allowance->budgetCents : settings_.monthlyBudgetCents;
     const AlertDue due = DueAlert(
         month.costMicros, budgetCents * kMicrosPerCent,
         month.budgetAlert80Cents * kMicrosPerCent, month.budgetAlert100Cents * kMicrosPerCent);
@@ -258,10 +436,19 @@ void AssistantLimits::AlertBudget(Transaction& transaction, const Moment& moment
         return;
     }
     const bool full = due == AlertDue::At100;
+    if (allowance && !full) {
+        return;  // the studio doesn't see this budget
+    }
+    if (allowance) {
+        LogError() << "[assistant] event=safety_net_reached budget_cents=" << budgetCents
+                   << " (the month's messages cost far more than they should)\n";
+    }
     const std::string until = DateTimeUtil::FormatDateFromMicroseconds(moment.nextMonthUs, timeZone_);
     TableHelpers::AdminAlerts(databaseHelper_).AddAdminAlert(
         transaction,
-        full ? "Helpdesk: this month's budget of " + Usd(budgetCents) + " is used up. It rests for "
+        allowance ? "Helpdesk: something is wrong with it, so it rests for everyone until " + until
+                 + ". You aren't charged for this. Ask the platform team to look into it."
+        : full ? "Helpdesk: this month's budget of " + Usd(budgetCents) + " is used up. It rests for "
                  "everyone until " + until + ". Raise the budget to wake it now."
              : "Helpdesk: 80 percent of this month's budget of " + Usd(budgetCents)
                  + " is used. When it runs out, the helpdesk rests until " + until + ".");

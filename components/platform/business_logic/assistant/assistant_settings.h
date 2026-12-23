@@ -21,6 +21,14 @@ struct TierSettings {
     std::optional<int64_t> groupMonthlyMessages;  // everyone in the group together
 };
 
+// What a studio's plan includes and what more costs (D7.3). The platform sets the
+// first two, the studio's admins the third.
+struct AllowanceSettings {
+    int64_t includedMessages = 0;  // a month; 0: no allowance, only the budget
+    int64_t extraPriceCentsPerThousand = 400;
+    int64_t extraChargeLimitCents = 0;  // a month
+};
+
 // A studio's settings for the assistant (the assistant_* keys of
 // util/secrets/secret_keys.h), read and checked.
 struct AssistantSettings {
@@ -30,6 +38,8 @@ struct AssistantSettings {
     std::string displayName;
     std::string studioNotes;
     bool shareFlagged = true;
+    std::string userProfileId;
+    AllowanceSettings allowance;
 
     TierSettings& For(Tier tier) { return tiers[static_cast<std::size_t>(tier)]; }
     const TierSettings& For(Tier tier) const { return tiers[static_cast<std::size_t>(tier)]; }
@@ -46,12 +56,26 @@ struct AssistantSettings {
 //   retention        1 to 365 days
 //   the name         1 to 40 characters
 //   the notes        up to 2,000 characters
+// What the platform sets for the studio, and the extra-charge limit, which has a
+// route of its own, are refused whatever the value: saving one here would skip
+// what keeps a studio's bill within its limit.
 std::string AssistantSettingProblem(std::string_view key, std::string_view value);
+
+// The same for those four, for the platform and for that route.
+//   the profile      empty, or up to 200 letters, digits, - and _
+//   the allowance    0 to 1,000,000 messages
+//   the price        1 to 100,000 cents per 1,000
+//   the charge limit 0 to 100,000 cents
+std::string AssistantPlatformSettingProblem(std::string_view key, std::string_view value);
 
 // Reads them all in one query. A stored value that fails its check reads as the
 // default, and a log line names the setting (never the value: the notes are the
 // studio's own words). So does a missing one, without the line.
 AssistantSettings LoadAssistantSettings(
+    Transaction& transaction, const Secrets::SecretsHelper& secrets);
+
+// The allowance alone, as it is now.
+AllowanceSettings LoadAllowanceSettings(
     Transaction& transaction, const Secrets::SecretsHelper& secrets);
 
 }  // namespace Assistant

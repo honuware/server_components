@@ -245,6 +245,22 @@ inline constexpr std::string_view kAssistantDisplayName = "assistant_display_nam
 inline constexpr std::string_view kAssistantStudioNotes = "assistant_studio_notes";
 // Whether admins may read a conversation someone gave a thumbs-down.
 inline constexpr std::string_view kAssistantShareFlagged = "assistant_share_flagged";
+//
+// Helpdesk Phase 11: what the platform sets for a studio, never the studio.
+// The studio's Anthropic user profile, sent with each of its requests. Empty:
+// none, which only a deployment's one studio may do.
+inline constexpr std::string_view kAssistantUserProfileId = "assistant_user_profile_id";
+// Messages a month the studio's plan includes. 0: no allowance, only the budget.
+inline constexpr std::string_view kAssistantIncludedMessages = "assistant_included_messages";
+// What 1,000 messages beyond those cost the studio, in US cents.
+inline constexpr std::string_view kAssistantExtraMessagePriceCentsPerThousand =
+    "assistant_extra_message_price_cents_per_thousand";
+// The most a studio will be charged for them in a month, in US cents. Its admins
+// set it, only through Assistant::AssistantLimits::ChangeExtraChargeLimit.
+inline constexpr std::string_view kAssistantExtraChargeLimitCents = "assistant_extra_charge_limit_cents";
+// Not a setting: each month's extra messages and what they cost, which
+// Assistant::ExtraUsage keeps.
+inline constexpr std::string_view kAssistantExtraUsage = "assistant_extra_usage";
 
 // NOTE: yoga-studio DOMAIN keys (Square, subscription, scheduling, class
 // check-in, provider/time-off/shift, facility buffers, non-member margin) moved

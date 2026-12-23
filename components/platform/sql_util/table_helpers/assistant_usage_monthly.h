@@ -41,9 +41,10 @@ public:
     // The messages one tier has sent this month.
     int64_t GetMessages(Transaction& transaction, int64_t monthDateUs, std::string_view tier) const;
 
-    // Over every tier: what the month has cost, and the largest budget each
+    // Over every tier: the messages sent, what the month has cost, and the largest budget each
     // budget alert was sent for (0: not sent).
     struct StudioMonth {
+        int64_t messages = 0;
         int64_t costMicros = 0;
         int64_t budgetAlert80Cents = 0;
         int64_t budgetAlert100Cents = 0;

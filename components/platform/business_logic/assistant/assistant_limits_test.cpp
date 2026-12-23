@@ -1,6 +1,9 @@
 #include "business_logic/assistant/assistant_limits.h"
 
+#include <atomic>
+#include <chrono>
 #include <string>
+#include <thread>
 #include <vector>
 
 #include <gmock/gmock.h>
@@ -9,14 +12,23 @@
 
 #include "db_schema/admin_alerts.h"
 #include "db_schema/assistant_tables.h"
+#include "db_schema/auth_events.h"
+#include "sql_util/database_access/pooled_transaction_provider.h"
 #include "sql_util/table_helpers/admin_alerts.h"
+#include "sql_util/table_helpers/auth_events.h"
 #include "test/src/util/database_test_helper.h"
+#include "test/src/util/global_database_test_support.h"
 #include "test/src/util/test_clock.h"
 #include "util/clock.h"
+#include "util/date_time_util.h"
+#include "util/json_value.h"
+#include "util/secrets/secret_keys.h"
+#include "util/secrets/secrets_helper.h"
 
 namespace Assistant {
 namespace {
 
+using ::testing::Contains;
 using ::testing::ElementsAre;
 using ::testing::HasSubstr;
 using ::testing::IsEmpty;
@@ -53,7 +65,8 @@ Person AddPerson(Transaction& transaction, TestDatabaseUtil& testDb, const std::
 }
 
 AssistantLimits MakeLimits(TestDatabaseUtil& testDb, const AssistantSettings& settings) {
-    return AssistantLimits(testDb.GetDatabaseHelper(), settings, kPacific);
+    return AssistantLimits(testDb.GetDatabaseHelper(), settings, kPacific,
+        Secrets::MakeSecretsHelper(testDb.GetDatabaseHelper()));
 }
 
 // A whole turn: sent, answered, over.
@@ -621,6 +634,405 @@ TEST(AssistantLimitsTest, TheStudiosLockCanBeTakenFirst) {
         EXPECT_FALSE(work.query_value<bool>(
             "SELECT pg_try_advisory_xact_lock(hashtextextended('assistant_limits', 0))"));
     });
+}
+
+// ---- The allowance (Phase 11). A dollar a message keeps the numbers small. ----
+
+// What the plan includes, the price of more and the most to charge for it.
+void SetAllowance(Transaction& transaction, TestDatabaseUtil& testDb, const AllowanceSettings& allowance) {
+    const auto secrets = Secrets::MakeSecretsHelper(testDb.GetDatabaseHelper());
+    secrets->AddSecret(transaction, Secrets::kAssistantIncludedMessages,
+        std::to_string(allowance.includedMessages));
+    secrets->AddSecret(transaction, Secrets::kAssistantExtraMessagePriceCentsPerThousand,
+        std::to_string(allowance.extraPriceCentsPerThousand));
+    secrets->AddSecret(transaction, Secrets::kAssistantExtraChargeLimitCents,
+        std::to_string(allowance.extraChargeLimitCents));
+}
+
+// Limits as an endpoint makes them, from the settings as they are now.
+AssistantLimits AllowanceLimits(Transaction& transaction, TestDatabaseUtil& testDb) {
+    AssistantSettings settings = RoomySettings();
+    settings.allowance = LoadAllowanceSettings(
+        transaction, *Secrets::MakeSecretsHelper(testDb.GetDatabaseHelper()));
+    return MakeLimits(testDb, settings);
+}
+
+constexpr const char* kDecember = "2026-12-01T00:00:00-08:00";
+constexpr const char* kJanuary = "2027-01-01T00:00:00-08:00";
+
+ExtraMonth Extra(Transaction& transaction, TestDatabaseUtil& testDb, const char* monthsFirst) {
+    return ExtraUsage::Load(transaction, *Secrets::MakeSecretsHelper(testDb.GetDatabaseHelper()))
+        .Get(DateTimeUtil::LocalDateTokenUs(At(monthsFirst), kPacific));
+}
+
+TEST(AssistantLimitsTest, WithAnAllowanceItRestsAtItPlusWhatTheLimitBuysAndNotBefore) {
+    TestDatabaseUtil testDb;
+    testDb.RunInTransaction("AllowanceEdge", [&](Transaction& transaction) {
+        ScopedTestClock clock(transaction, kNoon);
+        SetAllowance(transaction, testDb, {2, 100'000, 250});
+        AssistantLimits limits = AllowanceLimits(transaction, testDb);
+        const Person a = AddPerson(transaction, testDb, "a");
+        const Person b = AddPerson(transaction, testDb, "b");
+        // Two included, and two of the 2.5 that 2.50 USD would buy, whoever sends
+        // them and from whichever group.
+        EXPECT_EQ(Send(transaction, limits, Tier::Member, a).messagesLeft, 3);
+        EXPECT_EQ(Send(transaction, limits, Tier::Staff, b).messagesLeft, 2);
+        EXPECT_EQ(Extra(transaction, testDb, kDecember).messages, 0);
+        EXPECT_EQ(Send(transaction, limits, Tier::Member, a).messagesLeft, 1);
+        EXPECT_EQ(limits.Check(transaction, Tier::Admin, b.id).messagesLeft, 0);
+        EXPECT_EQ(Send(transaction, limits, Tier::Admin, b).messagesLeft, 0);
+
+        const TurnDecision refused = Send(transaction, limits, Tier::Admin, a);
+        EXPECT_EQ(refused.limit, Limit::Allowance);
+        EXPECT_EQ(refused.message, "The helpdesk is resting for the rest of the month. More on the 1st.");
+        EXPECT_EQ(refused.resetsUs, At(kJanuary));
+        EXPECT_EQ(limits.CheckMessage(transaction, Tier::Member, b.id).limit, Limit::Allowance);
+
+        const ExtraMonth extra = Extra(transaction, testDb, kDecember);
+        EXPECT_EQ(extra.messages, 2) << "a refused message isn't counted";
+        EXPECT_EQ(extra.ChargeCents(), 200);
+    });
+}
+
+TEST(AssistantLimitsTest, WithNoAllowanceOnlyTheBudgetApplies) {
+    TestDatabaseUtil testDb;
+    testDb.RunInTransaction("AllowanceNone", [&](Transaction& transaction) {
+        ScopedTestClock clock(transaction, kNoon);
+        SetAllowance(transaction, testDb, {0, 100'000, 100});
+        // Not so much as read.
+        Secrets::MakeSecretsHelper(testDb.GetDatabaseHelper())
+            ->AddSecret(transaction, Secrets::kAssistantExtraUsage, "unreadable");
+        AssistantLimits limits = AllowanceLimits(transaction, testDb);
+        const Person person = AddPerson(transaction, testDb, "a");
+        for (int i = 0; i < 5; ++i) {
+            EXPECT_TRUE(Send(transaction, limits, Tier::Member, person).Allowed());
+        }
+        Spend(transaction, limits, person, 2500);
+        EXPECT_EQ(Send(transaction, limits, Tier::Member, person).limit, Limit::Budget);
+    });
+}
+
+TEST(AssistantLimitsTest, TheChargeNeverPassesTheLimitWhateverThePriceBecomes) {
+    TestDatabaseUtil testDb;
+    testDb.RunInTransaction("AllowancePrices", [&](Transaction& transaction) {
+        ScopedTestClock clock(transaction, kNoon);
+        constexpr int64_t kLimitCents = 500;
+        SetAllowance(transaction, testDb, {1, 45'678, kLimitCents});
+        // The same limits throughout, so each price is newer than the one they
+        // were made with, as for a turn that waited while it changed.
+        AssistantLimits limits = AllowanceLimits(transaction, testDb);
+        const Person person = AddPerson(transaction, testDb, "a");
+        ASSERT_TRUE(Send(transaction, limits, Tier::Member, person).Allowed());
+
+        int64_t expected = 0;
+        for (const int64_t price : {45'678, 100'000, 33'333}) {
+            SetAllowance(transaction, testDb, {1, price, kLimitCents});
+            EXPECT_EQ(Extra(transaction, testDb, kDecember).chargeMillicents, expected)
+                << "a new price changes nothing already used";
+            for (int i = 0; i < 2; ++i) {
+                ASSERT_TRUE(Send(transaction, limits, Tier::Member, person).Allowed()) << price;
+                expected += price;
+                EXPECT_EQ(Extra(transaction, testDb, kDecember).chargeMillicents, expected);
+            }
+        }
+        for (const int64_t price : {100'000, 50'000, 7'001}) {
+            SetAllowance(transaction, testDb, {1, price, kLimitCents});
+            TurnDecision decision;
+            while ((decision = Send(transaction, limits, Tier::Member, person)).Allowed()) {
+                expected += price;
+            }
+            EXPECT_EQ(decision.limit, Limit::Allowance);
+            EXPECT_EQ(Extra(transaction, testDb, kDecember).chargeMillicents, expected);
+            EXPECT_LE(expected, kLimitCents * kMillicentsPerCent);
+            EXPECT_GT(expected + price, kLimitCents * kMillicentsPerCent) << "and not before";
+        }
+    });
+}
+
+TEST(AssistantLimitsTest, ALimitLoweredWhileATurnWaitedIsTheOneItMeets) {
+    TestDatabaseUtil testDb;
+    testDb.RunInTransaction("AllowanceStale", [&](Transaction& transaction) {
+        ScopedTestClock clock(transaction, kNoon);
+        SetAllowance(transaction, testDb, {1, 100'000, 500});
+        AssistantLimits waiting = AllowanceLimits(transaction, testDb);
+        const Person person = AddPerson(transaction, testDb, "a");
+        ASSERT_TRUE(Send(transaction, waiting, Tier::Member, person).Allowed());
+        AssistantLimits admins = AllowanceLimits(transaction, testDb);
+        ASSERT_FALSE(admins.ChangeExtraChargeLimit(transaction, 0, {person.id, "", ""}).Refused());
+        EXPECT_EQ(Send(transaction, waiting, Tier::Member, person).limit, Limit::Allowance);
+        EXPECT_EQ(Extra(transaction, testDb, kDecember).messages, 0);
+    });
+}
+
+TEST(AssistantLimitsTest, AMessageTakenBackIsNobodysAndIsntCharged) {
+    TestDatabaseUtil testDb;
+    testDb.RunInTransaction("AllowanceUncount", [&](Transaction& transaction) {
+        SetAllowance(transaction, testDb, {1, 100'000, 100});
+        AssistantLimits limits = AllowanceLimits(transaction, testDb);
+        const Person person = AddPerson(transaction, testDb, "a");
+        TurnDecision extra;
+        {
+            ScopedTestClock clock(transaction, "2026-12-31T23:59:00-08:00");
+            const TurnDecision included = Send(transaction, limits, Tier::Member, person);
+            EXPECT_EQ(included.extraMillicents, 0);
+            limits.UncountTurn(transaction, Tier::Member, person.id, included);
+            EXPECT_EQ(limits.Check(transaction, Tier::Member, person.id).messagesLeft, 1);
+            EXPECT_TRUE(Send(transaction, limits, Tier::Member, person).Allowed());
+            extra = Send(transaction, limits, Tier::Member, person);
+            EXPECT_EQ(extra.extraMillicents, 100'000);
+            EXPECT_EQ(Send(transaction, limits, Tier::Member, person).limit, Limit::Allowance);
+        }
+        {
+            // The answer failed after midnight: December is the one that gets it back.
+            ScopedTestClock clock(transaction, "2027-01-01T00:00:10-08:00");
+            limits.UncountTurn(transaction, Tier::Member, person.id, extra);
+            EXPECT_EQ(limits.Check(transaction, Tier::Member, person.id).messagesLeft, 1);
+        }
+        EXPECT_EQ(Extra(transaction, testDb, kDecember).messages, 0);
+        EXPECT_EQ(Extra(transaction, testDb, kDecember).chargeMillicents, 0);
+        EXPECT_EQ(Extra(transaction, testDb, kJanuary).messages, 0);
+        ScopedTestClock clock(transaction, "2026-12-31T23:59:30-08:00");
+        EXPECT_TRUE(Send(transaction, limits, Tier::Member, person).Allowed());
+    });
+}
+
+TEST(AssistantLimitsTest, TheAllowancesMonthIsTheStudios) {
+    TestDatabaseUtil testDb;
+    testDb.RunInTransaction("AllowanceMonth", [&](Transaction& transaction) {
+        SetAllowance(transaction, testDb, {1, 100'000, 100});
+        AssistantLimits limits = AllowanceLimits(transaction, testDb);
+        const Person person = AddPerson(transaction, testDb, "a");
+        {
+            // January already, in UTC.
+            ScopedTestClock clock(transaction, "2026-12-31T23:30:00-08:00");
+            Send(transaction, limits, Tier::Member, person);
+            Send(transaction, limits, Tier::Member, person);
+            EXPECT_EQ(Send(transaction, limits, Tier::Member, person).limit, Limit::Allowance);
+        }
+        ScopedTestClock clock(transaction, "2027-01-01T00:00:01-08:00");
+        const TurnDecision first = Send(transaction, limits, Tier::Member, person);
+        EXPECT_TRUE(first.Allowed());
+        EXPECT_EQ(first.extraMillicents, 0) << "the allowance starts again";
+        EXPECT_EQ(Extra(transaction, testDb, kDecember).messages, 1) << "kept, for the bill";
+        EXPECT_EQ(Extra(transaction, testDb, kJanuary).messages, 0);
+    });
+}
+
+TEST(AssistantLimitsTest, RaisingTheLimitWakesItAndEachChangeIsRecorded) {
+    TestDatabaseUtil testDb;
+    testDb.RunInTransaction("AllowanceRaise", [&](Transaction& transaction) {
+        ScopedTestClock clock(transaction, kNoon);
+        SetAllowance(transaction, testDb, {1, 100'000, 0});
+        AssistantLimits limits = AllowanceLimits(transaction, testDb);
+        const Person person = AddPerson(transaction, testDb, "a");
+        Send(transaction, limits, Tier::Member, person);
+        ASSERT_EQ(Send(transaction, limits, Tier::Member, person).limit, Limit::Allowance);
+
+        const ChangedBy admin{person.id, "10.1.2.3", "a browser"};
+        const ExtraChargeLimitChange change = limits.ChangeExtraChargeLimit(transaction, 200, admin);
+        EXPECT_EQ(change.outcome, ExtraChargeLimitChange::Outcome::Changed);
+        EXPECT_EQ(change.fromCents, 0);
+        EXPECT_TRUE(Send(transaction, limits, Tier::Member, person).Allowed());
+
+        EXPECT_EQ(limits.ChangeExtraChargeLimit(transaction, 200, admin).outcome,
+            ExtraChargeLimitChange::Outcome::Same);
+        const KeyValueTableArray events = TableHelpers::AuthEvents(testDb.GetDatabaseHelper())
+            .RecentByPersonAndKind(transaction, person.id,
+                DbSchema::kAuthEventsKindAssistantExtraChargeLimitChanged, 3'600'000'000LL);
+        ASSERT_EQ(events.size(), 1u) << "saving the same limit isn't a change";
+        EXPECT_EQ(events[0].at("ip"), "10.1.2.3");
+        EXPECT_EQ(events[0].at("user_agent"), "a browser");
+        const Json::Value detail = Json::Value::FromText(events[0].at("detail_json"));
+        EXPECT_EQ(detail["from_cents"].Get<int64_t>(), 0);
+        EXPECT_EQ(detail["to_cents"].Get<int64_t>(), 200);
+    });
+}
+
+TEST(AssistantLimitsTest, TheLimitCantGoBelowWhatTheMonthHasCost) {
+    TestDatabaseUtil testDb;
+    testDb.RunInTransaction("AllowanceLower", [&](Transaction& transaction) {
+        using Outcome = ExtraChargeLimitChange::Outcome;
+        const Person person = AddPerson(transaction, testDb, "a");
+        const ChangedBy admin{person.id, "", ""};
+        {
+            ScopedTestClock clock(transaction, kNoon);
+            SetAllowance(transaction, testDb, {1, 100'000, 2000});
+            AssistantLimits limits = AllowanceLimits(transaction, testDb);
+            for (int i = 0; i < 13; ++i) Send(transaction, limits, Tier::Member, person);
+
+            const ExtraChargeLimitChange below = limits.ChangeExtraChargeLimit(transaction, 1199, admin);
+            EXPECT_EQ(below.outcome, Outcome::BelowUsed);
+            EXPECT_EQ(below.problem, "You've used 12.00 USD of extra messages this month, so the "
+                                     "limit can't go below that until the 1st.");
+            EXPECT_TRUE(Send(transaction, limits, Tier::Member, person).Allowed()) << "it stays as it was";
+            EXPECT_EQ(limits.ChangeExtraChargeLimit(transaction, 1300, admin).outcome, Outcome::Changed);
+            EXPECT_EQ(limits.ChangeExtraChargeLimit(transaction, -1, admin).outcome, Outcome::NotALimit);
+            EXPECT_EQ(limits.ChangeExtraChargeLimit(transaction, 100'001, admin).outcome,
+                Outcome::NotALimit);
+
+            // Part of a cent is rounded up, to an amount the limit can be.
+            SetAllowance(transaction, testDb, {1, 400, 2000});
+            Send(transaction, limits, Tier::Member, person);
+            EXPECT_THAT(limits.ChangeExtraChargeLimit(transaction, 1300, admin).problem,
+                HasSubstr("13.01 USD"));
+            EXPECT_FALSE(limits.ChangeExtraChargeLimit(transaction, 1301, admin).Refused());
+        }
+        ScopedTestClock clock(transaction, "2027-01-01T00:00:01-08:00");
+        AssistantLimits limits = AllowanceLimits(transaction, testDb);
+        EXPECT_FALSE(limits.ChangeExtraChargeLimit(transaction, 0, admin).Refused());
+
+        SetAllowance(transaction, testDb, {0, 400, 0});
+        const ExtraChargeLimitChange none = limits.ChangeExtraChargeLimit(transaction, 100, admin);
+        EXPECT_EQ(none.outcome, Outcome::NoAllowance);
+        EXPECT_TRUE(none.Refused());
+    });
+}
+
+TEST(AssistantLimitsTest, TheAllowanceAndTheLimitWarnOnceEachAt80And100Percent) {
+    TestDatabaseUtil testDb;
+    testDb.RunInTransaction("AllowanceAlerts", [&](Transaction& transaction) {
+        ScopedTestClock clock(transaction, kNoon);
+        SetAllowance(transaction, testDb, {5, 100'000, 500});
+        AssistantLimits limits = AllowanceLimits(transaction, testDb);
+        const Person person = AddPerson(transaction, testDb, "a");
+        const auto send = [&](int times) {
+            for (int i = 0; i < times; ++i) Send(transaction, limits, Tier::Member, person);
+            return Alerts(transaction, testDb);
+        };
+        EXPECT_THAT(send(3), IsEmpty());
+        EXPECT_THAT(send(1), ElementsAre(
+            "Helpdesk: 80 percent of the 5 messages your plan includes this month are used. After "
+            "them, extra messages cost 1,000.00 USD per 1,000, up to your limit of 5.00 USD a month."));
+        EXPECT_THAT(send(1), UnorderedElementsAre(HasSubstr("80 percent"),
+            "Helpdesk: the 5 messages your plan includes this month are used. Extra messages now "
+            "cost 1,000.00 USD per 1,000, up to your limit of 5.00 USD a month."));
+        EXPECT_EQ(send(3).size(), 2u);
+        EXPECT_THAT(send(1), Contains(
+            "Helpdesk: extra messages have used 80 percent of your limit of 5.00 USD for this month. "
+            "When they reach it, it rests for everyone until January 1, 2027."));
+        EXPECT_THAT(send(1), Contains(
+            "Helpdesk: extra messages have reached your limit of 5.00 USD for this month. It rests "
+            "for everyone until January 1, 2027. Raise the limit to wake it now."));
+        EXPECT_EQ(send(4).size(), 4u) << "once each, refusals included";
+
+        // A raised limit warns again.
+        limits.ChangeExtraChargeLimit(transaction, 1000, {person.id, "", ""});
+        EXPECT_EQ(send(2).size(), 4u);
+        EXPECT_EQ(send(1).size(), 5u);
+        EXPECT_EQ(send(9).size(), 6u);
+    });
+}
+
+TEST(AssistantLimitsTest, WithNoLimitTheAlertsSayItRestsAndHowToKeepItAwake) {
+    TestDatabaseUtil testDb;
+    testDb.RunInTransaction("AllowanceAlertsNoLimit", [&](Transaction& transaction) {
+        ScopedTestClock clock(transaction, kNoon);
+        SetAllowance(transaction, testDb, {5, 400, 0});
+        AssistantLimits limits = AllowanceLimits(transaction, testDb);
+        const Person person = AddPerson(transaction, testDb, "a");
+        for (int i = 0; i < 5; ++i) {
+            EXPECT_TRUE(Send(transaction, limits, Tier::Member, person).Allowed());
+        }
+        EXPECT_EQ(Send(transaction, limits, Tier::Member, person).limit, Limit::Allowance);
+        EXPECT_THAT(Alerts(transaction, testDb), UnorderedElementsAre(
+            "Helpdesk: 80 percent of the 5 messages your plan includes this month are used. After "
+            "them, it rests for everyone until January 1, 2027. To keep it awake, set the most "
+            "you'll pay for extra messages.",
+            "Helpdesk: the 5 messages your plan includes this month are used. It rests for everyone "
+            "until January 1, 2027. To wake it now, set the most you'll pay for extra messages."));
+    });
+}
+
+TEST(AssistantLimitsTest, WithAnAllowanceTheBudgetIsASafetyNetTheStudioIsntShown) {
+    TestDatabaseUtil testDb;
+    testDb.RunInTransaction("AllowanceNet", [&](Transaction& transaction) {
+        ScopedTestClock clock(transaction, kNoon);
+        // 100 messages and 10 more at the most: 1.10 USD, whatever the studio's
+        // own budget of 25.00 says.
+        SetAllowance(transaction, testDb, {100, 100'000, 1000});
+        AssistantLimits limits = AllowanceLimits(transaction, testDb);
+        const Person person = AddPerson(transaction, testDb, "a");
+        Spend(transaction, limits, person, 109);
+        EXPECT_THAT(Alerts(transaction, testDb), IsEmpty()) << "80 percent of it is ours to know";
+        EXPECT_TRUE(Send(transaction, limits, Tier::Member, person).Allowed());
+        Spend(transaction, limits, person, 1);
+        EXPECT_EQ(Send(transaction, limits, Tier::Member, person).limit, Limit::Budget);
+        Send(transaction, limits, Tier::Member, person);
+        EXPECT_THAT(Alerts(transaction, testDb), ElementsAre(
+            "Helpdesk: something is wrong with it, so it rests for everyone until January 1, 2027. "
+            "You aren't charged for this. Ask the platform team to look into it."));
+    });
+}
+
+// Two people's turns on two connections, both told there's one message left. On
+// a database of its own, made fresh for each run, as what they do is committed.
+TEST(AssistantLimitsTest, OfTwoTurnsAtOnceWithOneMessageLeftOneIsAnswered) {
+    auto& support = GlobalDatabaseTestSupport::GetInstance();
+    DatabaseHelper database =
+        support.EnsureNamedDatabase("test_honuware_allowance", support.GetDatabaseInfo());
+    const TransactionProviderPtr pool = MakePooledTransactionProvider(database.GetDatabaseName(), 2);
+    const Secrets::SecretsHelperPtr secrets = Secrets::MakeSecretsHelper(database);
+    std::vector<Person> people(2);
+    pool->RunInTransaction([&](Transaction& transaction) {
+        secrets->AddSecret(transaction, Secrets::kAssistantIncludedMessages, "1");
+        secrets->AddSecret(
+            transaction, Secrets::kAssistantExtraMessagePriceCentsPerThousand, "100000");
+        for (size_t i = 0; i < people.size(); ++i) {
+            people[i].id = std::stoll(transaction.RunSqlStatementReturningOneValue(
+                "INSERT INTO people (email, first_name, last_name, password_hash) VALUES ('at_once_"
+                + std::to_string(i) + "@example.com', 'A', 'Test', 'h') RETURNING id"));
+            people[i].conversation = TableHelpers::AssistantConversations(database)
+                .AddConversation(transaction, people[i].id, DbSchema::kAssistantTierMember, "t", "s");
+        }
+    });
+
+    // First for the last included message, then for the only one the limit buys.
+    int64_t answered = 0;
+    for (const int64_t limitCents : {0, 100}) {
+        SCOPED_TRACE(limitCents);
+        AssistantSettings settings = RoomySettings();
+        settings.allowance = {1, 100'000, limitCents};
+        pool->RunInTransaction([&](Transaction& transaction) {
+            secrets->AddSecret(transaction, Secrets::kAssistantExtraChargeLimitCents,
+                std::to_string(limitCents));
+        });
+
+        std::atomic<int> looked{0};
+        std::vector<TurnDecision> decisions(2);
+        std::vector<std::string> errors(2);
+        std::vector<std::thread> threads;
+        for (size_t i = 0; i < 2; ++i) {
+            threads.emplace_back([&, i] {
+                try {
+                    pool->RunInTransaction([&](Transaction& transaction) {
+                        AssistantLimits limits(database, settings, kPacific, secrets);
+                        const TurnDecision before =
+                            limits.Check(transaction, Tier::Member, people[i].id);
+                        if (!before.Allowed() || before.messagesLeft != 0) errors[i] = "not the last";
+                        looked.fetch_add(1);
+                        const auto giveUp = std::chrono::steady_clock::now() + std::chrono::seconds(10);
+                        while (looked.load() < 2 && std::chrono::steady_clock::now() < giveUp) {
+                            std::this_thread::yield();
+                        }
+                        decisions[i] = Send(transaction, limits, Tier::Member, people[i]);
+                    });
+                } catch (const std::exception& e) {
+                    errors[i] = e.what();
+                }
+            });
+        }
+        for (std::thread& thread : threads) thread.join();
+        EXPECT_THAT(errors, ElementsAre("", ""));
+        EXPECT_EQ(looked.load(), 2);
+        EXPECT_NE(decisions[0].Allowed(), decisions[1].Allowed());
+        EXPECT_EQ((decisions[0].Allowed() ? decisions[1] : decisions[0]).limit, Limit::Allowance);
+        ++answered;
+        pool->RunInTransaction([&](Transaction& transaction) {
+            EXPECT_EQ(transaction.RunSqlStatementReturningOneValue(
+                          "SELECT SUM(messages) FROM assistant_usage_monthly"),
+                std::to_string(answered));
+        });
+    }
 }
 
 }  // namespace
