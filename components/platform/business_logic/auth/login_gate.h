@@ -29,7 +29,7 @@ namespace Auth {
 // Verify / remember are per-IP only — those flows don't have a
 // confirmed email tied to the request.
 //
-// All four "denied" results turn into the same generic 429 to the
+// Every "denied" result turns into the same generic 429 to the
 // client (Phase 5.7); the distinct enum values exist for logging /
 // metrics inside the server.
 enum class LoginGateResult {
@@ -37,6 +37,8 @@ enum class LoginGateResult {
     AccountLocked,
     RateLimitedEmail,
     RateLimitedIp,
+    // CheckBeforeEmailChangeMail only: the signed-in account's own cap.
+    RateLimitedAccount,
 };
 
 class LoginGate {
@@ -91,6 +93,22 @@ public:
         Secrets::SecretsHelperPtr secrets,
         std::string_view email,
         std::string_view ip);
+
+    // Check before a confirmation mail for a change of email address
+    // (EmailChangeHelper::RequestChange). Caps MAILS per new address, so no
+    // inbox can be flooded, then per account, so one member can't mail many
+    // strangers. RequestChange records each mail it sends under both.
+    LoginGateResult CheckBeforeEmailChangeMail(
+        Transaction& transaction,
+        Secrets::SecretsHelperPtr secrets,
+        std::string_view newEmail,
+        int64_t personId);
+
+    // What stands for the account in login_attempts.email_lower when its
+    // confirmation mails are counted: "person:<id>". Not its address, which a
+    // confirmed change replaces, and with it the count would start again. It
+    // has no "@", so no address can equal it.
+    static std::string EmailChangeAccountKey(int64_t personId);
 
     // Pre-flight check for /api/reset_password (a reset link being used).
     // Failures per IP only, like verify: the caller has no confirmed email.

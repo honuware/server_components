@@ -6,8 +6,12 @@
 
 #include "business_logic/auth/auth_helper.h"
 #include "business_logic/auth/email_change_mail.h"
+#include "business_logic/auth/login_gate.h"
+#include "business_logic/auth/person.h"
 #include "db_schema/email_verifications.h"
+#include "db_schema/login_attempts.h"
 #include "db_schema/people.h"
+#include "sql_util/table_helpers/login_attempts.h"
 #include "util/logging.h"
 #include "util/mail/tenant_branding.h"
 #include "util/secrets/secret_keys.h"
@@ -132,7 +136,8 @@ EmailChangeRequestOutcome EmailChangeHelper::RequestChange(
     ::Mail::MailHelperPtr mail,
     int64_t personId,
     std::string_view currentPassword,
-    std::string_view newEmail) {
+    std::string_view newEmail,
+    std::string_view clientIp) {
     if (!secrets) {
         throw std::invalid_argument(
             "EmailChangeHelper::RequestChange - secrets is null");
@@ -151,19 +156,44 @@ EmailChangeRequestOutcome EmailChangeHelper::RequestChange(
         return EmailChangeRequestOutcome::InvalidAddress;
     }
 
-    const std::string passwordHash = ReadColumn(person, DbSchema::kPeoplePasswordHash);
-    if (passwordHash.empty()) {
+    if (ReadColumn(person, DbSchema::kPeoplePasswordHash).empty()) {
         return EmailChangeRequestOutcome::NoPassword;
     }
-    AuthHelper auth;
-    if (currentPassword.empty() ||
-        !auth.VerifyPassword(std::string(currentPassword), passwordHash)) {
+    // Whoever holds an open session could otherwise guess the password here
+    // without end, so it is limited, and counted, as a sign-in is.
+    LoginGate gate(databaseHelper_);
+    if (gate.CheckBeforeLogin(transaction, secrets, currentEmail, clientIp) !=
+        LoginGateResult::Allow) {
+        return EmailChangeRequestOutcome::TooManyPasswordAttempts;
+    }
+    if (currentPassword.empty()) {
         return EmailChangeRequestOutcome::WrongPassword;
+    }
+    TableHelpers::LoginAttempts attempts(databaseHelper_);
+    PersonHelper personHelper(databaseHelper_);
+    const auto login = personHelper.LoginPerson(
+        transaction, secrets, currentEmail, currentPassword);
+    if (!login.success) {
+        attempts.RecordAttempt(transaction, currentEmail, clientIp,
+            DbSchema::kLoginAttemptsKindLogin, /*success=*/false);
+        return login.justLocked
+            ? EmailChangeRequestOutcome::WrongPasswordLockedAccount
+            : EmailChangeRequestOutcome::WrongPassword;
     }
     if (!people_.LookupPersonByEmail(transaction, wanted).empty()) {
         return EmailChangeRequestOutcome::AddressTaken;
     }
+    if (gate.CheckBeforeEmailChangeMail(transaction, secrets, wanted, personId) !=
+        LoginGateResult::Allow) {
+        return EmailChangeRequestOutcome::TooManyMails;
+    }
+    for (const std::string& counted :
+         { wanted, LoginGate::EmailChangeAccountKey(personId) }) {
+        attempts.RecordAttempt(transaction, counted, clientIp,
+            DbSchema::kLoginAttemptsKindEmailChange, /*success=*/true);
+    }
 
+    AuthHelper auth;
     const Blob secretBytes = auth.RandomBytes(kSecretBytes);
     const std::string secret = auth.Base64Encode(secretBytes);
     const int64_t nowUs = std::stoll(

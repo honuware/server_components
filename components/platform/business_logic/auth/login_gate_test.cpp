@@ -611,6 +611,124 @@ TEST(LoginGateTest, RegisterDefaultsAreFivePerEmailAndTwentyPerIpAnHour) {
     });
 }
 
+// ---------- CheckBeforeEmailChangeMail ----------
+
+// As EmailChangeHelper::RequestChange records them: under the new address and
+// under the account, as successes, so these rows prove the gate counts volume.
+void InsertEmailChangeMails(
+    Transaction& tx, DatabaseHelper db, int n,
+    std::string_view newEmail, int64_t personId) {
+    LoginAttempts attempts(db);
+    for (int i = 0; i < n; ++i) {
+        attempts.RecordAttempt(tx, newEmail, "10.0.0.1",
+            DbSchema::kLoginAttemptsKindEmailChange, /*success=*/true);
+        attempts.RecordAttempt(tx, LoginGate::EmailChangeAccountKey(personId), "10.0.0.1",
+            DbSchema::kLoginAttemptsKindEmailChange, /*success=*/true);
+    }
+}
+
+void SeedEmailChangeSecrets(
+    Transaction& tx, Secrets::Test::SecretsHelperTestPtr secrets,
+    int64_t addressThreshold, int64_t accountThreshold) {
+    secrets->AddSecret(tx, Secrets::kAuthEmailChangeMaxMailsPerAddressPerWindow,
+        std::to_string(addressThreshold));
+    secrets->AddSecret(tx, Secrets::kAuthEmailChangeMaxMailsPerAccountPerWindow,
+        std::to_string(accountThreshold));
+    secrets->AddSecret(tx, Secrets::kAuthEmailChangeMailWindowInMicros,
+        std::to_string(60LL * 1000000LL));
+}
+
+TEST(LoginGateTest, EmailChangeCapsMailsPerNewAddressWhoeverAsks) {
+    TestDatabaseUtil testDb;
+    testDb.RunInTransaction("EmailChangePerAddress", [&](Transaction& tx) {
+        auto secrets = Secrets::Test::MakeTestSecretsHelper();
+        SeedEmailChangeSecrets(tx, secrets, /*addressThreshold=*/2, /*accountThreshold=*/100);
+        LoginGate gate(testDb.GetDatabaseHelper());
+
+        InsertEmailChangeMails(tx, testDb.GetDatabaseHelper(), 1, "victim@example.com", 1);
+        EXPECT_EQ(gate.CheckBeforeEmailChangeMail(tx, secrets, "victim@example.com", 3),
+                  LoginGateResult::Allow);
+        InsertEmailChangeMails(tx, testDb.GetDatabaseHelper(), 1, "victim@example.com", 2);
+        EXPECT_EQ(gate.CheckBeforeEmailChangeMail(tx, secrets, "Victim@Example.com", 3),
+                  LoginGateResult::RateLimitedEmail);
+        EXPECT_EQ(gate.CheckBeforeEmailChangeMail(tx, secrets, "other@example.com", 3),
+                  LoginGateResult::Allow);
+    });
+}
+
+TEST(LoginGateTest, EmailChangeCapsMailsPerAccountWhateverTheAddress) {
+    TestDatabaseUtil testDb;
+    testDb.RunInTransaction("EmailChangePerAccount", [&](Transaction& tx) {
+        auto secrets = Secrets::Test::MakeTestSecretsHelper();
+        SeedEmailChangeSecrets(tx, secrets, /*addressThreshold=*/100, /*accountThreshold=*/2);
+        LoginGate gate(testDb.GetDatabaseHelper());
+
+        InsertEmailChangeMails(tx, testDb.GetDatabaseHelper(), 1, "one@example.com", 1);
+        EXPECT_EQ(gate.CheckBeforeEmailChangeMail(tx, secrets, "fresh@example.com", 1),
+                  LoginGateResult::Allow);
+        InsertEmailChangeMails(tx, testDb.GetDatabaseHelper(), 1, "two@example.com", 1);
+        EXPECT_EQ(gate.CheckBeforeEmailChangeMail(tx, secrets, "fresh@example.com", 1),
+                  LoginGateResult::RateLimitedAccount);
+        // Account 11 is not account 1.
+        EXPECT_EQ(gate.CheckBeforeEmailChangeMail(tx, secrets, "fresh@example.com", 11),
+                  LoginGateResult::Allow);
+    });
+}
+
+TEST(LoginGateTest, EmailChangeCountsOnlyItsOwnKindInsideTheWindow) {
+    TestDatabaseUtil testDb;
+    testDb.RunInTransaction("EmailChangeOwnKind", [&](Transaction& tx) {
+        auto secrets = Secrets::Test::MakeTestSecretsHelper();
+        SeedEmailChangeSecrets(tx, secrets, 1, 1);
+        LoginGate gate(testDb.GetDatabaseHelper());
+
+        InsertRegistrations(tx, testDb.GetDatabaseHelper(), 3, "a@example.com", "10.0.0.1");
+        EXPECT_EQ(gate.CheckBeforeEmailChangeMail(tx, secrets, "a@example.com", 1),
+                  LoginGateResult::Allow);
+        InsertEmailChangeMails(tx, testDb.GetDatabaseHelper(), 1, "a@example.com", 1);
+        EXPECT_EQ(gate.CheckBeforeEmailChangeMail(tx, secrets, "a@example.com", 1),
+                  LoginGateResult::RateLimitedEmail);
+        // Two minutes on, past the one-minute window.
+        tx.RunSqlStatement(
+            "UPDATE login_attempts SET attempted_at = attempted_at - 120000000");
+        EXPECT_EQ(gate.CheckBeforeEmailChangeMail(tx, secrets, "a@example.com", 1),
+                  LoginGateResult::Allow);
+    });
+}
+
+TEST(LoginGateTest, EmailChangeDefaultsAreFivePerAddressAndFivePerAccountAnHour) {
+    TestDatabaseUtil testDb;
+    testDb.RunInTransaction("EmailChangeDefaults", [&](Transaction& tx) {
+        auto secrets = Secrets::Test::MakeTestSecretsHelper();
+        // The seeded values, then the code's own for a database with no rows.
+        EXPECT_EQ(secrets->LookupSecretTest(
+                      Secrets::kAuthEmailChangeMaxMailsPerAddressPerWindow), "5");
+        EXPECT_EQ(secrets->LookupSecretTest(
+                      Secrets::kAuthEmailChangeMaxMailsPerAccountPerWindow), "5");
+        EXPECT_EQ(secrets->LookupSecretTest(
+                      Secrets::kAuthEmailChangeMailWindowInMicros), "3600000000");
+        secrets->AddSecret(tx, Secrets::kAuthEmailChangeMaxMailsPerAddressPerWindow, "");
+        secrets->AddSecret(tx, Secrets::kAuthEmailChangeMaxMailsPerAccountPerWindow, "");
+        secrets->AddSecret(tx, Secrets::kAuthEmailChangeMailWindowInMicros, "");
+        LoginGate gate(testDb.GetDatabaseHelper());
+
+        InsertEmailChangeMails(tx, testDb.GetDatabaseHelper(), 4, "u@example.com", 1);
+        EXPECT_EQ(gate.CheckBeforeEmailChangeMail(tx, secrets, "u@example.com", 2),
+                  LoginGateResult::Allow);
+        EXPECT_EQ(gate.CheckBeforeEmailChangeMail(tx, secrets, "new@example.com", 1),
+                  LoginGateResult::Allow);
+        InsertEmailChangeMails(tx, testDb.GetDatabaseHelper(), 1, "u@example.com", 1);
+        EXPECT_EQ(gate.CheckBeforeEmailChangeMail(tx, secrets, "u@example.com", 2),
+                  LoginGateResult::RateLimitedEmail);
+        EXPECT_EQ(gate.CheckBeforeEmailChangeMail(tx, secrets, "new@example.com", 1),
+                  LoginGateResult::RateLimitedAccount);
+    });
+}
+
+TEST(LoginGateTest, EmailChangeAccountKeyCanNotBeAnAddress) {
+    EXPECT_EQ(LoginGate::EmailChangeAccountKey(42), "person:42");
+}
+
 // ---------- CheckBeforeResetPassword ----------
 
 TEST(LoginGateTest, ResetPasswordRateLimitedPerIpOnFailures) {

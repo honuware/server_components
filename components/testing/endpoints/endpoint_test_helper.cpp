@@ -68,6 +68,31 @@ Tenancy::TenantResourceRegistry::Factory MakeTestTenantResourceFactory(
     };
 }
 
+// Runs each of the endpoint's transactions in a savepoint of the test's own, so
+// one that fails is undone by itself and the ones before it are kept, as they
+// are when each really is a transaction.
+class SavepointTransactionProvider : public TransactionProvider {
+public:
+    explicit SavepointTransactionProvider(TransactionProviderPtr inner)
+        : inner_(std::move(inner)) {}
+
+    void RunInTransaction(DatabaseFunc databaseFunc) override {
+        inner_->RunInTransaction([&](Transaction& transaction) {
+            transaction.RunSqlStatement("SAVEPOINT endpoint_transaction");
+            try {
+                databaseFunc(transaction);
+            } catch (...) {
+                transaction.RunSqlStatement("ROLLBACK TO SAVEPOINT endpoint_transaction");
+                throw;
+            }
+            transaction.RunSqlStatement("RELEASE SAVEPOINT endpoint_transaction");
+        });
+    }
+
+private:
+    TransactionProviderPtr inner_;
+};
+
 }  // namespace
 
 EndpointTestHelper::EndpointTestHelper(
@@ -225,6 +250,14 @@ void EndpointTestHelper::UseDatabaseSecrets(Transaction& transaction) {
 
 WebApp& EndpointTestHelper::GetWebApp() {
     return webApp_;
+}
+
+void EndpointTestHelper::KeepEachTransactionApart() {
+    Tenancy::TenantResourcesPtr resources =
+        webApp_.GetTenantResourceRegistry()->GetOrCreate(
+            webApp_.GetTenantResolver()->Resolve(kDefaultTestSiteKey).value());
+    resources->transactionProvider =
+        std::make_shared<SavepointTransactionProvider>(resources->transactionProvider);
 }
 
 void EndpointTestHelper::AddAllowedTable(Transaction& transaction, std::string_view allowedTable) {

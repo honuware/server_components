@@ -23,6 +23,9 @@ enum class EmailChangeRequestOutcome {
     Unchanged,
     // The current password was missing or wrong.
     WrongPassword,
+    // The current password was wrong, and this try is the one that locked the
+    // account. Answer it as WrongPassword, and log the lock.
+    WrongPasswordLockedAccount,
     // The account has no password to check (one made by a Google sign-in).
     // Forgot password sets one.
     NoPassword,
@@ -30,6 +33,12 @@ enum class EmailChangeRequestOutcome {
     InvalidAddress,
     // Another account already has the address.
     AddressTaken,
+    // The account is over its sign-in limit, or locked: the password was not
+    // looked at (LoginGate::CheckBeforeLogin).
+    TooManyPasswordAttempts,
+    // The new address or the account has had its confirmation mails for now
+    // (LoginGate::CheckBeforeEmailChangeMail).
+    TooManyMails,
 };
 
 // How ConfirmChange ended. Every way a link can be bad — no such account, no
@@ -80,13 +89,21 @@ public:
     // never touches the database, so the caller may still run SQL); a null
     // `mail` stores the link and sends nothing. Throws when the person isn't
     // a verified account.
+    //
+    // The password is limited as at sign-in, with the same counts: a wrong one
+    // is a failed sign-in from `clientIp` ("" skips the per-IP count) and can
+    // lock the account; a missing one is refused but is no guess, so it isn't
+    // counted. Each mail counts towards the caps on confirmation mails. The
+    // counts are written in `transaction`: commit it whatever the outcome, and
+    // before anything that could fail, or a mail or a guess goes uncounted.
     EmailChangeRequestOutcome RequestChange(
         Transaction& transaction,
         Secrets::SecretsHelperPtr secrets,
         ::Mail::MailHelperPtr mail,
         int64_t personId,
         std::string_view currentPassword,
-        std::string_view newEmail);
+        std::string_view newEmail,
+        std::string_view clientIp = {});
 
     // The address the person's pending change waits on, for the account page
     // to show; "" when there is none (or it has expired).

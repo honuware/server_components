@@ -159,6 +159,11 @@ inline constexpr std::string_view kPayPalWebhookFailureWindowInMicrosValue = "90
 inline constexpr std::string_view kAuthRegisterMaxRequestsPerEmailPerWindowValue = "5";
 inline constexpr std::string_view kAuthRegisterMaxRequestsPerIpPerWindowValue = "20";
 inline constexpr std::string_view kAuthRegisterRequestWindowInMicrosValue = "3600000000";
+// Changing an email address: 5 confirmation mails to one new address, and 5
+// asked for by one account, in any hour.
+inline constexpr std::string_view kAuthEmailChangeMaxMailsPerAddressPerWindowValue = "5";
+inline constexpr std::string_view kAuthEmailChangeMaxMailsPerAccountPerWindowValue = "5";
+inline constexpr std::string_view kAuthEmailChangeMailWindowInMicrosValue = "3600000000";
 
 // Phase 9.2 of the security review: digest delivery for admin_alerts.
 // Recipient is empty by default — operators MUST set this in
@@ -289,6 +294,9 @@ void FillInSecretsStringView(std::function<void(std::string_view, std::string_vi
     addSecret(kAuthRegisterMaxRequestsPerEmailPerWindow, kAuthRegisterMaxRequestsPerEmailPerWindowValue);
     addSecret(kAuthRegisterMaxRequestsPerIpPerWindow, kAuthRegisterMaxRequestsPerIpPerWindowValue);
     addSecret(kAuthRegisterRequestWindowInMicros, kAuthRegisterRequestWindowInMicrosValue);
+    addSecret(kAuthEmailChangeMaxMailsPerAddressPerWindow, kAuthEmailChangeMaxMailsPerAddressPerWindowValue);
+    addSecret(kAuthEmailChangeMaxMailsPerAccountPerWindow, kAuthEmailChangeMaxMailsPerAccountPerWindowValue);
+    addSecret(kAuthEmailChangeMailWindowInMicros, kAuthEmailChangeMailWindowInMicrosValue);
     addSecret(kAdminAlertsRecipient, kAdminAlertsRecipientValue);
     addSecret(kAdminAlertsLastNotifiedUs, kAdminAlertsLastNotifiedUsValue);
     addSecret(kServerProductionMode, kServerProductionModeValue);
