@@ -41,6 +41,13 @@ When the code is extracted into components, this directory becomes part of
 | `mail_helper.cpp` | mailio-backed SMTP send; `MakeMailHelper(Transaction&, SecretsHelperPtr)` reads SMTP config from `config_secrets` |
 | `mail_helper_test_util.h/cpp` | `TestMailHelper` — in-memory capture of sent messages for tests |
 
+## Names
+
+A sender or recipient may have any name. `ToMailioAddress` in `mail_helper.cpp`
+puts it on one line and, when mailio would refuse it, encodes it (RFC 2047).
+`TestMailHelper` only stores messages: to test what is really sent, or that mailio
+takes it, use `MailMessageText`.
+
 ## Framework mail bodies must stay brand-free
 
 Framework mail builders (e.g. `business_logic/auth/person_verify_mail.cpp`,

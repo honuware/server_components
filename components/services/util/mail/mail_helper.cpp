@@ -1,12 +1,17 @@
 #include "mail_helper.h"
 
+#include <algorithm>
 #include <list>
 #include <sstream>
 #include <stdexcept>
+#include <string>
+#include <string_view>
 
 // mailio includes
 #include <mailio/message.hpp>
 #include <mailio/smtp.hpp>
+
+#include <openssl/evp.h>
 
 #include "util/secrets/secrets_helper.h"
 #include "util/secrets/secret_keys.h"
@@ -79,46 +84,130 @@ mailio::smtps::auth_method_t ConvertAuthMethod(MailAuthMethod method) {
     }
 }
 
+// The name on one line: each run of line breaks and NULs in it becomes one
+// space, so that it can't start another header.
+std::string OneLineName(std::string_view name) {
+    std::string line;
+    line.reserve(name.size());
+    bool inBreak = false;
+    for (char c : name) {
+        const bool isBreak = c == '\r' || c == '\n' || c == '\0';
+        if (!isBreak) {
+            line += c;
+        }
+        else if (!inBreak) {
+            line += ' ';
+        }
+        inBreak = isBreak;
+    }
+    return line;
+}
+
+// Whether mailio takes the name as it is: it throws "Name format error." for
+// anything but tabs and printable ASCII, and for a quote or a backslash.
+bool IsPlainName(std::string_view name) {
+    return std::all_of(name.begin(), name.end(), [](char c) {
+        return c == '\t' || (c >= ' ' && c <= '~' && c != '"' && c != '\\');
+    });
+}
+
+std::string Base64Encode(std::string_view text) {
+    // Four characters for every three bytes, and the NUL OpenSSL ends with.
+    std::string encoded((text.size() + 2) / 3 * 4 + 1, '\0');
+    const int length = EVP_EncodeBlock(
+        reinterpret_cast<unsigned char*>(encoded.data()),
+        reinterpret_cast<const unsigned char*>(text.data()),
+        static_cast<int>(text.size()));
+    encoded.resize(static_cast<size_t>(length));
+    return encoded;
+}
+
+// The name as RFC 2047 encoded words, each on a line of its own. mailio can
+// encode a name too, but it cuts a long one after a number of bytes, which can
+// be inside a character; the RFC wants whole characters in each word.
+std::string EncodedWords(std::string_view name) {
+    // 42 bytes are 56 characters of base64 and make a word of 68, which with
+    // "From: " before it stays within the RFC's 76 characters to a line.
+    constexpr size_t kMaxBytesInWord = 42;
+    constexpr size_t kMaxBytesInCharacter = 4;
+    std::string words;
+    while (!name.empty()) {
+        size_t length = (std::min)(name.size(), kMaxBytesInWord);
+        // Back to the start of a character, if this would cut one. Bytes that
+        // aren't UTF-8 may have no start nearby, and are cut where they are.
+        while (length < name.size() && length > kMaxBytesInWord - kMaxBytesInCharacter &&
+               (static_cast<unsigned char>(name[length]) & 0xC0) == 0x80) {
+            --length;
+        }
+        if (!words.empty()) {
+            words += " \r\n";  // mailio folds the header here.
+        }
+        words += "=?UTF-8?B?" + Base64Encode(name.substr(0, length)) + "?=";
+        name.remove_prefix(length);
+    }
+    return words;
+}
+
+// The address with its name as a mail program needs it to show what was typed.
+mailio::mail_address ToMailioAddress(const MailAddress& address) {
+    const std::string name = OneLineName(address.name);
+    if (IsPlainName(name)) {
+        return mailio::mail_address(name, address.address);
+    }
+    // mailio writes a name marked UTF8 as it is given, without quotes around
+    // it: in quotes, encoded words would be shown undecoded.
+    return mailio::mail_address(
+        mailio::string_t(EncodedWords(name), "UTF-8", mailio::codec::codec_t::UTF8),
+        address.address);
+}
+
+// The message as mailio takes it, ready to send or to format as text.
+mailio::message MakeMailioMessage(const MailMessage& message) {
+    mailio::message msg;
+
+    // Set From
+    msg.from(ToMailioAddress(message.GetFrom()));
+
+    // Set To
+    for (const auto& to : message.GetTo()) {
+        msg.add_recipient(ToMailioAddress(to));
+    }
+
+    // Set Subject
+    msg.subject(message.GetSubject());
+
+    // Set Body (prefer HTML if set, otherwise text)
+    if (!message.GetBodyHtml().empty()) {
+        msg.content_type(mailio::message::media_type_t::TEXT, "html", "utf-8");
+        msg.content(message.GetBodyHtml());
+    }
+    else {
+        msg.content_type(mailio::message::media_type_t::TEXT, "plain", "utf-8");
+        msg.content(message.GetBodyText());
+    }
+
+    // Add attachments
+    const auto& attachments = message.GetAttachments();
+    if (!attachments.empty()) {
+        std::list<std::tuple<std::istream&, mailio::string_t, mailio::message::content_type_t>> attList;
+        std::vector<std::istringstream> streams;
+        streams.reserve(attachments.size());
+
+        for (const auto& att : attachments) {
+            streams.emplace_back(att.content);
+            mailio::message::content_type_t ct(
+                mailio::message::media_type_t::TEXT, att.contentType.empty() ? "calendar" : att.contentType);
+            attList.emplace_back(streams.back(), att.filename, ct);
+        }
+        msg.attach(attList);
+    }
+
+    return msg;
+}
+
 void MailHelperImpl::SendMail(const MailMessage& message) {
     try {
-        mailio::message msg;
-
-        // Set From
-        msg.from(mailio::mail_address(message.GetFrom().name, message.GetFrom().address));
-
-        // Set To
-        for (const auto& to : message.GetTo()) {
-            msg.add_recipient(mailio::mail_address(to.name, to.address));
-        }
-
-        // Set Subject
-        msg.subject(message.GetSubject());
-
-        // Set Body (prefer HTML if set, otherwise text)
-        if (!message.GetBodyHtml().empty()) {
-            msg.content_type(mailio::message::media_type_t::TEXT, "html", "utf-8");
-            msg.content(message.GetBodyHtml());
-        }
-        else {
-            msg.content_type(mailio::message::media_type_t::TEXT, "plain", "utf-8");
-            msg.content(message.GetBodyText());
-        }
-
-        // Add attachments
-        const auto& attachments = message.GetAttachments();
-        if (!attachments.empty()) {
-            std::list<std::tuple<std::istream&, mailio::string_t, mailio::message::content_type_t>> attList;
-            std::vector<std::istringstream> streams;
-            streams.reserve(attachments.size());
-
-            for (const auto& att : attachments) {
-                streams.emplace_back(att.content);
-                mailio::message::content_type_t ct(
-                    mailio::message::media_type_t::TEXT, att.contentType.empty() ? "calendar" : att.contentType);
-                attList.emplace_back(streams.back(), att.filename, ct);
-            }
-            msg.attach(attList);
-        }
+        mailio::message msg = MakeMailioMessage(message);
 
         // Send using SMTP
         mailio::smtps conn(server_, port_);
@@ -134,6 +223,12 @@ void MailHelperImpl::SendMail(const MailMessage& message) {
 }
 
 }  // namespace {
+
+std::string MailMessageText(const MailMessage& message) {
+    std::string text;
+    MakeMailioMessage(message).format(text);
+    return text;
+}
 
 MailAuthMethod ParseMailAuthMethod(const std::string_view methodStr) {
     if (methodStr == "login") {
