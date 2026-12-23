@@ -4,6 +4,7 @@
 #include <gtest/gtest.h>
 
 #include "db_schema/make_framework_tables.h"
+#include "db_schema/make_video_tables.h"
 #include "db_schema/tenants.h"
 #include "endpoints/register_framework_endpoints.h"
 #include "sql_util/schema/database_info.h"
@@ -37,6 +38,8 @@ int main(int argc, char** argv)
     // (schema_migrations is already part of the framework set, so only tenants is
     // added here — not the full MakeControlDatabaseInfo, which would duplicate it.)
     DbSchema::MakeTenantsTable(databaseInfo);
+    // The opt-in video component, composed as an app that uses video does.
+    DbSchema::MakeVideoTables(databaseInfo);
 
     if(!GlobalDatabaseTestSupport::Initialize(databaseInfo)) {
         std::cout << "Failed to initialize GlobalDatabaseTestSupport." << std::endl;

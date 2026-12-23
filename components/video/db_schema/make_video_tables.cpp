@@ -1,0 +1,17 @@
+#include "make_video_tables.h"
+
+#include "db_schema/video_access_permissions.h"
+#include "db_schema/video_share_links.h"
+#include "db_schema/video_sources.h"
+#include "db_schema/videos.h"
+
+namespace DbSchema {
+
+	void MakeVideoTables(DatabaseInfo databaseInfo) {
+		MakeVideosTable(databaseInfo);
+		MakeVideoSourcesTable(databaseInfo);
+		MakeVideoAccessPermissionsTable(databaseInfo);
+		MakeVideoShareLinksTable(databaseInfo);
+	}
+
+}  // namespace DbSchema

@@ -1,0 +1,199 @@
+#include <algorithm>
+#include <set>
+#include <string>
+
+#include <gmock/gmock.h>
+#include <gtest/gtest.h>
+
+#include "business_logic/create_video_tables.h"
+#include "db_schema/make_framework_tables.h"
+#include "db_schema/make_video_tables.h"
+#include "db_schema/video_access_permissions.h"
+#include "db_schema/video_share_links.h"
+#include "db_schema/video_sources.h"
+#include "db_schema/videos.h"
+#include "sql_util/database_access/database_metadata.h"
+#include "sql_util/database_access/schema_check.h"
+#include "test/src/util/database_test_helper.h"
+
+namespace DbSchema {
+namespace {
+
+using ::testing::ElementsAre;
+using ::testing::UnorderedElementsAre;
+
+DatabaseInfo ComposedInfo() {
+    DatabaseInfo info("video_schema_test");
+    MakeFrameworkTables(info);
+    MakeVideoTables(info);
+    return info;
+}
+
+// True when the database refuses the statement. In a savepoint, so the test's
+// transaction can go on.
+bool IsRefused(Transaction& transaction, const std::string& sql) {
+    transaction.RunSqlStatement("SAVEPOINT video_schema_refusal");
+    bool refused = false;
+    try {
+        transaction.RunSqlStatement(sql);
+    } catch (const std::exception&) {
+        refused = true;
+    }
+    transaction.RunSqlStatement("ROLLBACK TO SAVEPOINT video_schema_refusal");
+    return refused;
+}
+
+std::string AddVideo(Transaction& transaction, TestDatabaseUtil& testDb) {
+    const int64_t owner = testDb.AddPerson(transaction, "schema-owner@example.com", "O", "W", "hash");
+    return transaction.RunSqlStatementReturningOneValue(
+        "INSERT INTO videos (title, owner_person_id) VALUES ('One', $1::bigint) RETURNING id",
+        std::to_string(owner));
+}
+
+// The startup check an app's server runs (schema_check.h), against tables built
+// by CreateVideoTables rather than by the test harness.
+TEST(VideoSchemaTest, CreateVideoTablesBuildsEveryTableAndColumn) {
+    TestDatabaseUtil testDb;
+    testDb.RunInTransaction("VideoSchemaCreate", [&](Transaction& transaction) {
+        CreateVideoTables(transaction, ComposedInfo());
+
+        const DbMeta::MissingSchema missing =
+            DbMeta::FindMissingSchema(transaction, ComposedInfo());
+        EXPECT_TRUE(missing.Empty()) << DbMeta::DescribeMissingSchema(missing);
+    });
+}
+
+TEST(VideoSchemaTest, CreationOrderMatchesMakeVideoTables) {
+    DatabaseInfo framework("framework_only");
+    MakeFrameworkTables(framework);
+    const DatabaseInfo composed = ComposedInfo();
+
+    std::set<std::string> added;
+    for (const std::string& table : composed.GetAllTables()) {
+        added.insert(table);
+    }
+    for (const std::string& table : framework.GetAllTables()) {
+        added.erase(table);
+    }
+    std::set<std::string> created;
+    for (std::string_view table : VideoTableCreationOrder()) {
+        created.insert(std::string(table));
+    }
+
+    EXPECT_EQ(added, created);
+    EXPECT_EQ(added, (std::set<std::string>{
+        "videos", "video_sources", "video_access_permissions", "video_share_links" }));
+}
+
+// An app that calls none of the video functions gets no video table.
+TEST(VideoSchemaTest, TheFrameworksOwnTablesHaveNoVideo) {
+    DatabaseInfo framework("framework_only");
+    MakeFrameworkTables(framework);
+    for (const std::string& table : framework.GetAllTables()) {
+        EXPECT_EQ(table.find("video"), std::string::npos) << table;
+    }
+}
+
+TEST(VideoSchemaTest, EveryChildTableReferencesVideos) {
+    TestDatabaseUtil testDb;
+    testDb.RunInTransaction("VideoSchemaChildren", [&](Transaction& transaction) {
+        EXPECT_THAT(DbMeta::ListChildTables(transaction, kVideosTable), UnorderedElementsAre(
+            "video_sources", "video_access_permissions", "video_share_links"));
+    });
+}
+
+TEST(VideoSchemaTest, OnePrimarySourcePerVideoIsEnforcedByTheDatabase) {
+    TestDatabaseUtil testDb;
+    testDb.RunInTransaction("VideoSchemaPrimary", [&](Transaction& transaction) {
+        CreateVideoTables(transaction, ComposedInfo());
+        const auto indexes = DbMeta::ListUniqueIndexes(transaction, kVideoSourcesTable);
+        const auto primary = std::find_if(indexes.begin(), indexes.end(),
+            [](const DbMeta::UniqueIndexInfo& index) { return !index.predicate.empty(); });
+        ASSERT_NE(primary, indexes.end());
+        EXPECT_THAT(primary->columns, ElementsAre("video_id"));
+        EXPECT_EQ(primary->predicate, "is_primary");
+
+        const std::string video = AddVideo(transaction, testDb);
+        const std::string insert =
+            "INSERT INTO video_sources (video_id, provider, external_ref, is_primary) VALUES ("
+            + video + ", 'youtube', ";
+        transaction.RunSqlStatement(insert + "'first-one', true)");
+        EXPECT_TRUE(IsRefused(transaction, insert + "'second-one', true)"));
+        // Any number that aren't primary.
+        EXPECT_FALSE(IsRefused(transaction, insert + "'second-one', false), ("
+            + video + ", 'youtube', 'third-one', false)"));
+    });
+}
+
+TEST(VideoSchemaTest, APermissionIsListedOncePerVideo) {
+    const auto& uniques =
+        ComposedInfo().GetTableInfo(kVideoAccessPermissionsTable).GetTableUniqueValues();
+    ASSERT_EQ(uniques.size(), 1u);
+    EXPECT_THAT(uniques[0].columns, ElementsAre("video_id", "permission_id"));
+
+    TestDatabaseUtil testDb;
+    testDb.RunInTransaction("VideoSchemaPermissionPair", [&](Transaction& transaction) {
+        const std::string video = AddVideo(transaction, testDb);
+        const std::string permission = transaction.RunSqlStatementReturningOneValue(
+            "INSERT INTO permissions (name, description) VALUES ('schema_gold', 'Gold') RETURNING id");
+        const std::string insert =
+            "INSERT INTO video_access_permissions (video_id, permission_id) VALUES ("
+            + video + ", " + permission + ")";
+        transaction.RunSqlStatement(insert);
+        EXPECT_TRUE(IsRefused(transaction, insert));
+    });
+}
+
+TEST(VideoSchemaTest, AVideoStartsAsAPrivateDraft) {
+    TestDatabaseUtil testDb;
+    testDb.RunInTransaction("VideoSchemaDefaults", [&](Transaction& transaction) {
+        const std::string video = AddVideo(transaction, testDb);
+        const KeyValueTable row = transaction.RunSqlStatementReturningOneRow(
+            "SELECT * FROM videos WHERE id = $1", video);
+        EXPECT_EQ(row.at("status"), kVideoStatusDraft);
+        EXPECT_EQ(row.at("visibility"), kVideoVisibilityPrivate);
+        EXPECT_EQ(row.at("description"), "");
+        EXPECT_EQ(row.at("duration_ms"), "");
+        EXPECT_GT(std::stoll(row.at("created_at")), 0);
+    });
+}
+
+TEST(VideoSchemaTest, UnknownWordsAndNegativeLengthsAreRefused) {
+    TestDatabaseUtil testDb;
+    testDb.RunInTransaction("VideoSchemaChecks", [&](Transaction& transaction) {
+        const std::string video = AddVideo(transaction, testDb);
+        const std::string where = " WHERE id = " + video;
+        for (std::string_view status : { kVideoStatusDraft, kVideoStatusReady, kVideoStatusArchived }) {
+            EXPECT_FALSE(IsRefused(transaction,
+                "UPDATE videos SET status = '" + std::string(status) + "'" + where)) << status;
+        }
+        for (std::string_view visibility : { kVideoVisibilityPrivate, kVideoVisibilityLink,
+                 kVideoVisibilitySignedIn, kVideoVisibilityPermission, kVideoVisibilityPublic }) {
+            EXPECT_FALSE(IsRefused(transaction,
+                "UPDATE videos SET visibility = '" + std::string(visibility) + "'" + where)) << visibility;
+        }
+        EXPECT_TRUE(IsRefused(transaction, "UPDATE videos SET status = 'live'" + where));
+        EXPECT_TRUE(IsRefused(transaction, "UPDATE videos SET visibility = 'everyone'" + where));
+        EXPECT_TRUE(IsRefused(transaction, "UPDATE videos SET duration_ms = -1" + where));
+        EXPECT_TRUE(IsRefused(transaction,
+            "INSERT INTO video_sources (video_id, provider, external_ref) VALUES ("
+            + video + ", 'vimeo', '123')"));
+    });
+}
+
+TEST(VideoSchemaTest, AShareLinkNeedsAHashOfItsOwn) {
+    TestDatabaseUtil testDb;
+    testDb.RunInTransaction("VideoSchemaShareHash", [&](Transaction& transaction) {
+        const std::string video = AddVideo(transaction, testDb);
+        const std::string insert =
+            "INSERT INTO video_share_links (video_id, created_by_person_id, token_hash) "
+            "SELECT id, owner_person_id, ";
+        const std::string from = " FROM videos WHERE id = " + video;
+        transaction.RunSqlStatement(insert + "'one-hash'" + from);
+        EXPECT_TRUE(IsRefused(transaction, insert + "'one-hash'" + from));
+        EXPECT_TRUE(IsRefused(transaction, insert + "NULL" + from));
+    });
+}
+
+}  // namespace
+}  // namespace DbSchema
