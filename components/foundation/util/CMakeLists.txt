@@ -40,6 +40,8 @@ target_sources(honuware_foundation
     types.cpp
     thread_pool.h
     thread_pool.cpp
+    video_address.h
+    video_address.cpp
     web_origin.h
     web_origin.cpp
 )
@@ -75,6 +77,7 @@ target_sources(${HONUWARE_TESTS_TARGET}
     types_test.cpp
     types_property_test.cpp
     thread_pool_test.cpp
+    video_address_test.cpp
     web_origin_test.cpp
 )
 
