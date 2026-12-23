@@ -174,8 +174,8 @@ int64_t TurnRunner::Add(Transaction& transaction, Turn& turn, std::string_view r
 std::vector<ToolResultText> TurnRunner::SettleUnanswered(
     Transaction& transaction, int64_t conversationId, const KeyValueTableArray& rows) const {
     TableHelpers::AssistantActions actions(parts_.database);
-    // Normally there's one at most. Losing one to a Confirm pressed at the same
-    // moment means that turn is running.
+    // Normally there's one at most. The studio's lock keeps a Confirm pressed at
+    // the same moment from taking it; were one lost anyway, that turn is running.
     for (const KeyValueTable& action : actions.GetPendingActions(transaction, conversationId)) {
         const bool expired = std::stoll(Column(action, DbSchema::kAssistantActionsCreatedUs))
             + kCardLifeUs <= NowUs(transaction);
@@ -217,6 +217,7 @@ TurnReply TurnRunner::SendMessage(
     std::optional<TurnReply> refused;
     try {
         parts_.transactions->RunInTransaction([&](Transaction& transaction) {
+            AssistantLimits::LockStudio(transaction);
             TableHelpers::AssistantConversations conversations(parts_.database);
             const KeyValueTable conversation = conversations.GetConversation(transaction, conversationId);
             if (conversation.empty()
@@ -293,6 +294,9 @@ TurnReply TurnRunner::AnswerCard(int64_t actionId, bool confirm, const PageConte
     bool expired = false;
     try {
         parts_.transactions->RunInTransaction([&](Transaction& transaction) {
+            // Before anything is read: a message sent at the same moment either
+            // cancels the card first, or finds this turn running.
+            AssistantLimits::LockStudio(transaction);
             TableHelpers::AssistantActions actions(parts_.database);
             TableHelpers::AssistantConversations conversations(parts_.database);
             action = actions.GetAction(transaction, actionId);

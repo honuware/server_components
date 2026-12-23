@@ -62,6 +62,12 @@ public:
     AssistantLimits& operator=(const AssistantLimits&) = default;
     ~AssistantLimits() = default;
 
+    // Takes the studio's lock, held until the transaction ends. For one that
+    // looks at whether a turn is running, or changes the assistant's rows, before
+    // it calls anything here that takes it: call this first, so two of them wait
+    // in line rather than for each other's rows.
+    static void LockStudio(Transaction& transaction);
+
     // Whether the person could send a message now. Changes nothing, and
     // promises nothing: StartTurn decides.
     TurnDecision Check(Transaction& transaction, Tier tier, int64_t personId) const;

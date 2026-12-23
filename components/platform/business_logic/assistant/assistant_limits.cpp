@@ -72,6 +72,10 @@ AssistantLimits::AssistantLimits(
       personUsageDaily_(databaseHelper) {
 }
 
+void AssistantLimits::LockStudio(Transaction& transaction) {
+    TakeLock(transaction);
+}
+
 AssistantLimits::Moment AssistantLimits::Now(Transaction& transaction) const {
     Moment moment;
     moment.nowUs = std::stoll(transaction.RunSqlStatementReturningOneValue("SELECT now_us()"));

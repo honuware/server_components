@@ -1,17 +1,26 @@
 #include "business_logic/assistant/engine/assistant_turn_runner.h"
 
+#include <algorithm>
+#include <functional>
+#include <future>
+#include <memory>
 #include <stdexcept>
+#include <string>
+#include <thread>
+#include <utility>
 
 #include <gmock/gmock.h>
 #include <gtest/gtest.h>
 
 #include "business_logic/assistant/engine/assistant_engine_test_util.h"
 #include "db_schema/assistant_tables.h"
+#include "sql_util/database_access/pooled_transaction_provider.h"
 #include "sql_util/table_helpers/admin_alerts.h"
 #include "sql_util/table_helpers/assistant_actions.h"
 #include "sql_util/table_helpers/assistant_conversations.h"
 #include "sql_util/table_helpers/assistant_messages.h"
 #include "test/src/util/database_test_helper.h"
+#include "test/src/util/global_database_test_support.h"
 #include "test/src/util/test_transaction_provider.h"
 #include "util/claude/claude_stand_in.h"
 #include "util/claude/raw_json.h"
@@ -526,6 +535,125 @@ TEST(AssistantTurnRunnerTest, OneTurnAtATime) {
         EXPECT_EQ(bench.Say("Hi").text, "One.");
         EXPECT_TRUE(tried);
     });
+}
+
+// A card waiting for an answer, and a message and a Confirm that arrive together,
+// each on its own connection to a scratch database: a test's one transaction
+// can't wait for itself, and rows it hasn't committed can't be seen by another.
+struct Race {
+    using Turn = std::function<TurnReply(TurnRunner&)>;
+
+    Race() {
+        // What an earlier test committed stays, so each has a person of its own.
+        static int people = 0;
+        const std::string email = "race" + std::to_string(++people) + "@example.com";
+        person.permissions = {"change_things"};
+        connections->RunInTransaction([&](Transaction& transaction) {
+            person.id = TestDatabaseUtil().AddPerson(transaction, email, "Ann", "Test", "h");
+            conversation = Runner().StartConversation(transaction);
+        });
+        claude->QueueToolUse("t1", "thing_change", R"({"text":"a"})");
+        action = Runner().SendMessage(conversation, "Change a", {}).card.value().actionId;
+    }
+
+    // `inFirst` runs in the turn's first transaction, as its tools are made.
+    TurnRunner Runner(std::function<void()> inFirst = {}) {
+        TurnRunner::Parts parts{
+            .transactions = connections,
+            .database = database,
+            .secrets = secrets,
+            .claude = claude,
+            .prices = Claude::kHaiku55Prices,
+            .context = std::make_shared<Assistant::Test::SiteContext>(),
+        };
+        parts.makeTools = [this, inFirst](Transaction&, const AssistantPerson&, std::shared_ptr<PageState>) {
+            if (inFirst) inFirst();
+            return Assistant::Test::MakeSiteTools(log);
+        };
+        return TurnRunner(parts, person, std::chrono::steady_clock::now() + kLongestTurn);
+    }
+
+    // Whether another connection comes to wait for a lock within ten seconds.
+    bool SomeoneWaits() {
+        for (int i = 0; i < 1000; ++i) {
+            std::string waiting;
+            connections->RunInTransaction([&](Transaction& transaction) {
+                waiting = transaction.RunSqlStatementReturningOneValue(
+                    "SELECT count(*) FROM pg_stat_activity "
+                    "WHERE datname = current_database() AND wait_event_type = 'Lock'");
+            });
+            if (waiting != "0") return true;
+            std::this_thread::sleep_for(std::chrono::milliseconds(10));
+        }
+        return false;
+    }
+
+    // Starts `first`, and `second` while the first's first transaction is open.
+    // That one goes on once the second waits for it, and its model answers only
+    // when the second is over. Either throws what its turn threw.
+    std::pair<TurnReply, TurnReply> Run(const Turn& first, const Turn& second) {
+        std::promise<void> inside;
+        std::promise<void> secondOver;
+        const std::shared_future<void> over = secondOver.get_future().share();
+        claude->onSend = [over] { over.wait_for(std::chrono::seconds(15)); };
+        std::future<TurnReply> one = std::async(std::launch::async, [&] {
+            TurnRunner runner = Runner([&] {
+                inside.set_value();
+                EXPECT_TRUE(SomeoneWaits());
+            });
+            return first(runner);
+        });
+        inside.get_future().wait_for(std::chrono::seconds(10));
+        std::future<TurnReply> two = std::async(std::launch::async, [&] {
+            TurnRunner runner = Runner();
+            return second(runner);
+        });
+        two.wait();
+        secondOver.set_value();
+        one.wait();
+        return {one.get(), two.get()};
+    }
+
+    int Changes() const {
+        return static_cast<int>(std::count(log->calls.begin(), log->calls.end(), "thing_change a"));
+    }
+
+    DatabaseHelper database = GlobalDatabaseTestSupport::GetInstance().EnsureNamedDatabase(
+        "test_honuware_assistant_race", GlobalDatabaseTestSupport::GetInstance().GetDatabaseInfo());
+    std::shared_ptr<PooledTransactionProvider> connections =
+        std::make_shared<PooledTransactionProvider>(database.GetDatabaseName(), /*maxConnections=*/3);
+    std::shared_ptr<WatchedClaude> claude = std::make_shared<WatchedClaude>();
+    std::shared_ptr<Assistant::Test::ToolLog> log = std::make_shared<Assistant::Test::ToolLog>();
+    Secrets::Test::SecretsHelperTestPtr secrets = Secrets::Test::MakeTestSecretsHelper();
+    AssistantPerson person;
+    int64_t conversation = 0;
+    int64_t action = 0;
+};
+
+TEST(AssistantTurnRunnerTest, AMessageSentWhileACardIsConfirmedHearsStillAnswering) {
+    Race race;
+    race.claude->QueueText("Changed.");
+    const auto [confirmed, sent] = race.Run(
+        [&](TurnRunner& runner) { return runner.AnswerCard(race.action, true, {}); },
+        [&](TurnRunner& runner) { return runner.SendMessage(race.conversation, "Wait", {}); });
+    EXPECT_EQ(confirmed.outcome, TurnReply::Outcome::Answered);
+    EXPECT_EQ(confirmed.cardStatus, "done");
+    EXPECT_EQ(confirmed.text, "Changed.");
+    EXPECT_EQ(sent.outcome, TurnReply::Outcome::Limited);
+    EXPECT_EQ(sent.limit.limit, Limit::StillAnswering);
+    EXPECT_EQ(race.Changes(), 1);
+}
+
+TEST(AssistantTurnRunnerTest, AConfirmPressedWhileAMessageIsSentFindsTheCardCancelled) {
+    Race race;
+    race.claude->QueueText("Then I won't.");
+    const auto [sent, confirmed] = race.Run(
+        [&](TurnRunner& runner) { return runner.SendMessage(race.conversation, "Wait", {}); },
+        [&](TurnRunner& runner) { return runner.AnswerCard(race.action, true, {}); });
+    EXPECT_EQ(sent.outcome, TurnReply::Outcome::Answered);
+    EXPECT_EQ(sent.text, "Then I won't.");
+    EXPECT_EQ(confirmed.outcome, TurnReply::Outcome::CardAnswered);
+    EXPECT_EQ(race.Changes(), 0);
 }
 
 TEST(AssistantTurnRunnerTest, AModelThatCantBeReachedLeavesAConversationThatWorks) {

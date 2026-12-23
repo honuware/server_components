@@ -574,5 +574,16 @@ TEST(AssistantLimitsTest, AStartingTurnHoldsTheStudiosLock) {
     });
 }
 
+TEST(AssistantLimitsTest, TheStudiosLockCanBeTakenFirst) {
+    TestDatabaseUtil testDb;
+    testDb.RunInTransaction("LimitsLockFirst", [&](Transaction& transaction) {
+        AssistantLimits::LockStudio(transaction);
+        pqxx::connection other(testDb.GetDatabaseHelper().GetConnection().connection_string());
+        pqxx::work work(other);
+        EXPECT_FALSE(work.query_value<bool>(
+            "SELECT pg_try_advisory_xact_lock(hashtextextended('assistant_limits', 0))"));
+    });
+}
+
 }  // namespace
 }  // namespace Assistant
