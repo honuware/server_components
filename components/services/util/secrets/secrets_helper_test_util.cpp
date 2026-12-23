@@ -61,6 +61,19 @@ public:
         return LookupSecretTest(name);
     }
 
+    KeyValueTable LookupStoredSecrets(
+        Transaction& transaction,
+        const std::vector<std::string_view>& names) const override {
+        KeyValueTable values;
+        for (std::string_view name : names) {
+            const auto it = secrets_.find(std::string(name));
+            if (it != secrets_.end()) {
+                values.insert(*it);
+            }
+        }
+        return values;
+    }
+
     void AddSecretTest(
         std::string_view name, std::string_view value) override {
         secrets_[std::string(name)] = std::string(value);

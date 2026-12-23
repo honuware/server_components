@@ -505,7 +505,7 @@ consumers built so far). Each step names the seam it plugs into:
 3. **Bootstrap the database.** In your `create_database`, call
    `CreateFrameworkTables(transaction, databaseInfo)` then
    `PopulateFrameworkTables(transaction, databaseHelper, databaseInfo)` (the
-   framework half — 32 tables + their indexes, and the framework seed: base
+   framework half — every framework table + their indexes, and the framework seed: base
    Administrator/User roles, `admin_portal`/`staff_access`/`run_scheduled_jobs`
    permissions + grants,
    framework `config_secrets` defaults, `permission_implications` allow-list,
@@ -522,7 +522,7 @@ consumers built so far). Each step names the seam it plugs into:
    generic auth / account / photo / CRUD / health routes and the scheduled jobs
    every site runs (`/api/admin/cleanup_expired_tokens`, `cleanup_login_attempts`,
    `cleanup_scaled_photos`, `cleanup_idempotency_keys`, `notify_admin_alerts`,
-   gated on `run_scheduled_jobs`), then register your app endpoints. Your own
+   `assistant_retention`, gated on `run_scheduled_jobs`), then register your app endpoints. Your own
    job endpoints can share their handler (`endpoints/scheduled_job_handler.h`). Endpoints self-register at file scope, so **anchor** each app
    endpoint translation unit through the volatile-anchor pattern — a plain unused
    pointer dead-strips at `-O2` and every route 404s in Release.

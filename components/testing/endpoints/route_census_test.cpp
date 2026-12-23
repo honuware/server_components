@@ -180,6 +180,7 @@ const RouteCensus::MatrixRowRegistrar g_frameworkMatrixRows({
     Row("POST", "/api/admin/cleanup_scaled_photos", kAdminAccess),
     Row("POST", "/api/admin/cleanup_idempotency_keys", kAdminAccess),
     Row("POST", "/api/admin/notify_admin_alerts", kAdminAccess),
+    Row("POST", "/api/admin/assistant_retention", kAdminAccess),
 
     // Developer: the schema is for Manage Data (manage_data), which an
     // admin doesn't hold. The census has no developer caller.

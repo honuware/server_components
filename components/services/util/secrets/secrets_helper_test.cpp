@@ -34,6 +34,20 @@ TEST(SecretsHelperTest, ExternalSignInIsOffAndShipsNoCredentials) {
     }
 }
 
+// Helpdesk Phase 2: a new site's assistant is off for everyone and has a
+// budget, so it costs nothing until the studio turns it on.
+TEST(SecretsHelperTest, TheAssistantIsOffForEveryoneAndHasABudget) {
+    auto secrets = Secrets::Test::MakeTestSecretsHelper();
+    for (std::string_view key : {
+             Secrets::kAssistantEnabledForAdmins,
+             Secrets::kAssistantEnabledForStaff,
+             Secrets::kAssistantEnabledForMembers,
+             Secrets::kAssistantEnabledForVisitors }) {
+        EXPECT_EQ(secrets->LookupSecretTest(key), "false") << key;
+    }
+    EXPECT_EQ(secrets->LookupSecretTest(Secrets::kAssistantMonthlyBudgetCents), "2500");
+}
+
 TEST(SecretsHelperTest, LookupSecretBasic) {
     TestDatabaseUtil testDatabaseUtil;
     testDatabaseUtil.RunInTransaction("SecretsHelperTest.LookupSecretBasic", [&](Transaction& transaction) {
@@ -182,6 +196,25 @@ TEST(SecretsHelperTest, LookupSecretsOnTheTestDouble) {
             secretsHelper->LookupSecrets(transaction, {"double_a", "double_missing"});
         EXPECT_EQ(values.at("double_a"), "a");
         EXPECT_EQ(values.at("double_missing"), "");
+    });
+}
+
+// Both the database's helper, which decrypts, and the test double.
+TEST(SecretsHelperTest, LookupStoredSecretsLeavesOutOnlyTheNamesNobodyStored) {
+    TestDatabaseUtil testDatabaseUtil;
+    testDatabaseUtil.RunInTransaction(
+        "SecretsHelperTest.LookupStoredSecrets", [&](Transaction& transaction) {
+        for (const SecretsHelperPtr& secretsHelper : std::vector<SecretsHelperPtr>{
+                 MakeSecretsHelper(testDatabaseUtil.GetDatabaseHelper(), MakeTestSecretsAtRest()),
+                 Secrets::Test::MakeTestSecretsHelper() }) {
+            secretsHelper->AddSecret(transaction, "stored_a", "a");
+            secretsHelper->AddSecret(transaction, "stored_empty", "");
+            KeyValueTable values = secretsHelper->LookupStoredSecrets(
+                transaction, {"stored_a", "stored_empty", "stored_missing"});
+            EXPECT_EQ(values.size(), 2u);
+            EXPECT_EQ(values.at("stored_a"), "a");
+            EXPECT_EQ(values.at("stored_empty"), "");
+        }
     });
 }
 

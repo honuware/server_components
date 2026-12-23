@@ -37,10 +37,18 @@ void ConfigSecrets::AddSecret(
 
 KeyValueTable ConfigSecrets::LookupSecrets(
     Transaction& transaction, const std::vector<std::string_view>& names) {
+    KeyValueTable values = LookupStoredSecrets(transaction, names);
+    for (std::string_view name : names) {
+        values.try_emplace(std::string(name));
+    }
+    return values;
+}
+
+KeyValueTable ConfigSecrets::LookupStoredSecrets(
+    Transaction& transaction, const std::vector<std::string_view>& names) {
     KeyValueTable values;
     std::string joined;
     for (std::string_view name : names) {
-        values[std::string(name)] = std::string();
         if (name.find('\n') != std::string_view::npos) {
             continue;
         }

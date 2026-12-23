@@ -12,6 +12,7 @@
 #include "business_logic/create_framework_tables.h"
 #include "business_logic/work_queue/work_queue.h"
 #include "db_schema/admin_column_data_info.h"
+#include "db_schema/assistant_tables.h"
 #include "db_schema/device_tokens.h"
 #include "db_schema/email_verifications.h"
 #include "db_schema/external_login_codes.h"
@@ -31,6 +32,8 @@
 #include "sql_util/table_helpers/person_merges.h"
 #include "sql_util/schema/database_info.h"
 #include "sql_util/table_helpers/admin_column_data_info.h"
+#include "sql_util/table_helpers/assistant_conversations.h"
+#include "sql_util/table_helpers/assistant_messages.h"
 #include "sql_util/table_helpers/admin_column_redactions.h"
 #include "sql_util/table_helpers/device_tokens.h"
 #include "sql_util/table_helpers/email_verifications.h"
@@ -42,6 +45,9 @@
 #include "sql_util/table_helpers/roles.h"
 #include "sql_util/table_helpers/site_assets.h"
 #include "test/src/util/database_test_helper.h"
+#include "util/secrets/secret_keys.h"
+#include "util/secrets/secret_values.h"
+#include "util/secrets/secrets_helper.h"
 #include "util/types.h"
 
 namespace Migration {
@@ -575,6 +581,70 @@ TEST(FrameworkMigrationsTest, PersonMergesMigrationLeavesAnExistingTableAndItsRo
     });
 }
 
+// Helpdesk Phase 2: a database installed before the assistant existed gets its
+// tables, their indexes and its settings' defaults from `--migrate`.
+TEST(FrameworkMigrationsTest, AssistantMigrationCreatesTheTablesAndSeedsTheSettings) {
+    TestDatabaseUtil testDb;
+    testDb.RunInTransaction("AssistantMigration", [&](Transaction& transaction) {
+        const auto& tables = DbSchema::AssistantTables();
+        for (std::string_view table : tables) {
+            DbOps::DropTable(transaction, table);
+        }
+        transaction.RunSqlStatement("DELETE FROM config_secrets");
+        // A studio's own value stays.
+        Secrets::SecretsHelperPtr secrets = Secrets::MakeSecretsHelper(testDb.GetDatabaseHelper());
+        secrets->AddSecret(transaction, Secrets::kAssistantRetentionDays, "7");
+
+        const std::vector<Migration> migrations = BuildFrameworkMigrations();
+        const Migration* assistant = nullptr;
+        for (const Migration& migration : migrations) {
+            if (migration.id == NamespacedMigrationId(
+                    kFrameworkMigrationNamespace, "0012_assistant")) {
+                assistant = &migration;
+            }
+        }
+        ASSERT_NE(assistant, nullptr) << "the assistant migration is missing from the chain";
+
+        assistant->apply(transaction);
+
+        // Usable through the helpers, the foreign keys included.
+        TableHelpers::People people(testDb.GetDatabaseHelper());
+        const int64_t person = people.AddPerson(transaction, "asks@example.com", "A", "B", "hash");
+        TableHelpers::AssistantConversations conversations(testDb.GetDatabaseHelper());
+        const int64_t conversation = conversations.AddConversation(
+            transaction, person, DbSchema::kAssistantTierMember, "t", "s");
+        TableHelpers::AssistantMessages messages(testDb.GetDatabaseHelper());
+        messages.AddMessage(transaction, {
+            .conversationId = conversation, .position = 1, .role = "user", .contentJson = "[]" });
+        for (std::string_view table : tables) {
+            EXPECT_NO_THROW(transaction.RunSqlStatementReturningOneValue(
+                "SELECT count(*) FROM " + std::string(table)))
+                << table;
+        }
+        EXPECT_EQ(transaction.RunSqlStatementReturningOneValue(
+                      "SELECT count(*) FROM pg_indexes "
+                      "WHERE indexname = 'assistant_conversations_last_message_idx'"),
+                  "1");
+
+        // Each has its row, as in a new database.
+        Secrets::Values::FillInAssistantSecrets([&](std::string_view key, std::string_view value) {
+            EXPECT_EQ(transaction.RunSqlStatementReturningOneValue(
+                          "SELECT count(*) FROM config_secrets WHERE name = $1", key), "1") << key;
+            const bool own = key == Secrets::kAssistantRetentionDays;
+            EXPECT_EQ(secrets->LookupSecret(transaction, key), own ? "7" : value) << key;
+        });
+
+        // A second run (the next deploy) leaves the rows and the settings alone.
+        EXPECT_NO_THROW(assistant->apply(transaction));
+        EXPECT_EQ(messages.GetMessages(transaction, conversation).size(), 1u);
+        EXPECT_EQ(transaction.RunSqlStatementReturningOneValue(
+                      "SELECT count(*) FROM config_secrets"), "21");
+
+        people.DeletePerson(transaction, person);
+        EXPECT_TRUE(messages.GetMessages(transaction, conversation).empty());
+    });
+}
+
 TEST(FrameworkMigrationsTest, TheChainIsSafeOnAFreshDatabaseThatAlreadyHasEverything) {
     // The case a migration chain is easiest to get wrong: `--recreate_database`
     // builds every table and records NOTHING in schema_migrations, so the next
@@ -602,6 +672,9 @@ TEST(FrameworkMigrationsTest, RunningTheChainTwiceIsSafe) {
         DbOps::DropTable(transaction, DbSchema::kExternalLoginCodesTable);
         DbOps::DropTable(transaction, DbSchema::kWorkItemsTable);
         DbOps::DropTable(transaction, DbSchema::kPersonMergesTable);
+        for (std::string_view table : DbSchema::AssistantTables()) {
+            DbOps::DropTable(transaction, table);
+        }
         MigrationRunner runner(testDb.GetDatabaseHelper());
         const std::vector<Migration> migrations = BuildFrameworkMigrations();
         for (const Migration& migration : migrations) {

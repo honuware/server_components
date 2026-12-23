@@ -29,6 +29,22 @@ target_sources(honuware_platform
     admin_table_display_template.cpp
     allowed_tables.h
     allowed_tables.cpp
+    assistant_actions.h
+    assistant_actions.cpp
+    assistant_conversations.h
+    assistant_conversations.cpp
+    assistant_messages.h
+    assistant_messages.cpp
+    assistant_notice_acknowledgements.h
+    assistant_notice_acknowledgements.cpp
+    assistant_person_usage_daily.h
+    assistant_person_usage_daily.cpp
+    assistant_prompt_snapshots.h
+    assistant_prompt_snapshots.cpp
+    assistant_tool_usage_monthly.h
+    assistant_tool_usage_monthly.cpp
+    assistant_usage_monthly.h
+    assistant_usage_monthly.cpp
     auth_events.h
     auth_events.cpp
     device_tokens.h
@@ -124,6 +140,14 @@ target_sources(${HONUWARE_TESTS_TARGET}
     table_item_photos_test.cpp
     person_merges_test.cpp
     work_items_test.cpp
+    assistant_actions_test.cpp
+    assistant_conversations_test.cpp
+    assistant_messages_test.cpp
+    assistant_notice_acknowledgements_test.cpp
+    assistant_person_usage_daily_test.cpp
+    assistant_prompt_snapshots_test.cpp
+    assistant_tool_usage_monthly_test.cpp
+    assistant_usage_monthly_test.cpp
 )
 
 target_link_libraries(${HONUWARE_TESTS_TARGET} PUBLIC  ${PQXX_LIB} ${GTEST_LIB})

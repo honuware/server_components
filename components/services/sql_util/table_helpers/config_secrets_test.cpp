@@ -78,6 +78,24 @@ TEST(ConfigSecretsTest, LookupSecretsReadsEveryNameInOneQuery)
         });
 }
 
+TEST(ConfigSecretsTest, LookupStoredSecretsTellsAMissingNameFromAnEmptyValue)
+{
+    TestDatabaseUtil testDatabaseUtil;
+    testDatabaseUtil.RunInTransaction("ConfigSecretsTest.LookupStored", [&](Transaction& transaction) {
+        ConfigSecrets configSecrets(testDatabaseUtil.GetDatabaseHelper());
+        configSecrets.AddSecret(transaction, "lookup_stored_a", "value a");
+        configSecrets.AddSecret(transaction, "lookup_stored_empty", "");
+
+        CountingTransaction counting(transaction);
+        KeyValueTable values = configSecrets.LookupStoredSecrets(
+            counting, {"lookup_stored_a", "lookup_stored_empty", "lookup_stored_missing", "two\nlines"});
+        EXPECT_EQ(counting.GetStatementCount(), 1);
+        EXPECT_EQ(values.size(), 2u);
+        EXPECT_EQ(values.at("lookup_stored_a"), "value a");
+        EXPECT_EQ(values.at("lookup_stored_empty"), "");
+        });
+}
+
 TEST(ConfigSecretsTest, LookupSecretsWithNoNamesRunsNothing)
 {
     TestDatabaseUtil testDatabaseUtil;

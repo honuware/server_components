@@ -354,6 +354,75 @@ TEST(PersonMergeHelperTest, AFlagRuleWhoseOwnerColumnIsNotAPersonColumnStopsTheM
     });
 }
 
+TEST(PersonMergeHelperTest, ARuleThatAddsUpKeepsTheSumOfARowBothHad) {
+    TestDatabaseUtil testDb;
+    testDb.RunInTransaction("MergeAddsUp", [&](Transaction& transaction) {
+        transaction.RunSqlStatement(
+            "CREATE TABLE merge_test_counts (id bigserial PRIMARY KEY, "
+            "person_id bigint NOT NULL REFERENCES people(id), day bigint NOT NULL, kind text NOT NULL, "
+            "sent bigint NOT NULL, UNIQUE (person_id, day, kind))");
+        Fixture people = MakeTwoPeople(transaction, testDb);
+        const int64_t other = TableHelpers::People(testDb.GetDatabaseHelper())
+            .AddPerson(transaction, "other@example.com", "Oz", "Other", "hash-other");
+        const auto add = [&](int64_t personId, int day, const std::string& kind, int sent) {
+            transaction.RunSqlStatement(
+                "INSERT INTO merge_test_counts (person_id, day, kind, sent) "
+                "VALUES ($1::bigint, $2::bigint, $3, $4::bigint)",
+                std::to_string(personId), std::to_string(day), kind, std::to_string(sent));
+        };
+        const auto counts = [&](int64_t personId) {
+            return transaction.RunSqlStatementReturningOneValue(
+                "SELECT string_agg(day || kind || '=' || sent, ' ' ORDER BY day, kind) "
+                "FROM merge_test_counts WHERE person_id = $1::bigint", std::to_string(personId));
+        };
+        add(people.kept, 1, "a", 20);
+        add(people.kept, 3, "a", 1);
+        add(people.duplicate, 1, "a", 22);
+        add(people.duplicate, 1, "b", 5);
+        add(people.duplicate, 2, "a", 7);
+        add(other, 1, "a", 100);
+        PersonMergeRules rules = PersonMergeRules::Framework();
+        rules.MoveRowsAddingUp("merge_test_counts", "sent");
+        PersonMergeHelper helper(testDb.GetDatabaseHelper(), rules);
+
+        MergeResult preview = helper.Preview(transaction, people.kept, people.duplicate);
+        EXPECT_EQ(counts(people.kept), "1a=20 3a=1") << "a preview changes nothing";
+        MergeResult result = helper.Merge(transaction, people.kept, people.duplicate, std::nullopt);
+
+        ASSERT_TRUE(result.Ok()) << result.message;
+        EXPECT_EQ(counts(people.kept), "1a=42 1b=5 2a=7 3a=1");
+        EXPECT_EQ(CountRows(transaction, "merge_test_counts", people.duplicate), 0);
+        EXPECT_EQ(counts(other), "1a=100");
+        for (const MergeResult* each : { &preview, &result }) {
+            const TableChange* change = Find(*each, "merge_test_counts");
+            ASSERT_NE(change, nullptr);
+            EXPECT_EQ(change->moved, 2);
+            EXPECT_EQ(change->droppedAsDuplicate, 1);
+        }
+    });
+}
+
+// With two, a row could clash with two of the kept account's and be added twice.
+TEST(PersonMergeHelperTest, ARuleThatAddsUpOnATableWithTwoUniqueIndexesStopsTheMerge) {
+    TestDatabaseUtil testDb;
+    testDb.RunInTransaction("MergeAddsUpTwoIndexes", [&](Transaction& transaction) {
+        transaction.RunSqlStatement(
+            "CREATE TABLE merge_test_counts (id bigserial PRIMARY KEY, "
+            "person_id bigint NOT NULL REFERENCES people(id), day bigint NOT NULL, "
+            "place bigint NOT NULL, sent bigint NOT NULL, "
+            "UNIQUE (person_id, day), UNIQUE (person_id, place))");
+        Fixture people = MakeTwoPeople(transaction, testDb);
+        PersonMergeRules rules = PersonMergeRules::Framework();
+        rules.MoveRowsAddingUp("merge_test_counts", "sent");
+        PersonMergeHelper helper(testDb.GetDatabaseHelper(), rules);
+
+        MergeResult result = helper.Merge(transaction, people.kept, people.duplicate, std::nullopt);
+
+        EXPECT_EQ(result.problem, MergeProblem::TableNeedsARule);
+        EXPECT_THAT(result.message, HasSubstr("merge_test_counts"));
+    });
+}
+
 // A unique index that carries a column along (INCLUDE) is unique on its key
 // columns alone: the duplicate's row is dropped whatever the carried column holds.
 TEST(PersonMergeHelperTest, ACoveringUniqueIndexIsUniqueOnItsKeyColumnsAlone) {

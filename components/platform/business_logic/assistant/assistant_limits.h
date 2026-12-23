@@ -1,0 +1,118 @@
+#pragma once
+
+#include <cstdint>
+#include <optional>
+#include <string>
+#include <string_view>
+
+#include "business_logic/assistant/assistant_settings.h"
+#include "business_logic/assistant/assistant_tier.h"
+#include "sql_util/database_access/database_helper.h"
+#include "sql_util/database_access/transaction.h"
+#include "sql_util/table_helpers/assistant_conversations.h"
+#include "sql_util/table_helpers/assistant_person_usage_daily.h"
+#include "sql_util/table_helpers/assistant_tool_usage_monthly.h"
+#include "sql_util/table_helpers/assistant_usage_monthly.h"
+#include "util/claude/claude_messages.h"
+
+namespace Assistant {
+
+// A turn that has run this long is taken to have died with its server.
+inline constexpr int64_t kStaleTurnUs = 60LL * 1'000'000LL;
+
+enum class Limit {
+    None,
+    StillAnswering,  // the person's last message
+    PersonDay,
+    PersonMonth,
+    GroupMonth,
+    Budget,
+};
+
+struct TurnDecision {
+    // None: go ahead.
+    Limit limit = Limit::None;
+    // When the limit resets, and what to tell the person. 0 and empty when it
+    // may go ahead; 0 for StillAnswering, which ends when the answer does.
+    int64_t resetsUs = 0;
+    std::string message;
+    // How many more messages the nearest limit allows after this one. Set when
+    // it may go ahead.
+    int64_t messagesLeft = 0;
+    // From StartTurn: hand it back to FinishTurn.
+    int64_t startedUs = 0;
+
+    bool Allowed() const { return limit == Limit::None; }
+};
+
+// Helpdesk Phase 2: who may send the assistant another message, and what each
+// has used. Per person per studio day, per person per studio month, the group's
+// month and the studio's budget; the studio's settings say how much.
+//
+// Everything that changes a count first takes the studio's one lock, held until
+// the transaction ends, so two messages at the same moment can't both be the
+// last one. Keep those transactions short, and never open across a model call.
+//
+// A studio day and month are the studio's own: `timeZone` is its IANA name (the
+// application knows it; empty means UTC).
+class AssistantLimits {
+public:
+    AssistantLimits(DatabaseHelper databaseHelper, AssistantSettings settings, std::string timeZone);
+    AssistantLimits(const AssistantLimits&) = default;
+    AssistantLimits& operator=(const AssistantLimits&) = default;
+    ~AssistantLimits() = default;
+
+    // Whether the person could send a message now. Changes nothing, and
+    // promises nothing: StartTurn decides.
+    TurnDecision Check(Transaction& transaction, Tier tier, int64_t personId) const;
+
+    // Decides and, when it may go ahead, counts the message and marks the
+    // conversation as being answered, before anything is answered. Tells the
+    // admins when the group reaches 80 or 100 percent of its total. A refusal
+    // counts nothing, but tells them of a total or budget that was set below
+    // what the month has used: commit the transaction either way.
+    TurnDecision StartTurn(
+        Transaction& transaction, Tier tier, int64_t personId, int64_t conversationId);
+
+    // The turn is over, however it ended. Does nothing when a newer turn has
+    // started since.
+    void FinishTurn(Transaction& transaction, int64_t conversationId, int64_t startedUs);
+
+    // Counts a new conversation.
+    void RecordConversation(Transaction& transaction, Tier tier);
+
+    // Adds one model call to the conversation and the month. Tells the admins
+    // when the studio reaches 80 or 100 percent of its budget. `refused`: Claude
+    // wouldn't answer.
+    void RecordModelCall(
+        Transaction& transaction, Tier tier, int64_t conversationId,
+        const Claude::Usage& usage, int64_t costMicros, bool refused);
+
+    // Counts one call of a tool. `refused`: the site said no.
+    void RecordToolCall(Transaction& transaction, std::string_view toolName, bool refused);
+
+private:
+    // Now, and the studio's day and month it falls in.
+    struct Moment {
+        int64_t nowUs = 0;
+        int64_t dayDateUs = 0;
+        int64_t monthDateUs = 0;
+        int64_t tomorrowUs = 0;   // when the studio's next day starts
+        int64_t nextMonthUs = 0;  // when its next month does
+    };
+    Moment Now(Transaction& transaction) const;
+    TurnDecision CheckAt(
+        Transaction& transaction, const Moment& moment, Tier tier, int64_t personId) const;
+    void AlertGroup(Transaction& transaction, const Moment& moment, Tier tier);
+    void AlertBudget(Transaction& transaction, const Moment& moment, Tier tier);
+
+    DatabaseHelper databaseHelper_;
+    AssistantSettings settings_;
+    std::string timeZone_;
+    TableHelpers::AssistantConversations conversations_;
+    TableHelpers::AssistantUsageMonthly usageMonthly_;
+    TableHelpers::AssistantToolUsageMonthly toolUsageMonthly_;
+    TableHelpers::AssistantPersonUsageDaily personUsageDaily_;
+};
+
+}  // namespace Assistant

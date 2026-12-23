@@ -190,6 +190,47 @@ inline constexpr std::string_view kScaledPhotoReaperIntervalUsValue = "864000000
 // 30 days in microseconds: 30*24*60*60*1,000,000 = 2592000000000
 inline constexpr std::string_view kScaledPhotoMaxAgeUsValue = "2592000000000";
 
+// Helpdesk Phase 2. Off for everyone until the studio turns it on. An empty
+// monthly limit means there is none; a daily limit is always a number.
+inline constexpr std::string_view kAssistantOffValue = "false";
+inline constexpr std::string_view kAssistantNoLimitValue = "";
+inline constexpr std::string_view kAssistantMonthlyBudgetCentsValue = "2500";  // 25 USD
+inline constexpr std::string_view kAssistantDailyMessagesVisitorValue = "10";
+inline constexpr std::string_view kAssistantDailyMessagesMemberValue = "30";
+inline constexpr std::string_view kAssistantDailyMessagesStaffValue = "100";
+inline constexpr std::string_view kAssistantDailyMessagesAdminValue = "200";
+inline constexpr std::string_view kAssistantMonthlyMessagesVisitorValue = "30";
+inline constexpr std::string_view kAssistantMonthlyMessagesMemberValue = "100";
+inline constexpr std::string_view kAssistantGroupMonthlyMessagesVisitorValue = "300";
+inline constexpr std::string_view kAssistantRetentionDaysValue = "30";
+inline constexpr std::string_view kAssistantDisplayNameValue = "Help";
+inline constexpr std::string_view kAssistantStudioNotesValue = "";
+inline constexpr std::string_view kAssistantShareFlaggedValue = "true";
+
+void FillInAssistantSecrets(std::function<void(std::string_view, std::string_view)> addSecret) {
+    addSecret(kAssistantEnabledForAdmins, kAssistantOffValue);
+    addSecret(kAssistantEnabledForStaff, kAssistantOffValue);
+    addSecret(kAssistantEnabledForMembers, kAssistantOffValue);
+    addSecret(kAssistantEnabledForVisitors, kAssistantOffValue);
+    addSecret(kAssistantMonthlyBudgetCents, kAssistantMonthlyBudgetCentsValue);
+    addSecret(kAssistantDailyMessagesVisitor, kAssistantDailyMessagesVisitorValue);
+    addSecret(kAssistantDailyMessagesMember, kAssistantDailyMessagesMemberValue);
+    addSecret(kAssistantDailyMessagesStaff, kAssistantDailyMessagesStaffValue);
+    addSecret(kAssistantDailyMessagesAdmin, kAssistantDailyMessagesAdminValue);
+    addSecret(kAssistantMonthlyMessagesVisitor, kAssistantMonthlyMessagesVisitorValue);
+    addSecret(kAssistantMonthlyMessagesMember, kAssistantMonthlyMessagesMemberValue);
+    addSecret(kAssistantMonthlyMessagesStaff, kAssistantNoLimitValue);
+    addSecret(kAssistantMonthlyMessagesAdmin, kAssistantNoLimitValue);
+    addSecret(kAssistantGroupMonthlyMessagesVisitor, kAssistantGroupMonthlyMessagesVisitorValue);
+    addSecret(kAssistantGroupMonthlyMessagesMember, kAssistantNoLimitValue);
+    addSecret(kAssistantGroupMonthlyMessagesStaff, kAssistantNoLimitValue);
+    addSecret(kAssistantGroupMonthlyMessagesAdmin, kAssistantNoLimitValue);
+    addSecret(kAssistantRetentionDays, kAssistantRetentionDaysValue);
+    addSecret(kAssistantDisplayName, kAssistantDisplayNameValue);
+    addSecret(kAssistantStudioNotes, kAssistantStudioNotesValue);
+    addSecret(kAssistantShareFlagged, kAssistantShareFlaggedValue);
+}
+
 // PLEASE KEEP THESE IN SYNC WITH secrets/secret_keys.h
 void FillInSecretsStringView(std::function<void(std::string_view, std::string_view)> addSecret) {
     addSecret(kMailAppPassword, kMailAppPasswordValue);
@@ -251,6 +292,7 @@ void FillInSecretsStringView(std::function<void(std::string_view, std::string_vi
     addSecret(kImageMaxPublicScaledHeight, kImageMaxPublicScaledHeightValue);
     addSecret(kScaledPhotoReaperIntervalUs, kScaledPhotoReaperIntervalUsValue);
     addSecret(kScaledPhotoMaxAgeUs, kScaledPhotoMaxAgeUsValue);
+    FillInAssistantSecrets(addSecret);
 }
 
 void FillInSecretsString(std::function<void(const std::string&, const std::string&)> addSecret) {

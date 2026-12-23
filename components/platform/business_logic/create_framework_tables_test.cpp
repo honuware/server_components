@@ -9,6 +9,7 @@
 #include <gtest/gtest.h>
 
 #include "db_schema/admin_column_data_info.h"
+#include "db_schema/assistant_tables.h"
 #include "db_schema/device_tokens.h"
 #include "db_schema/make_framework_tables.h"
 #include "db_schema/external_login_codes.h"
@@ -33,10 +34,10 @@
 #include "util/secrets/secret_values.h"
 
 // H2 extraction: framework-only stand-up. The honuware harness pre-creates the
-// framework tables (MakeFrameworkTables), so this exercises PopulateFrameworkTables
-// — the framework baseline seed a consuming app (e.g. CommunityFinder) composes
-// with its own app seed. CreateFrameworkTables's DDL is exercised live by the
-// app's --recreate_database (the recompose gate).
+// framework tables (MakeFrameworkTables), so most of this exercises
+// PopulateFrameworkTables, the framework baseline seed a consuming app (e.g.
+// CommunityFinder) composes with its own app seed. ANewDatabaseGetsEveryTableAndIndex
+// runs CreateFrameworkTables itself, in the empty test database.
 namespace {
 
 // THE GUARD THIS FILE WAS MISSING.
@@ -383,6 +384,73 @@ TEST(CreateFrameworkTablesTest, PersonMergesIsBuiltAndKeptOutOfTheAdminLists) {
                         table),
                     "0")
                     << listTable;
+            }
+        });
+}
+
+// What a new database is built with, run for real. The empty test database has
+// no tables of its own, so nothing here can come from the harness, and no other
+// test waits for the locks.
+TEST(CreateFrameworkTablesTest, ANewDatabaseGetsEveryTableAndIndex) {
+    TestDatabaseUtil testDb(TestDatabaseUtil::SchemaMode::Empty);
+    testDb.RunInTransaction("CreateFrameworkTables", [&](Transaction& transaction) {
+        DbSchema::DatabaseInfo info("framework_test");
+        DbSchema::MakeFrameworkTables(info);
+
+        CreateFrameworkTables(transaction, info);
+
+        for (std::string_view table : FrameworkTableCreationOrder()) {
+            EXPECT_EQ(transaction.RunSqlStatementReturningOneValue(
+                          "SELECT count(*) FROM pg_tables "
+                          "WHERE schemaname = current_schema() AND tablename = $1", table), "1")
+                << table;
+        }
+        for (std::string_view index : {
+                 "permission_implications_permission_id_idx",
+                 "login_attempts_email_kind_at_idx",
+                 "login_attempts_ip_kind_at_idx",
+                 "login_attempts_attempted_at_idx",
+                 "auth_events_person_when_idx",
+                 "auth_events_kind_when_idx",
+                 "assistant_conversations_person_last_message_idx",
+                 "assistant_conversations_last_message_idx",
+                 "assistant_actions_person_created_idx" }) {
+            EXPECT_EQ(transaction.RunSqlStatementReturningOneValue(
+                          "SELECT count(*) FROM pg_indexes WHERE indexname = $1", index), "1")
+                << index;
+        }
+    });
+}
+
+// Helpdesk Phase 2: the assistant's tables are built for every new database,
+// after people. They hold what people said to it, so they appear in none of the
+// lists the generic CRUD endpoints take their tables from
+// (assistant_tables_access_test sends the requests).
+TEST(CreateFrameworkTablesTest, AssistantTablesAreBuiltAndKeptOutOfTheAdminLists) {
+    const auto& order = FrameworkTableCreationOrder();
+    const auto people = std::find(order.begin(), order.end(), DbSchema::kPeopleTable);
+
+    TestDatabaseUtil testDb;
+    testDb.RunInTransaction(
+        "AssistantTablesKeptOutOfAdminLists", [&](Transaction& transaction) {
+            DbSchema::DatabaseInfo info("framework_test");
+            PopulateFrameworkTables(transaction, testDb.GetDatabaseHelper(), info);
+
+            for (std::string_view table : DbSchema::AssistantTables()) {
+                const auto position = std::find(order.begin(), order.end(), table);
+                ASSERT_NE(position, order.end()) << table;
+                EXPECT_LT(people, position) << table;
+                for (const char* listTable : {
+                         "admin_top_level_tables", "admin_nested_tables",
+                         "allowed_tables" }) {
+                    EXPECT_EQ(
+                        transaction.RunSqlStatementReturningOneValue(
+                            std::string("SELECT count(*) FROM ") + listTable +
+                                " WHERE name = $1",
+                            std::string(table)),
+                        "0")
+                        << listTable << " " << table;
+                }
             }
         });
 }
