@@ -1,6 +1,8 @@
 #include "business_logic/video/video_service.h"
 
 #include <string>
+#include <utility>
+#include <vector>
 
 #include <gmock/gmock.h>
 #include <gtest/gtest.h>
@@ -105,6 +107,71 @@ TEST(VideoServiceTest, RefusesWhatIsWrongAndNamesTheField) {
             input.permissionIds = { gold, gold + 1000 };
         });
         expectRefused("duration_ms", [](VideoInput& input) { input.durationMs = -1; });
+    });
+}
+
+// Postgres refuses these too, but by failing the statement.
+TEST(VideoServiceTest, RefusesTextThatIsNotUtf8) {
+    TestDatabaseUtil testDb;
+    testDb.RunInTransaction("ServiceNotUtf8", [&](Transaction& transaction) {
+        VideoService service(testDb.GetDatabaseHelper());
+        const int64_t owner = VideoTest::AddPerson(transaction, testDb, "service-not-utf8@example.com");
+        const SaveVideoResult saved = service.Create(transaction, GoodInput(), owner);
+        ASSERT_EQ(saved.outcome, Outcome::Saved);
+        for (const std::string& bad : std::vector<std::string>{
+                 "\xED\xA0\xBE\xED\xB7\x98",  // an emoji as two surrogates, each its own sequence
+                 "\xED\xA0\xBD",              // half of one
+                 "\xFF",
+                 "\x80",                      // continues nothing
+                 "\xC3",                      // cut short
+                 "\xE2\x82",
+                 "\xF0\x9F\xA7",
+                 "\xC0\xAF",                  // longer than the character needs
+                 "\xE0\x9F\xBF",
+                 "\xF0\x8F\xBF\xBF",
+                 "\xF4\x90\x80\x80",          // past the last character
+             }) {
+            // At the end, and with a letter where the next byte should be.
+            for (const std::string& text : { "Yoga " + bad, "Yoga " + bad + "z" }) {
+                VideoInput badTitle = GoodInput();
+                badTitle.title = text;
+                VideoInput badDescription = GoodInput();
+                badDescription.description = text;
+                for (const auto& [field, input] : std::vector<std::pair<std::string, VideoInput>>{
+                         { "title", badTitle }, { "description", badDescription } }) {
+                    for (const SaveVideoResult& result : {
+                             service.Create(transaction, input, owner),
+                             service.Update(transaction, saved.id, input) }) {
+                        EXPECT_EQ(result.outcome, Outcome::Invalid) << ::testing::PrintToString(text);
+                        EXPECT_EQ(result.field, field) << ::testing::PrintToString(text);
+                        EXPECT_NE(result.message, "");
+                    }
+                }
+            }
+        }
+        EXPECT_EQ(CountVideos(transaction), 1);
+        EXPECT_EQ(service.Load(transaction, saved.id)->title, "Morning flow");
+    });
+}
+
+TEST(VideoServiceTest, SavesEveryLengthOfUtf8Character) {
+    TestDatabaseUtil testDb;
+    testDb.RunInTransaction("ServiceUtf8", [&](Transaction& transaction) {
+        VideoService service(testDb.GetDatabaseHelper());
+        const int64_t owner = VideoTest::AddPerson(transaction, testDb, "service-utf8@example.com");
+        // The first and last character of each length, those either side of the
+        // surrogates, and an emoji.
+        VideoInput input = GoodInput();
+        input.title = "Yoga \xF0\x9F\xA7\x98";
+        input.description =
+            "~\xC2\x80\xDF\xBF\xE0\xA0\x80\xED\x9F\xBF\xEE\x80\x80\xEF\xBF\xBF"
+            "\xF0\x90\x80\x80\xF4\x8F\xBF\xBF";
+        const SaveVideoResult result = service.Create(transaction, input, owner);
+        ASSERT_EQ(result.outcome, Outcome::Saved) << result.message;
+        const auto video = service.Load(transaction, result.id);
+        ASSERT_TRUE(video.has_value());
+        EXPECT_EQ(video->title, input.title);
+        EXPECT_EQ(video->description, input.description);
     });
 }
 

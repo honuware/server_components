@@ -240,7 +240,11 @@ TEST(ManageVideosEndpointTest, WhatIsWrongIsRefusedAndNamed) {
         };
         for (const auto& [field, json] : std::vector<std::pair<std::string, std::string>>{
                  { "title", "" }, { "title", "5" }, { "title", "null" }, { "title", R"("  ")" },
-                 { "description", "[]" },
+                 // Not UTF-8 once parsed: an escaped emoji, half of one, and a stray byte.
+                 { "title", R"("Yoga \ud83e\uddd8")" }, { "title", R"("Yoga \ud83d")" },
+                 { "title", "\"Yoga \xFF\"" },
+                 { "description", "[]" }, { "description", R"("Yoga \ud83e\uddd8")" },
+                 { "description", R"("Yoga \ud83d")" }, { "description", "\"Yoga \xFF\"" },
                  { "source_url", "" }, { "source_url", R"x("javascript:alert(1)")x" },
                  { "source_url", R"("https://evil.test/embed/00123456789")" },
                  { "status", "" }, { "status", R"("live")" }, { "status", "true" },

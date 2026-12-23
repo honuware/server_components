@@ -33,6 +33,39 @@ std::string Trimmed(const std::string& text) {
         ? std::string() : text.substr(first, text.find_last_not_of(kSpace) - first + 1);
 }
 
+// Whether Postgres will take the text as UTF-8. It refuses a sequence that is cut
+// short or longer than its character needs, anything past U+10FFFF, and a
+// surrogate, which is what the JSON parser makes of each half of an escaped emoji.
+bool IsUtf8(std::string_view text) {
+    const auto byteAt = [&](size_t at) { return static_cast<unsigned char>(text[at]); };
+    size_t length = 0;
+    for (size_t at = 0; at < text.size(); at += length) {
+        const unsigned char lead = byteAt(at);
+        if (lead < 0x80) {
+            length = 1;
+            continue;
+        }
+        if (lead < 0xC2 || lead > 0xF4) {
+            return false;
+        }
+        length = lead < 0xE0 ? 2 : lead < 0xF0 ? 3 : 4;
+        if (text.size() - at < length) {
+            return false;
+        }
+        for (size_t next = at + 1; next < at + length; ++next) {
+            if ((byteAt(next) & 0xC0) != 0x80) {
+                return false;
+            }
+        }
+        const unsigned char second = byteAt(at + 1);
+        if ((lead == 0xE0 && second < 0xA0) || (lead == 0xED && second > 0x9F)
+            || (lead == 0xF0 && second < 0x90) || (lead == 0xF4 && second > 0x8F)) {
+            return false;
+        }
+    }
+    return true;
+}
+
 // Characters of UTF-8 text: every byte but the ones that continue a character.
 size_t CharacterCount(std::string_view text) {
     return static_cast<size_t>(std::count_if(text.begin(), text.end(), [](char c) {
@@ -81,13 +114,13 @@ SaveVideoResult Check(Transaction& transaction, const VideoInput& input, Checked
     if (CharacterCount(title) > VideoService::kMaxTitleLength) {
         return Invalid("title", "The title is too long: 200 characters at most.");
     }
-    if (HasControlCharacter(title, "")) {
+    if (!IsUtf8(title) || HasControlCharacter(title, "")) {
         return Invalid("title", "The title has a character that can't be saved.");
     }
     if (CharacterCount(input.description) > VideoService::kMaxDescriptionLength) {
         return Invalid("description", "The description is too long: 5000 characters at most.");
     }
-    if (HasControlCharacter(input.description, "\t\r\n")) {
+    if (!IsUtf8(input.description) || HasControlCharacter(input.description, "\t\r\n")) {
         return Invalid("description", "The description has a character that can't be saved.");
     }
     const Util::VideoAddress address = Util::ParseVideoAddress(input.sourceUrl);
