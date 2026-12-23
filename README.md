@@ -34,7 +34,8 @@ honuware_foundation   util core (types, json_value, logging, thread_pool,
 only a consuming app's payment logic does. `honuware_claude` (the client for
 Claude, Anthropic's model) is a side branch on `honuware_foundation` too, and the
 platform layer links it. `honuware_video` (a video catalog) sits one layer above
-the platform and is opt-in: see [Video](#video).
+the platform and is opt-in: see [Video](#video). `honuware_live` (live sessions with
+guests on camera) sits one layer above that, opt-in the same way: see [Live](#live).
 
 ## What is NOT here
 
@@ -550,7 +551,8 @@ consumers built so far). Each step names the seam it plugs into:
 ## Video
 
 `honuware_video` is a video catalog: YouTube links and video files, who can watch
-each one, and links that share one. It sits one layer above `honuware_platform`
+each one, links that share one, chapters, and the templates a site's videos are
+edited with. It sits one layer above `honuware_platform`
 and is **opt-in**: the framework never mentions it, and an app gets each part only
 by asking for it. To use it:
 
@@ -560,13 +562,15 @@ by asking for it. To use it:
    `MakeFrameworkTables`.
 3. **Database.** In your `create_database`, after the framework's calls:
    `CreateVideoTables`, `PopulateVideoSeedData` (the `manage_videos` permission,
-   which no role has until you grant it) and `PopulateVideoAdminMetadata`.
+   which no role has until you grant it, and five kinds of chapter) and
+   `PopulateVideoAdminMetadata`.
 4. **Migrations.** Put `Migration::BuildVideoMigrations()` in your
    `BuildAllMigrations`, between the framework's stream and your own. Its
    namespace is `honuware_video`, so it takes no number from either.
 5. **Routes.** Call `Endpoints::RegisterVideoEndpoints()` beside
    `RegisterFrameworkEndpoints()`. The routes and their bodies are described in
-   `endpoints/watch_videos.h` and `endpoints/manage_videos.h`.
+   `endpoints/watch_videos.h`, `endpoints/manage_videos.h`, `endpoints/chapters.h`
+   and `endpoints/video_templates.h`.
 6. **Permissions, if roles aren't the whole story.** A video can be open to the
    holders of a permission. By default those are the permissions of the person's
    roles. An app that grants some another way, a paid membership for example,
@@ -583,9 +587,62 @@ Things to know:
 - Wrong share-link tokens are counted per address in `login_attempts` (kind
   `video_share_link`): 30 in 15 minutes, then 429. Two optional `config_secrets`
   rows change that, named in `business_logic/video/share_link_gate.h`.
+- Who may watch is one function, `Video::MayWatch` (`business_logic/video/access_rule.h`),
+  for videos and live sessions alike. Ask it; don't write the rule again.
+- A template's design is a JSON document this component checks and never draws. Its
+  format is in `business_logic/video/template_design.h`. Images and fonts in it are
+  names of `site_assets`.
 - Deleting a person deletes the videos they own. Merging two accounts moves them.
 - The rules for a pasted address are `Util::ParseVideoAddress`, in the
   foundation, for an app that wants them without the rest.
+
+## Live
+
+`honuware_live` is live sessions: broadcasts a site schedules on YouTube, viewers who
+ask to join one on camera, and the mailbox through which a guest's browser and the
+host's connect directly (WebRTC). It sits one layer above `honuware_video`, whose
+access rule and permission it uses, and is **opt-in** the same way. To use it, first
+do all that [Video](#video) asks, and then:
+
+1. **Link** `honuware_live`, and `honuware_live_tests` into your test program.
+2. **Schema.** Call `DbSchema::MakeLiveTables(databaseInfo)` after `MakeVideoTables`.
+3. **Database.** In your `create_database`, after the video calls: `CreateLiveTables`
+   and `PopulateLiveAdminMetadata`. There's no seed data, and no new permission:
+   whoever holds `manage_videos` runs the sessions.
+4. **Migrations.** Put `Migration::BuildLiveMigrations()` after
+   `BuildVideoMigrations()`. Its namespace is `honuware_live`.
+5. **Routes.** Call `Endpoints::RegisterLiveEndpoints()` after
+   `RegisterVideoEndpoints()`. The routes and their bodies are described in
+   `endpoints/live_sessions.h`, `endpoints/live_participation.h` and
+   `endpoints/live_signals.h`.
+
+Everything a site can set is an optional `config_secrets` row, read at each request
+(`business_logic/live/live_settings.h`):
+
+| Name | Without it |
+| --- | --- |
+| `live_stage_limit` | 2 guests invited or on stage at once; never more than 4 |
+| `live_consent_text` | A plain sentence about being shown and recorded |
+| `live_guests_confirm_adult` | On: a guest confirms they are 18 or older |
+| `live_stun_url` | `stun:stun.l.google.com:19302`; `off` for none |
+| `live_relay_url`, `live_relay_shared_secret` | No relay; it takes both |
+| `live_relay_credential_seconds` | 6 hours, from 10 minutes to 24 hours |
+
+Things to know:
+
+- Never register a live table for the admin tables. `live_guest_view_keys` holds
+  hashes of credentials, `live_signals` holds guests' network addresses, and an edit
+  to `live_participants` would skip the rules about consent.
+- Nobody is invited or on stage without recorded consent. `ParticipationService` asks
+  for it, and a check constraint on the table refuses a row without it.
+- Changing the consent text changes its version, and a request that agreed to an older
+  version is refused, so a page has to show the text it got with the version.
+- A relay is a coturn server run with `use-auth-secret`. Its shared secret stays on
+  this server; a guest gets a name and password made from it, which expire.
+- `POST /api/live_view_signal` needs no CSRF token. A guest's view signs in with the key
+  in its `X-Guest-View-Key` header, and the route reads no session.
+- A session's visibility `link` opens it to nobody but managers: there are share links
+  for videos, not for sessions.
 
 ## License
 
