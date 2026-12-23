@@ -1,0 +1,577 @@
+#include "business_logic/assistant/engine/assistant_turn_runner.h"
+
+#include <exception>
+#include <stdexcept>
+#include <utility>
+
+#include "business_logic/assistant/engine/assistant_text.h"
+#include "db_schema/assistant_tables.h"
+#include "sql_util/database_access/database_crud_helpers.h"
+#include "sql_util/table_helpers/assistant_actions.h"
+#include "sql_util/table_helpers/assistant_conversations.h"
+#include "sql_util/table_helpers/assistant_messages.h"
+#include "sql_util/table_helpers/assistant_prompt_snapshots.h"
+#include "util/aws/aws_signature.h"
+#include "util/claude/raw_json.h"
+#include "util/logging.h"
+
+namespace Assistant {
+
+namespace {
+
+// Too little time for the model to say anything.
+constexpr std::chrono::seconds kShortestCall{1};
+
+constexpr const char* kNoTime =
+    "That took too long, so I stopped. Try asking for a smaller part of it.";
+constexpr const char* kNoRoom = "I ran out of room, ask me again more narrowly.";
+constexpr const char* kTooManySteps =
+    "That took more steps than I can do at once. Try asking for a smaller part of it.";
+constexpr const char* kUnavailable = "I can't answer right now. Try again in a moment.";
+constexpr const char* kNeverFinished = "I didn't get to finish that answer.";
+constexpr const char* kNoWords = "I don't have an answer to that. Try asking it another way.";
+constexpr const char* kDone = "Done.";
+
+// Leaves a transaction, undoing it, with an answer for the person.
+struct Stop {
+    TurnReply reply;
+};
+
+const std::string& Column(const KeyValueTable& row, std::string_view name) {
+    return row.at(std::string(name));
+}
+
+int64_t NowUs(Transaction& transaction) {
+    return std::stoll(transaction.RunSqlStatementReturningOneValue("SELECT now_us()"));
+}
+
+TurnReply Only(TurnReply::Outcome outcome) {
+    TurnReply reply;
+    reply.outcome = outcome;
+    return reply;
+}
+
+TurnReply Limited(TurnDecision decision) {
+    TurnReply reply = Only(TurnReply::Outcome::Limited);
+    reply.limit = std::move(decision);
+    return reply;
+}
+
+TurnReply StillAnswering() {
+    TurnDecision decision;
+    decision.limit = Limit::StillAnswering;
+    decision.message = "Still answering your last message.";
+    return Limited(std::move(decision));
+}
+
+std::string NotRun(std::string_view why) {
+    return Json::Value(Json::JsonObject{{"not_run", Json::Value(why)}}).ToString();
+}
+
+ToolOutcome NoSuchTool() {
+    return ToolOutcome::Refused(
+        "not_allowed", "The person can't do that any more, or never could.");
+}
+
+// Calls one of a tool's functions. What it throws is for the log: it may quote
+// the database.
+ToolOutcome Call(const AssistantTool& tool, const AssistantTool::Function& function,
+    const std::string& inputJson) {
+    try {
+        if (!Claude::IsJson(inputJson)) return ToolOutcome::Refused("bad_input", "The input isn't JSON.");
+        const Json::Value input = Json::Value::FromText(inputJson);
+        const std::string problem = SchemaProblem(tool.schema, input);
+        if (!problem.empty()) return ToolOutcome::Refused("bad_input", problem);
+        return function(input);
+    } catch (const std::exception& e) {
+        LogError() << "[assistant] event=tool_failed tool=" << tool.name << " error=\"" << e.what()
+                   << "\"\n";
+    } catch (...) {
+        LogError() << "[assistant] event=tool_failed tool=" << tool.name << "\n";
+    }
+    return ToolOutcome::Refused("failed", "Something went wrong on the website. Nothing more is known.");
+}
+
+ToolResultText ResultFor(const std::string& toolUseId, const ToolOutcome& outcome) {
+    return {toolUseId, outcome.content.ToString(), outcome.kind == ToolOutcome::Kind::Refused};
+}
+
+}  // namespace
+
+TurnRunner::TurnRunner(Parts parts, AssistantPerson person, SteadyTime deadline)
+    : parts_(std::move(parts)), person_(std::move(person)), deadline_(deadline) {
+}
+
+AssistantContextProvider::Studio TurnRunner::Studio(Transaction& transaction) const {
+    return {transaction, parts_.database, *parts_.secrets};
+}
+
+AssistantLimits TurnRunner::Limits(const Turn& turn) const {
+    return AssistantLimits(parts_.database, turn.settings, turn.timeZone);
+}
+
+ToolSet TurnRunner::Tools(Transaction& transaction, std::shared_ptr<PageState> page) const {
+    return ToolSet(parts_.makeTools(transaction, person_, std::move(page)), person_.permissions);
+}
+
+void TurnRunner::LoadStudio(Transaction& transaction, Turn& turn) const {
+    turn.settings = LoadAssistantSettings(transaction, *parts_.secrets);
+    turn.studioName = parts_.context->StudioName(Studio(transaction));
+    turn.timeZone = parts_.context->StudioTimeZone(Studio(transaction));
+}
+
+int64_t TurnRunner::StartConversation(Transaction& transaction) {
+    Turn turn;
+    LoadStudio(transaction, turn);
+    const ToolSet tools = Tools(transaction, std::make_shared<PageState>());
+    const std::string systemJson = SystemJson({RulesText(turn.studioName),
+        parts_.context->KnowledgeText(Studio(transaction), person_)});
+    const std::string systemHash = Aws::Sha256Hex(systemJson);
+    TableHelpers::AssistantPromptSnapshots(parts_.database)
+        .SaveSnapshot(transaction, tools.Hash(), systemHash, tools.ToolsJson(), systemJson);
+    const int64_t id = TableHelpers::AssistantConversations(parts_.database)
+        .AddConversation(transaction, person_.id, TierName(person_.tier), tools.Hash(), systemHash);
+    Limits(turn).RecordConversation(transaction, person_.tier);
+    return id;
+}
+
+void TurnRunner::LoadConversation(Transaction& transaction, Turn& turn) const {
+    const KeyValueTable conversation = TableHelpers::AssistantConversations(parts_.database)
+        .GetConversation(transaction, turn.conversationId);
+    const KeyValueTable snapshot = TableHelpers::AssistantPromptSnapshots(parts_.database)
+        .GetSnapshot(transaction, Column(conversation, DbSchema::kAssistantConversationsToolsHash),
+            Column(conversation, DbSchema::kAssistantConversationsSystemHash));
+    turn.toolsJson = Column(snapshot, DbSchema::kAssistantPromptSnapshotsToolsJson);
+    turn.system = SystemBlocks(Column(snapshot, DbSchema::kAssistantPromptSnapshotsSystemJson));
+    const KeyValueTableArray rows = TableHelpers::AssistantMessages(parts_.database)
+        .GetMessages(transaction, turn.conversationId);
+    turn.messages = MessagesFromRows(rows);
+    turn.nextPosition = rows.empty()
+        ? 0 : std::stoi(Column(rows.back(), DbSchema::kAssistantMessagesPosition)) + 1;
+}
+
+int64_t TurnRunner::Add(Transaction& transaction, Turn& turn, std::string_view role,
+    const std::string& contentJson, const std::string& displayText,
+    const Claude::Response* response) {
+    TableHelpers::NewAssistantMessage message;
+    message.conversationId = turn.conversationId;
+    message.position = turn.nextPosition++;
+    message.role = role;
+    message.contentJson = contentJson;
+    message.displayText = displayText;
+    if (response != nullptr) {
+        message.inputTokens = response->usage.inputTokens;
+        message.outputTokens = response->usage.outputTokens;
+        message.cacheReadTokens = response->usage.cacheReadTokens;
+        message.cacheWrite5mTokens = response->usage.cacheWrite5mTokens;
+        message.cacheWrite1hTokens = response->usage.cacheWrite1hTokens;
+        message.costMicros = Claude::CostMicros(response->usage, parts_.prices);
+        message.stopReason = response->stopReasonText;
+    }
+    return TableHelpers::AssistantMessages(parts_.database).AddMessage(transaction, message);
+}
+
+std::vector<ToolResultText> TurnRunner::SettleUnanswered(
+    Transaction& transaction, int64_t conversationId, const KeyValueTableArray& rows) const {
+    TableHelpers::AssistantActions actions(parts_.database);
+    // Normally there's one at most. Losing one to a Confirm pressed at the same
+    // moment means that turn is running.
+    for (const KeyValueTable& action : actions.GetPendingActions(transaction, conversationId)) {
+        const bool expired = std::stoll(Column(action, DbSchema::kAssistantActionsCreatedUs))
+            + kCardLifeUs <= NowUs(transaction);
+        if (!actions.Decide(transaction, std::stoll(Column(action, DbSchema::kAssistantActionsId)),
+                expired ? DbSchema::kAssistantActionsStatusExpired
+                        : DbSchema::kAssistantActionsStatusCancelled)) {
+            throw Stop{StillAnswering()};
+        }
+    }
+    std::vector<ToolResultText> results;
+    for (const std::string& toolUseId : UnansweredToolUses(rows)) {
+        const KeyValueTableArray found = DbCrud::GetRowsByValuesWithOrderBy(
+            transaction, parts_.database, DbSchema::kAssistantActionsTable,
+            {{std::string(DbSchema::kAssistantActionsConversationId), StringFromInt(conversationId)},
+                {std::string(DbSchema::kAssistantActionsToolUseId), toolUseId}},
+            DbSchema::kAssistantActionsId, /*asc=*/true);
+        const std::string status =
+            found.empty() ? "" : Column(found.front(), DbSchema::kAssistantActionsStatus);
+        std::string text;
+        if (status == DbSchema::kAssistantActionsStatusCancelled) {
+            text = NotRun("The person wrote something else instead of answering the card, which "
+                          "cancelled it. Nothing was changed.");
+        } else if (status == DbSchema::kAssistantActionsStatusExpired) {
+            text = NotRun("The card expired before the person answered it. Nothing was changed.");
+        } else if (status == DbSchema::kAssistantActionsStatusDone
+            || status == DbSchema::kAssistantActionsStatusFailed) {
+            text = Column(found.front(), DbSchema::kAssistantActionsResultJson);
+        } else {
+            text = NotRun("It isn't known whether this finished. Look it up before saying so.");
+        }
+        results.push_back({toolUseId, text, false});
+    }
+    return results;
+}
+
+TurnReply TurnRunner::SendMessage(
+    int64_t conversationId, const std::string& text, const PageContext& page) {
+    Turn turn;
+    try {
+        parts_.transactions->RunInTransaction([&](Transaction& transaction) {
+            TableHelpers::AssistantConversations conversations(parts_.database);
+            const KeyValueTable conversation = conversations.GetConversation(transaction, conversationId);
+            if (conversation.empty()
+                || Column(conversation, DbSchema::kAssistantConversationsPersonId)
+                    != StringFromInt(person_.id)) {
+                throw Stop{Only(TurnReply::Outcome::NotFound)};
+            }
+            LoadStudio(transaction, turn);
+            AssistantLimits limits = Limits(turn);
+            // Before a new conversation is made for a message that can't be sent.
+            if (TurnDecision early = limits.Check(transaction, person_.tier, person_.id);
+                !early.Allowed()) {
+                throw Stop{Limited(std::move(early))};
+            }
+            turn.tools = Tools(transaction, std::make_shared<PageState>(PageState{page.route}));
+            turn.conversationId = conversationId;
+            const bool open = Column(conversation, DbSchema::kAssistantConversationsStatus)
+                == DbSchema::kAssistantConversationsStatusOpen;
+            if (!open
+                || Column(conversation, DbSchema::kAssistantConversationsToolsHash)
+                    != turn.tools.Hash()) {
+                // Its card, if one is waiting, goes with it.
+                SettleUnanswered(transaction, conversationId, {});
+                if (open) {
+                    conversations.SetStatus(
+                        transaction, conversationId, DbSchema::kAssistantConversationsStatusEnded);
+                }
+                turn.conversationId = StartConversation(transaction);
+                turn.reply.newConversation = true;
+            }
+            const TurnDecision decision =
+                limits.StartTurn(transaction, person_.tier, person_.id, turn.conversationId);
+            if (!decision.Allowed()) throw Stop{Limited(decision)};
+            turn.startedUs = decision.startedUs;
+            turn.reply.messagesLeft = decision.messagesLeft;
+
+            const KeyValueTableArray rows = TableHelpers::AssistantMessages(parts_.database)
+                .GetMessages(transaction, turn.conversationId);
+            turn.nextPosition = rows.empty()
+                ? 0 : std::stoi(Column(rows.back(), DbSchema::kAssistantMessagesPosition)) + 1;
+            // A server that stopped mid-turn left words nobody answered. The API
+            // takes no user message straight after a system one.
+            if (!rows.empty()
+                && Column(rows.back(), DbSchema::kAssistantMessagesRole)
+                    == DbSchema::kAssistantMessagesRoleSystem) {
+                Add(transaction, turn, DbSchema::kAssistantMessagesRoleAssistant,
+                    TextContent({kNeverFinished}), kNeverFinished);
+            }
+            Add(transaction, turn, DbSchema::kAssistantMessagesRoleUser,
+                UserContent(SettleUnanswered(transaction, turn.conversationId, rows), text), text);
+            // One message, as the API takes only one in a place.
+            std::vector<std::string> notices;
+            if (rows.empty()) {
+                notices.push_back(AboutPersonText(
+                    person_, parts_.context->PersonFacts(Studio(transaction), person_)));
+            }
+            notices.push_back(TurnNoticeText(
+                NowUs(transaction), turn.timeZone, page, decision.messagesLeft));
+            Add(transaction, turn, DbSchema::kAssistantMessagesRoleSystem, TextContent(notices), "");
+            LoadConversation(transaction, turn);
+        });
+    } catch (const Stop& stop) {
+        return stop.reply;
+    }
+    return RunGuarded(turn);
+}
+
+TurnReply TurnRunner::AnswerCard(int64_t actionId, bool confirm, const PageContext& page) {
+    Turn turn;
+    KeyValueTable action;
+    bool expired = false;
+    try {
+        parts_.transactions->RunInTransaction([&](Transaction& transaction) {
+            TableHelpers::AssistantActions actions(parts_.database);
+            TableHelpers::AssistantConversations conversations(parts_.database);
+            action = actions.GetAction(transaction, actionId);
+            if (action.empty()
+                || Column(action, DbSchema::kAssistantActionsPersonId) != StringFromInt(person_.id)) {
+                throw Stop{Only(TurnReply::Outcome::NotFound)};
+            }
+            if (Column(action, DbSchema::kAssistantActionsStatus)
+                != DbSchema::kAssistantActionsStatusPending) {
+                throw Stop{Only(TurnReply::Outcome::CardAnswered)};
+            }
+            const int64_t nowUs = NowUs(transaction);
+            if (conversations.HasTurnStartedSince(transaction, person_.id, nowUs - kStaleTurnUs)) {
+                throw Stop{StillAnswering()};
+            }
+            expired = std::stoll(Column(action, DbSchema::kAssistantActionsCreatedUs)) + kCardLifeUs
+                <= nowUs;
+            // Only one answer moves it on, so a double-pressed Confirm runs once.
+            if (!actions.Decide(transaction, actionId,
+                    expired   ? DbSchema::kAssistantActionsStatusExpired
+                    : confirm ? DbSchema::kAssistantActionsStatusConfirmed
+                              : DbSchema::kAssistantActionsStatusCancelled)) {
+                throw Stop{Only(TurnReply::Outcome::CardAnswered)};
+            }
+            if (expired) return;
+            turn.conversationId = std::stoll(Column(action, DbSchema::kAssistantActionsConversationId));
+            LoadStudio(transaction, turn);
+            turn.tools = Tools(transaction, std::make_shared<PageState>(PageState{page.route}));
+            LoadConversation(transaction, turn);
+            turn.reply.conversationOver =
+                Column(conversations.GetConversation(transaction, turn.conversationId),
+                    DbSchema::kAssistantConversationsStatus)
+                != DbSchema::kAssistantConversationsStatusOpen;
+            turn.startedUs = nowUs;
+            conversations.StartTurn(transaction, turn.conversationId, nowUs);
+        });
+    } catch (const Stop& stop) {
+        return stop.reply;
+    }
+    if (expired) return Only(TurnReply::Outcome::CardExpired);
+
+    ToolOutcome outcome = ToolOutcome::Result(Json::Value(Json::JsonObject{
+        {"cancelled", true}, {"message", "The person pressed Cancel. Nothing was changed."}}));
+    if (confirm) {
+        // `tools` was made just now from the permissions the person has now.
+        const AssistantTool* tool =
+            turn.tools.Find(Column(action, DbSchema::kAssistantActionsToolName));
+        outcome = tool != nullptr && tool->kind == ToolKind::Confirm
+            ? Call(*tool, tool->run, Column(action, DbSchema::kAssistantActionsInputJson))
+            : NoSuchTool();
+        const bool refused = outcome.kind == ToolOutcome::Kind::Refused;
+        turn.reply.cardStatus = refused ? DbSchema::kAssistantActionsStatusFailed
+                                        : DbSchema::kAssistantActionsStatusDone;
+        if (refused) turn.reply.cardMessage = outcome.content["message"].Get<std::string>();
+        else turn.reply.steps.push_back(tool->stepLabel);
+        if (outcome.kind == ToolOutcome::Kind::BrowserAction) {
+            turn.reply.actions.push_back(outcome.action);
+        }
+    } else {
+        turn.reply.cardStatus = DbSchema::kAssistantActionsStatusCancelled;
+    }
+
+    const ToolResultText result =
+        ResultFor(Column(action, DbSchema::kAssistantActionsToolUseId), outcome);
+    return RunGuarded(turn, [&](Transaction& transaction) {
+        if (confirm) {
+            TableHelpers::AssistantActions(parts_.database)
+                .SetResult(transaction, actionId, turn.reply.cardStatus, result.text);
+        }
+        Add(transaction, turn, DbSchema::kAssistantMessagesRoleUser, UserContent({result}, ""), "");
+        LoadConversation(transaction, turn);
+    });
+}
+
+TurnReply TurnRunner::RunGuarded(
+    Turn& turn, const std::function<void(Transaction&)>& first) {
+    turn.reply.conversationId = turn.conversationId;
+    try {
+        if (first) parts_.transactions->RunInTransaction(first);
+        Loop(turn);
+    } catch (...) {
+        // Otherwise the person hears "Still answering" until the turn is stale.
+        try {
+            parts_.transactions->RunInTransaction([&](Transaction& transaction) {
+                Limits(turn).FinishTurn(transaction, turn.conversationId, turn.startedUs);
+            });
+        } catch (const std::exception& e) {
+            LogError() << "[assistant] event=finish_failed error=\"" << e.what() << "\"\n";
+        }
+        throw;
+    }
+    return std::move(turn.reply);
+}
+
+void TurnRunner::RecordCall(Transaction& transaction, const Turn& turn,
+    const Claude::Response& response, int64_t costMicros) {
+    Limits(turn).RecordModelCall(transaction, person_.tier, turn.conversationId, response.usage,
+        costMicros, response.stopReason == Claude::StopReason::Refusal);
+}
+
+void TurnRunner::Finish(Transaction& transaction, Turn& turn) {
+    Limits(turn).FinishTurn(transaction, turn.conversationId, turn.startedUs);
+}
+
+void TurnRunner::EndWith(Turn& turn, const std::string& text, const Claude::Response* response) {
+    turn.reply.text = text;
+    parts_.transactions->RunInTransaction([&](Transaction& transaction) {
+        turn.reply.messageId = Add(transaction, turn, DbSchema::kAssistantMessagesRoleAssistant,
+            TextContent({text}), text, response);
+        if (response != nullptr) {
+            RecordCall(transaction, turn, *response, Claude::CostMicros(response->usage, parts_.prices));
+        }
+        if (turn.reply.conversationOver) {
+            TableHelpers::AssistantConversations(parts_.database).SetStatus(transaction,
+                turn.conversationId,
+                response != nullptr && response->stopReason == Claude::StopReason::Refusal
+                    ? DbSchema::kAssistantConversationsStatusEnded
+                    : DbSchema::kAssistantConversationsStatusCapped);
+        }
+        Finish(transaction, turn);
+    });
+}
+
+void TurnRunner::Loop(Turn& turn) {
+    int toolCalls = 0;
+    for (int call = 1;; ++call) {
+        if (parts_.steadyNow() + kShortestCall >= deadline_) return EndWith(turn, kNoTime);
+
+        // The last call the caps allow is for an answer, not another tool.
+        const bool answerNow = call >= kMostModelCalls || toolCalls >= kMostToolCalls
+            || turn.reply.conversationOver;
+        Claude::MessagesRequest request;
+        request.toolsJson = turn.toolsJson;
+        request.toolChoice = answerNow ? Claude::ToolChoice::None : Claude::ToolChoice::Auto;
+        request.system = turn.system;
+        request.messages = turn.messages;
+        request.cacheConversation = true;
+        request.deadline = deadline_;
+        const Claude::SendResult sent = parts_.claude->Send(request);
+        if (!sent.Ok()) {
+            LogError() << "[assistant] event=model_failed failure=\"" << Claude::FailureText(sent.failure)
+                       << "\" status=" << sent.statusCode << " request_id=" << sent.requestId
+                       << " attempts=" << sent.attempts << " conversation=" << turn.conversationId << "\n";
+            const bool late = sent.failure == Claude::Failure::DeadlinePassed
+                || parts_.steadyNow() + kShortestCall >= deadline_;
+            return EndWith(turn, late ? kNoTime : kUnavailable);
+        }
+        const Claude::Response& response = *sent.response;
+        if (response.usage.PromptTokens() > kLongestConversationTokens) {
+            turn.reply.conversationOver = true;
+        }
+
+        switch (response.stopReason) {
+        case Claude::StopReason::Refusal:
+            // Claude keeps refusing while the refused words are in the history,
+            // so the next message starts without them.
+            turn.reply.conversationOver = true;
+            return EndWith(turn, "I can only help with " + turn.studioName + " and this website.",
+                &response);
+        case Claude::StopReason::MaxTokens:
+            // Cut short, so what came may not be fit to send back: only its words.
+            return EndWith(turn,
+                IsBlank(response.text) ? kNoRoom : response.text + "\n\n" + kNoRoom, &response);
+        case Claude::StopReason::PauseTurn:
+            // Claude's own tools need another call to go on.
+            if (answerNow || response.blocks.empty()) return EndWith(turn, kTooManySteps, &response);
+            parts_.transactions->RunInTransaction([&](Transaction& transaction) {
+                Add(transaction, turn, DbSchema::kAssistantMessagesRoleAssistant,
+                    response.contentJson, response.text, &response);
+                RecordCall(transaction, turn, response,
+                    Claude::CostMicros(response.usage, parts_.prices));
+                LoadConversation(transaction, turn);
+            });
+            continue;
+        case Claude::StopReason::ToolUse:
+            if (answerNow || response.toolCalls.empty()) {
+                return EndWith(turn, kTooManySteps, &response);
+            }
+            break;
+        default:
+            if (IsBlank(response.text)) {
+                return EndWith(turn, turn.reply.actions.empty() ? kNoWords : kDone, &response);
+            }
+            turn.reply.text = response.text;
+            parts_.transactions->RunInTransaction([&](Transaction& transaction) {
+                turn.reply.messageId = Add(transaction, turn, DbSchema::kAssistantMessagesRoleAssistant,
+                    response.contentJson, response.text, &response);
+                RecordCall(transaction, turn, response,
+                    Claude::CostMicros(response.usage, parts_.prices));
+                if (turn.reply.conversationOver) {
+                    TableHelpers::AssistantConversations(parts_.database).SetStatus(transaction,
+                        turn.conversationId, DbSchema::kAssistantConversationsStatusCapped);
+                }
+                Finish(transaction, turn);
+            });
+            return;
+        }
+
+        const ToolsRun run = RunTools(turn, response, toolCalls);
+        // The calls and their results together, so a server that stops in
+        // between leaves nothing half said.
+        parts_.transactions->RunInTransaction([&](Transaction& transaction) {
+            const int64_t messageId = Add(transaction, turn, DbSchema::kAssistantMessagesRoleAssistant,
+                response.contentJson, response.text, &response);
+            if (!run.results.empty()) {
+                Add(transaction, turn, DbSchema::kAssistantMessagesRoleUser,
+                    UserContent(run.results, ""), "");
+            }
+            RecordCall(transaction, turn, response, Claude::CostMicros(response.usage, parts_.prices));
+            for (const auto& [name, refused] : run.used) {
+                Limits(turn).RecordToolCall(transaction, name, refused);
+            }
+            if (run.cardCall != nullptr) {
+                TableHelpers::AssistantActions actions(parts_.database);
+                TurnReply::Card card;
+                card.actionId = actions.AddPendingAction(transaction, turn.conversationId, person_.id,
+                    run.cardCall->id, run.cardCall->name, run.cardCall->inputJson, run.card.ToString());
+                card.card = run.card;
+                card.expiresUs = kCardLifeUs
+                    + std::stoll(Column(actions.GetAction(transaction, card.actionId),
+                        DbSchema::kAssistantActionsCreatedUs));
+                turn.reply.card = std::move(card);
+                turn.reply.messageId = messageId;
+                turn.reply.text = response.text;
+                if (turn.reply.conversationOver) {
+                    TableHelpers::AssistantConversations(parts_.database).SetStatus(transaction,
+                        turn.conversationId, DbSchema::kAssistantConversationsStatusCapped);
+                }
+                Finish(transaction, turn);
+            } else {
+                LoadConversation(transaction, turn);
+            }
+        });
+        if (run.cardCall != nullptr) return;
+    }
+}
+
+TurnRunner::ToolsRun TurnRunner::RunTools(
+    Turn& turn, const Claude::Response& response, int& toolCalls) {
+    ToolsRun run;
+    for (const Claude::ToolCall& call : response.toolCalls) {
+        const auto skip = [&](std::string_view why) {
+            run.results.push_back({call.id, NotRun(why), true});
+        };
+        if (run.cardCall != nullptr) {
+            skip("A card is waiting for the person's answer. Ask for this after it, if it's still needed.");
+            continue;
+        }
+        if (toolCalls >= kMostToolCalls) {
+            skip("Too many tool calls for one message. Answer with what you have.");
+            continue;
+        }
+        if (parts_.steadyNow() + kShortestCall >= deadline_) {
+            skip("There was no time left.");
+            continue;
+        }
+        ++toolCalls;
+        const AssistantTool* tool = turn.tools.Find(call.name);
+        if (tool == nullptr) {
+            run.results.push_back(ResultFor(call.id, NoSuchTool()));
+            continue;
+        }
+        const bool confirm = tool->kind == ToolKind::Confirm;
+        ToolOutcome outcome = Call(*tool, confirm ? tool->buildCard : tool->run, call.inputJson);
+        if (outcome.kind == ToolOutcome::Kind::PendingConfirm && !confirm) {
+            LogError() << "[assistant] event=card_from_unconfirmed_tool tool=" << tool->name << "\n";
+            outcome = ToolOutcome::Refused("failed", "Something went wrong on the website.");
+        }
+        run.used.emplace_back(tool->name, outcome.kind == ToolOutcome::Kind::Refused);
+        if (outcome.kind == ToolOutcome::Kind::PendingConfirm) {
+            run.cardCall = &call;
+            run.card = std::move(outcome.card);
+            continue;
+        }
+        if (outcome.kind != ToolOutcome::Kind::Refused && !confirm) {
+            turn.reply.steps.push_back(tool->stepLabel);
+        }
+        if (outcome.kind == ToolOutcome::Kind::BrowserAction) {
+            turn.reply.actions.push_back(std::move(outcome.action));
+        }
+        run.results.push_back(ResultFor(call.id, outcome));
+    }
+    return run;
+}
+
+}  // namespace Assistant
