@@ -53,6 +53,9 @@ public:
     //   - env var `HONUWARE_TEST_CLOCK` is NOT set (6b.2 of the agentic
     //     plan; Util::RefuseTestClockInProduction throws on its own,
     //     before the missing-items list)
+    //   - env var `HONUWARE_ASSISTANT_SOURCE` is NOT `stand_in` (Adding an AI
+    //     Helpdesk, Phase 1; Claude::RefuseStandInInProduction throws on its
+    //     own too)
     //
     // Throws `std::runtime_error` listing ALL missing items so an
     // operator can fix every problem in one redeploy instead of

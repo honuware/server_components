@@ -75,6 +75,7 @@ private:
         UnsetEnv("KNOTTYYOGA_DEV_CORS_ORIGIN");
         UnsetEnv("HONUWARE_TEST_CLOCK");
         UnsetEnv("HONUWARE_STAND_IN_SIGN_IN");
+        UnsetEnv("HONUWARE_ASSISTANT_SOURCE");
     }
 };
 
@@ -497,6 +498,53 @@ TEST(ServerConfigProdValidationTest, ProdWithTheStandInSignInSetThrows) {
             std::string msg = e.what();
             EXPECT_NE(msg.find("HONUWARE_STAND_IN_SIGN_IN"), std::string::npos) << msg;
         }
+    });
+    ServerConfig::Shutdown();
+}
+
+// Adding an AI Helpdesk, Phase 1: a production server never answers members with
+// the stand-in model.
+TEST(ServerConfigProdValidationTest, ProdWithTheStandInModelThrows) {
+    ProdValidationEnvScope envScope;
+    ServerConfig::Shutdown();
+
+    TestDatabaseUtil testDb;
+    testDb.RunInTransaction("ProdWithTheStandInModelThrows", [&](Transaction& tx) {
+        EndpointTestHelper endpointHelper(tx, testDb);
+        auto secrets = endpointHelper.GetSecretsHelper();
+        secrets->AddSecret(tx, Secrets::kServerProductionMode, "true");
+        SetAllProdGuardsValid(tx, secrets);
+        SetEnv("HONUWARE_ASSISTANT_SOURCE", "stand_in");
+        ServerConfig::Initialize(tx, secrets, &endpointHelper.GetWebApp());
+
+        try {
+            ServerConfig::ValidateProdEnvironment(tx, secrets);
+            FAIL() << "expected ValidateProdEnvironment to throw";
+        } catch (const std::runtime_error& e) {
+            std::string msg = e.what();
+            EXPECT_NE(msg.find("HONUWARE_ASSISTANT_SOURCE"), std::string::npos) << msg;
+        }
+
+        // A real model is fine.
+        SetEnv("HONUWARE_ASSISTANT_SOURCE", "bedrock");
+        EXPECT_NO_THROW(ServerConfig::ValidateProdEnvironment(tx, secrets));
+    });
+    ServerConfig::Shutdown();
+}
+
+TEST(ServerConfigProdValidationTest, DevWithTheStandInModelPasses) {
+    ProdValidationEnvScope envScope;
+    ServerConfig::Shutdown();
+
+    TestDatabaseUtil testDb;
+    testDb.RunInTransaction("DevWithTheStandInModelPasses", [&](Transaction& tx) {
+        EndpointTestHelper endpointHelper(tx, testDb);
+        auto secrets = endpointHelper.GetSecretsHelper();
+        secrets->AddSecret(tx, Secrets::kServerProductionMode, "false");
+        SetEnv("HONUWARE_ASSISTANT_SOURCE", "stand_in");
+        ServerConfig::Initialize(tx, secrets, &endpointHelper.GetWebApp());
+
+        EXPECT_NO_THROW(ServerConfig::ValidateProdEnvironment(tx, secrets));
     });
     ServerConfig::Shutdown();
 }
