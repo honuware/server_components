@@ -14,3 +14,4 @@ target_link_libraries(${HONUWARE_VIDEO_TESTS_TARGET} PUBLIC ${PQXX_LIB} ${GTEST_
 add_subdirectory(db_schema)
 add_subdirectory(sql_util/table_helpers)
 add_subdirectory(business_logic)
+add_subdirectory(endpoints)
