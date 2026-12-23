@@ -1,15 +1,22 @@
 #include "business_logic/video/chapter_service.h"
 
+#include <chrono>
+#include <functional>
+#include <future>
 #include <map>
 #include <string>
+#include <thread>
 #include <vector>
 
 #include <gtest/gtest.h>
 
 #include "business_logic/create_video_tables.h"
+#include "sql_util/database_access/pooled_transaction_provider.h"
+#include "sql_util/table_helpers/video_chapters.h"
 #include "sql_util/table_helpers/video_table_test_support.h"
 #include "sql_util/table_helpers/videos.h"
 #include "test/src/util/database_test_helper.h"
+#include "test/src/util/global_database_test_support.h"
 
 namespace Video {
 namespace {
@@ -162,6 +169,61 @@ TEST(ChapterServiceTest, AKindInUseIsKept) {
         EXPECT_EQ(service.DeleteKind(transaction, kind).outcome, Outcome::Saved);
         EXPECT_EQ(service.DeleteKind(transaction, kind).outcome, Outcome::NotFound);
     });
+}
+
+// Whether `count` connections come to be waiting for a lock in the pool's database.
+bool ComeToWait(PooledTransactionProvider& pool, int count) {
+    for (int i = 0; i < 1000; ++i) {
+        std::string waiting;
+        // A new transaction each time: pg_stat_activity doesn't change within one.
+        pool.RunInTransaction([&](Transaction& transaction) {
+            waiting = transaction.RunSqlStatementReturningOneValue(
+                "SELECT count(*) FROM pg_stat_activity "
+                "WHERE datname = current_database() AND wait_event_type = 'Lock'");
+        });
+        if (waiting == std::to_string(count)) {
+            return true;
+        }
+        std::this_thread::sleep_for(std::chrono::milliseconds(10));
+    }
+    return false;
+}
+
+// A kind deleted and saved at the same moment. Holding the kind's row stops the delete
+// partway, so that the save always starts in the middle of it. In a database of its
+// own, made fresh on each run, so that committing is safe.
+TEST(ChapterServiceTest, AKindDeletedWhileItIsSavedIsDeleted) {
+    auto& support = GlobalDatabaseTestSupport::GetInstance();
+    DatabaseHelper databaseHelper =
+        support.EnsureNamedDatabase("test_honuware_chapter_kinds", support.GetDatabaseInfo());
+    PooledTransactionProvider pool(databaseHelper.GetDatabaseName(), /*maxConnections=*/4);
+    int64_t kind = 0;
+    pool.RunInTransaction([&](Transaction& transaction) {
+        kind = ChapterService(databaseHelper).SaveKind(transaction, Kind("Unused")).id;
+    });
+    const auto start = [&](const std::function<ChapterResult(Transaction&)>& call) {
+        return std::async(std::launch::async, [&pool, call]() {
+            Outcome outcome = Outcome::Invalid;
+            pool.RunInTransaction([&](Transaction& transaction) { outcome = call(transaction).outcome; });
+            return outcome;
+        });
+    };
+    std::future<Outcome> deleted;
+    std::future<Outcome> saved;
+    pool.RunInTransaction([&](Transaction& transaction) {
+        ASSERT_TRUE(TableHelpers::ChapterKinds(databaseHelper).KeepKind(transaction, kind));
+        deleted = start([&](Transaction& other) {
+            return ChapterService(databaseHelper).DeleteKind(other, kind);
+        });
+        EXPECT_TRUE(ComeToWait(pool, 1));
+        saved = start([&](Transaction& other) {
+            return ChapterService(databaseHelper).SaveKind(other, Kind("Renamed", kind));
+        });
+        EXPECT_TRUE(ComeToWait(pool, 2));
+    });
+    // Neither throws: a deadlock would end one of them.
+    EXPECT_NO_THROW(EXPECT_EQ(deleted.get(), Outcome::Saved));
+    EXPECT_NO_THROW(EXPECT_EQ(saved.get(), Outcome::NotFound));
 }
 
 }  // namespace

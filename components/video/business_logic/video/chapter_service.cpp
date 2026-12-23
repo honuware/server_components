@@ -170,6 +170,9 @@ ChapterResult ChapterService::SaveKind(Transaction& transaction, const ChapterKi
 
 ChapterResult ChapterService::DeleteKind(Transaction& transaction, int64_t kindId) {
     TableHelpers::ChapterKinds table(databaseHelper_);
+    // The table before the row, as SaveKind does, so that the two take turns. The
+    // other way round, each could hold what the other needs next.
+    table.LockForWriting(transaction);
     if (!table.LockKind(transaction, kindId)) {
         return Failed(ChapterResult::Outcome::NotFound);
     }
