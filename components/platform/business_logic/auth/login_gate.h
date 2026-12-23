@@ -89,6 +89,14 @@ public:
         Secrets::SecretsHelperPtr secrets,
         std::string_view ip);
 
+    // Pre-flight check for /api/paypal/webhook, before PayPal is asked about
+    // an event. Per-IP only: events PayPal didn't vouch for, and those it is
+    // still being asked about (LoginAttempts::RecordPendingAttempt).
+    LoginGateResult CheckBeforePayPalWebhook(
+        Transaction& transaction,
+        Secrets::SecretsHelperPtr secrets,
+        std::string_view ip);
+
 private:
     DatabaseHelper databaseHelper_;
 

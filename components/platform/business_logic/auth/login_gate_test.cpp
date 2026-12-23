@@ -541,5 +541,44 @@ TEST(LoginGateTest, ResetPasswordIsScopedToItsOwnKind) {
     });
 }
 
+// ---------- CheckBeforePayPalWebhook ----------
+
+TEST(LoginGateTest, PayPalWebhookRateLimitedPerIpOnFailures) {
+    TestDatabaseUtil testDb;
+    testDb.RunInTransaction("PayPalWebhookPerIp", [&](Transaction& tx) {
+        auto secrets = Secrets::Test::MakeTestSecretsHelper();
+        secrets->AddSecret(tx,
+            Secrets::kPayPalWebhookMaxFailuresPerIpPerWindow, "3");
+        LoginGate gate(testDb.GetDatabaseHelper());
+
+        InsertFailures(tx, testDb.GetDatabaseHelper(), 2,
+            "", "10.0.0.1", DbSchema::kLoginAttemptsKindPayPalWebhook);
+        // Neither PayPal's genuine events nor failed sign-ins count.
+        LoginAttempts(testDb.GetDatabaseHelper()).RecordAttempt(tx,
+            "", "10.0.0.1", DbSchema::kLoginAttemptsKindPayPalWebhook, true);
+        InsertFailures(tx, testDb.GetDatabaseHelper(), 5,
+            "", "10.0.0.1", DbSchema::kLoginAttemptsKindLogin);
+        EXPECT_EQ(gate.CheckBeforePayPalWebhook(tx, secrets, "10.0.0.1"),
+                  LoginGateResult::Allow);
+
+        InsertFailures(tx, testDb.GetDatabaseHelper(), 1,
+            "", "10.0.0.1", DbSchema::kLoginAttemptsKindPayPalWebhook);
+        EXPECT_EQ(gate.CheckBeforePayPalWebhook(tx, secrets, "10.0.0.1"),
+                  LoginGateResult::RateLimitedIp);
+        EXPECT_EQ(gate.CheckBeforePayPalWebhook(tx, secrets, "10.0.0.2"),
+                  LoginGateResult::Allow);
+        EXPECT_EQ(gate.CheckBeforePayPalWebhook(tx, secrets, ""),
+                  LoginGateResult::Allow);
+    });
+}
+
+TEST(LoginGateTest, PayPalWebhookDefaults) {
+    auto secrets = Secrets::Test::MakeTestSecretsHelper();
+    EXPECT_EQ(secrets->LookupSecretTest(
+                  Secrets::kPayPalWebhookMaxFailuresPerIpPerWindow), "20");
+    EXPECT_EQ(secrets->LookupSecretTest(
+                  Secrets::kPayPalWebhookFailureWindowInMicros), "900000000");
+}
+
 }  // namespace
 }  // namespace Auth

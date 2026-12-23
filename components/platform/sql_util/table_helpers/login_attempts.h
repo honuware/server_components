@@ -39,6 +39,17 @@ public:
         std::string_view kind,
         bool success);
 
+    // For an attempt whose outcome takes a while to learn (PayPal has to be
+    // asked): inserts it as a FAILED one now and returns its id, so attempts
+    // still under way count against the cap too. MarkSucceeded takes it out of
+    // the failure count once it turns out to be genuine.
+    int64_t RecordPendingAttempt(
+        Transaction& transaction,
+        std::string_view emailLower,
+        std::string_view ip,
+        std::string_view kind);
+    void MarkSucceeded(Transaction& transaction, int64_t attemptId);
+
     // Counts FAILED attempts for `(email, kind)` within the last
     // `windowMicros` microseconds. The gate compares this against
     // the per-email threshold secret.

@@ -169,6 +169,11 @@ inline constexpr std::string_view kAuthPasswordResetRequestWindowInMicros = "aut
 inline constexpr std::string_view kAuthPasswordResetMaxFailuresPerIpPerWindow = "auth_password_reset_max_failures_per_ip";
 inline constexpr std::string_view kAuthPasswordResetFailureWindowInMicros = "auth_password_reset_failure_window_in_micros";
 
+// PayPal webhooks: events from one address that PayPal did not vouch for. Each
+// one costs calls to PayPal, so past the cap the server stops asking.
+inline constexpr std::string_view kPayPalWebhookMaxFailuresPerIpPerWindow = "paypal_webhook_max_failures_per_ip";
+inline constexpr std::string_view kPayPalWebhookFailureWindowInMicros = "paypal_webhook_failure_window_in_micros";
+
 // Phase 9.2 of the security review: digest delivery for admin_alerts.
 // The scheduler hits /api/admin/notify_admin_alerts every N minutes;
 // the endpoint reads admin_alerts inserted since `last_notified_us`,

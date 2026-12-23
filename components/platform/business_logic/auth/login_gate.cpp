@@ -28,6 +28,8 @@ constexpr int64_t kDefaultPasswordResetMaxRequestsPerIp = 20;
 constexpr int64_t kDefaultPasswordResetRequestWindowMicros = 3600LL * 1000000LL;  // 1 hour
 constexpr int64_t kDefaultPasswordResetMaxFailuresPerIp = 30;
 constexpr int64_t kDefaultPasswordResetFailureWindowMicros = 900LL * 1000000LL;
+constexpr int64_t kDefaultPayPalWebhookMaxFailuresPerIp = 20;
+constexpr int64_t kDefaultPayPalWebhookFailureWindowMicros = 900LL * 1000000LL;
 
 }  // namespace
 
@@ -240,6 +242,32 @@ LoginGateResult LoginGate::CheckBeforeResetPassword(
     int64_t ipFailures = attempts.RecentFailureCountForIp(
         transaction, ip,
         DbSchema::kLoginAttemptsKindPasswordReset,
+        windowMicros);
+    if (ipFailures >= ipThreshold) {
+        return LoginGateResult::RateLimitedIp;
+    }
+    return LoginGateResult::Allow;
+}
+
+LoginGateResult LoginGate::CheckBeforePayPalWebhook(
+    Transaction& transaction,
+    Secrets::SecretsHelperPtr secrets,
+    std::string_view ip) {
+    if (ip.empty()) return LoginGateResult::Allow;
+
+    int64_t windowMicros = LookupInt64Secret(
+        transaction, secrets,
+        Secrets::kPayPalWebhookFailureWindowInMicros,
+        kDefaultPayPalWebhookFailureWindowMicros);
+    int64_t ipThreshold = LookupInt64Secret(
+        transaction, secrets,
+        Secrets::kPayPalWebhookMaxFailuresPerIpPerWindow,
+        kDefaultPayPalWebhookMaxFailuresPerIp);
+
+    TableHelpers::LoginAttempts attempts(databaseHelper_);
+    int64_t ipFailures = attempts.RecentFailureCountForIp(
+        transaction, ip,
+        DbSchema::kLoginAttemptsKindPayPalWebhook,
         windowMicros);
     if (ipFailures >= ipThreshold) {
         return LoginGateResult::RateLimitedIp;

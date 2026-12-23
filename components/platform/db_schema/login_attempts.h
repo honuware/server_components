@@ -45,6 +45,9 @@ namespace DbSchema {
 	// when it fails, per IP, as verify does.
 	inline constexpr std::string_view kLoginAttemptsKindPasswordResetRequest = "password_reset_request";
 	inline constexpr std::string_view kLoginAttemptsKindPasswordReset = "password_reset";
+	// A PayPal webhook, which PayPal must vouch for. Counts per IP, and as a
+	// failure from the moment it arrives until PayPal has vouched for it.
+	inline constexpr std::string_view kLoginAttemptsKindPayPalWebhook = "paypal_webhook";
 
 	void MakeLoginAttemptsTable(DatabaseInfo databaseInfo);
 
