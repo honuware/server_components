@@ -1,5 +1,6 @@
 #include "robots_and_sitemap.h"
 
+#include <stdexcept>
 #include <string>
 #include <utility>
 #include <vector>
@@ -115,6 +116,99 @@ TEST(RobotsAndSitemapTest, SitemapListsTheAppsPagesOnTheSitesAddress) {
         EXPECT_TRUE(Contains(sitemap.body, "<loc>https://studio.test/classes</loc>"));
         EXPECT_TRUE(Contains(sitemap.body, "<loc>https://studio.test/classes/12</loc>"));
         EXPECT_FALSE(Contains(sitemap.body, "/login"));
+    });
+    Auth::ServerConfig::Shutdown();
+}
+
+TEST(RobotsAndSitemapTest, RobotsHasTheAppsRulesForSingleCrawlers) {
+    Auth::ServerConfig::Shutdown();
+    Auth::ServerConfig::InitializeTestMode();
+    TestDatabaseUtil testDb;
+    testDb.RunInTransaction("RobotsCrawlerRules", [&](Transaction& transaction) {
+        EndpointTestHelper endpointHelper(transaction, testDb);
+        endpointHelper.UseDatabaseSecrets(transaction);
+        SetSiteAddress(transaction, testDb);
+        Branding::SiteIndexSource source = StudioIndex();
+        source.crawlerRules = [](Transaction& tx, DatabaseHelper) {
+            // The rules may come from the database.
+            const std::string agent =
+                tx.RunSqlStatementReturningOneValue("SELECT 'GPT' || 'Bot'");
+            return std::vector<Branding::CrawlerRule>{
+                {agent, {"/"}}, {"SlowBot", {"/classes"}}, {"Bad\nAllow: /", {"/"}}};
+        };
+        ScopedSiteIndex index(source);
+
+        crow::response robots = Get(endpointHelper, "/robots.txt");
+        ASSERT_EQ(robots.code, 200) << robots.body;
+        EXPECT_EQ(robots.get_header_value("Cache-Control"), "public, max-age=3600");
+        EXPECT_EQ(robots.body,
+                  "User-agent: *\n"
+                  "Disallow: /my/\n"
+                  "Disallow: /manage\n"
+                  "\n"
+                  "User-agent: GPTBot\n"
+                  "Disallow: /\n"
+                  "\n"
+                  "User-agent: SlowBot\n"
+                  "Disallow: /classes\n"
+                  "Disallow: /my/\n"
+                  "Disallow: /manage\n"
+                  "\n"
+                  "Sitemap: https://studio.test/sitemap.xml\n");
+    });
+    Auth::ServerConfig::Shutdown();
+}
+
+TEST(RobotsAndSitemapTest, WhenTheRulesCantBeReadThePrivatePathsStillStand) {
+    Auth::ServerConfig::Shutdown();
+    Auth::ServerConfig::InitializeTestMode();
+    TestDatabaseUtil testDb;
+    testDb.RunInTransaction("RobotsRulesThrow", [&](Transaction& transaction) {
+        EndpointTestHelper endpointHelper(transaction, testDb);
+        endpointHelper.UseDatabaseSecrets(transaction);
+        SetSiteAddress(transaction, testDb);
+        Branding::SiteIndexSource source = StudioIndex();
+        source.crawlerRules = [](Transaction&, DatabaseHelper)
+            -> std::vector<Branding::CrawlerRule> {
+            throw std::runtime_error("the database is away");
+        };
+        ScopedSiteIndex index(source);
+
+        crow::response robots = Get(endpointHelper, "/robots.txt");
+        ASSERT_EQ(robots.code, 200) << robots.body;
+        EXPECT_EQ(robots.body,
+                  "User-agent: *\n"
+                  "Disallow: /my/\n"
+                  "Disallow: /manage\n"
+                  "\n"
+                  "Sitemap: https://studio.test/sitemap.xml\n");
+        // Not kept for an hour: the rules are back on the next request.
+        EXPECT_EQ(robots.get_header_value("Cache-Control"), "no-store");
+    });
+    Auth::ServerConfig::Shutdown();
+}
+
+TEST(RobotsAndSitemapTest, PagesWithDatesAreUsedInsteadOfPages) {
+    Auth::ServerConfig::Shutdown();
+    Auth::ServerConfig::InitializeTestMode();
+    TestDatabaseUtil testDb;
+    testDb.RunInTransaction("SitemapDates", [&](Transaction& transaction) {
+        EndpointTestHelper endpointHelper(transaction, testDb);
+        endpointHelper.UseDatabaseSecrets(transaction);
+        SetSiteAddress(transaction, testDb);
+        Branding::SiteIndexSource source = StudioIndex();
+        source.pagesWithDates = [](Transaction&, DatabaseHelper) {
+            return std::vector<Branding::SitemapPage>{
+                {"/events/1", 1798070400LL * 1000000}, {"/about", std::nullopt}};
+        };
+        ScopedSiteIndex index(source);
+
+        crow::response sitemap = Get(endpointHelper, "/sitemap.xml");
+        ASSERT_EQ(sitemap.code, 200) << sitemap.body;
+        EXPECT_TRUE(Contains(sitemap.body, "<url><loc>https://studio.test/events/1</loc>"
+                                           "<lastmod>2026-12-24</lastmod></url>")) << sitemap.body;
+        EXPECT_TRUE(Contains(sitemap.body, "<url><loc>https://studio.test/about</loc></url>"));
+        EXPECT_FALSE(Contains(sitemap.body, "/classes"));
     });
     Auth::ServerConfig::Shutdown();
 }

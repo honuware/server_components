@@ -13,6 +13,7 @@
 #include "sql_util/database_access/transaction.h"
 #include "util/error_response.h"
 #include "util/json_value.h"
+#include "util/logging.h"
 
 namespace Endpoints {
 
@@ -21,17 +22,19 @@ namespace {
 // A crawler reads these rarely; an hour keeps them cheap and still current.
 constexpr const char* kIndexCacheControl = "public, max-age=3600";
 
-using Builder = std::function<std::string(WebApp&, EndpointAuthHelper&)>;
+// `complete` starts true; a builder that had to leave something out clears it.
+using Builder = std::function<std::string(WebApp&, EndpointAuthHelper&, bool& complete)>;
 
 void HandleGet(WebApp* webApp, const crow::request& req, crow::response& resp,
                const char* contentType, const Builder& build) {
     try {
         EndpointAuthHelper endpointAuthHelper(*webApp, req, resp);
         endpointAuthHelper.InitializeTenantOnly();
-        const std::string body = build(*webApp, endpointAuthHelper);
+        bool complete = true;
+        const std::string body = build(*webApp, endpointAuthHelper, complete);
         resp.code = 200;
         resp.set_header("Content-Type", contentType);
-        resp.set_header("Cache-Control", kIndexCacheControl);
+        resp.set_header("Cache-Control", complete ? kIndexCacheControl : "no-store");
         resp.set_header("Vary", "X-Honuware-Site");
         resp.write(body);
     }
@@ -59,29 +62,74 @@ public:
         CROW_ROUTE(webApp->GetApp(), "/robots.txt")
             .methods(crow::HTTPMethod::Get)(
                 [=](const crow::request& req, crow::response& resp) {
-                    HandleGet(webApp, req, resp, "text/plain; charset=utf-8", &GetRobotsTxt);
+                    HandleGet(webApp, req, resp, "text/plain; charset=utf-8",
+                              [](WebApp& app, EndpointAuthHelper& helper, bool& complete) {
+                                  return GetRobotsTxt(app, helper, &complete);
+                              });
                 });
         CROW_ROUTE(webApp->GetApp(), "/sitemap.xml")
             .methods(crow::HTTPMethod::Get)(
                 [=](const crow::request& req, crow::response& resp) {
-                    HandleGet(webApp, req, resp, "application/xml; charset=utf-8", &GetSitemapXml);
+                    HandleGet(webApp, req, resp, "application/xml; charset=utf-8",
+                              [](WebApp& app, EndpointAuthHelper& helper, bool&) {
+                                  return GetSitemapXml(app, helper);
+                              });
                 });
     }
 } g_setupRouting;
 
 }  // namespace
 
-std::string GetRobotsTxt(WebApp& webApp, EndpointAuthHelper& endpointAuthHelper) {
-    const std::string origin = SiteOrigin(webApp, endpointAuthHelper);
+std::string GetRobotsTxt(
+    WebApp& webApp, EndpointAuthHelper& endpointAuthHelper, bool* complete) {
+    const Branding::SiteIndexSource& source = Branding::RegisteredSiteIndex();
+    const auto leaveOut = [complete](const char* what, const std::exception& e) {
+        LogError() << "robots.txt: served without " << what << ": " << e.what() << "\n";
+        if (complete != nullptr) {
+            *complete = false;
+        }
+    };
+    std::string origin;
+    try {
+        origin = SiteOrigin(webApp, endpointAuthHelper);
+    }
+    catch (const std::exception& e) {
+        leaveOut("the sitemap's address", e);
+    }
+    std::vector<Branding::CrawlerRule> crawlerRules;
+    if (source.crawlerRules) {
+        try {
+            endpointAuthHelper.GetTransactionProvider()->RunInTransaction(
+                [&](Transaction& transaction) {
+                    crawlerRules =
+                        source.crawlerRules(transaction, endpointAuthHelper.GetDatabaseHelper());
+                });
+        }
+        catch (const std::exception& e) {
+            crawlerRules.clear();
+            leaveOut("the crawler rules", e);
+        }
+    }
     return Branding::RenderRobotsTxt(
-        Branding::RegisteredSiteIndex().privatePaths,
-        origin.empty() ? std::string() : origin + "/sitemap.xml");
+        source.privatePaths, origin.empty() ? std::string() : origin + "/sitemap.xml",
+        crawlerRules);
 }
 
 std::string GetSitemapXml(WebApp& webApp, EndpointAuthHelper& endpointAuthHelper) {
     const std::string origin = SiteOrigin(webApp, endpointAuthHelper);
     std::vector<std::string> pages;
     const Branding::SiteIndexSource& source = Branding::RegisteredSiteIndex();
+    if (source.pagesWithDates) {
+        std::vector<Branding::SitemapPage> datedPages;
+        if (!origin.empty()) {
+            endpointAuthHelper.GetTransactionProvider()->RunInTransaction(
+                [&](Transaction& transaction) {
+                    datedPages =
+                        source.pagesWithDates(transaction, endpointAuthHelper.GetDatabaseHelper());
+                });
+        }
+        return Branding::RenderDatedSitemapXml(origin, datedPages);
+    }
     if (source.pages && !origin.empty()) {
         endpointAuthHelper.GetTransactionProvider()->RunInTransaction(
             [&](Transaction& transaction) {

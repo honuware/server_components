@@ -1,6 +1,9 @@
 #include "business_logic/branding/page_head.h"
 
+#include <algorithm>
 #include <utility>
+
+#include "util/logging.h"
 
 namespace Branding {
 
@@ -11,10 +14,35 @@ PageTagsLookup& LookupSlot() {
     return lookup;
 }
 
+bool& CanonicalLinksSlot() {
+    static bool enabled = false;
+    return enabled;
+}
+
+SiteHeadExtrasLookup& ExtrasSlot() {
+    static SiteHeadExtrasLookup lookup;
+    return lookup;
+}
+
 void AddLine(std::string& html, std::string_view line) {
     html += "  ";
     html += line;
     html += "\n";
+}
+
+// Outside a string JSON has no `<`, so each one is inside a string, where
+// \u003c means the same. Text already escaped comes back as it was.
+std::string EscapeJsonForScript(std::string_view json) {
+    std::string text;
+    text.reserve(json.size());
+    for (char c : json) {
+        if (c == '<') {
+            text += "\\u003c";
+        } else {
+            text += c;
+        }
+    }
+    return text;
 }
 
 void AddMeta(std::string& html, std::string_view attribute, std::string_view name,
@@ -126,11 +154,40 @@ std::string AbsoluteUrl(std::string_view websiteUrl, std::string_view path) {
     return base + std::string(path);
 }
 
+std::string StructuredDataText(const Json::Value& structuredData) {
+    if (structuredData.IsNull()) {
+        return std::string();
+    }
+    return EscapeJsonForScript(structuredData.ToString());
+}
+
+bool IsMetaTagName(std::string_view name) {
+    return !name.empty() && std::all_of(name.begin(), name.end(), [](char c) {
+        return (c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') || (c >= '0' && c <= '9') ||
+               c == '.' || c == '-' || c == '_' || c == ':';
+    });
+}
+
 std::string RenderPageHead(const PageHead& head) {
     std::string html;
     AddLine(html, "<title>" + EscapeHtml(head.title) + "</title>");
     AddMeta(html, "name", "description", head.description);
     AddMeta(html, "name", "theme-color", head.themeColour);
+    if (head.noIndex) {
+        AddMeta(html, "name", "robots", "noindex");
+    }
+    if (!head.canonicalUrl.empty()) {
+        AddLine(html, "<link rel=\"canonical\" href=\"" + EscapeHtml(head.canonicalUrl) + "\">");
+    }
+    for (const auto& [name, content] : head.metaTags) {
+        if (!IsMetaTagName(name)) {
+            // The name isn't quoted: it is whatever the app was given.
+            LogWarning() << "page head: left out a meta tag whose name has a character "
+                            "other than letters, digits, '.', '-', '_' and ':'\n";
+            continue;
+        }
+        AddMeta(html, "name", name, content);
+    }
     // The font links SiteConfigService would otherwise add after start-up. The
     // same addresses, so its own link is a cache hit (and it skips a link the
     // page already has).
@@ -148,19 +205,49 @@ std::string RenderPageHead(const PageHead& head) {
     AddMeta(html, "property", "og:description", head.description);
     AddMeta(html, "property", "og:url", head.pageUrl);
     AddMeta(html, "property", "og:image", head.imageUrl);
+    if (!head.imageUrl.empty()) {
+        AddMeta(html, "property", "og:image:alt", head.imageAlt);
+        if (head.imageWidth > 0) {
+            AddMeta(html, "property", "og:image:width", std::to_string(head.imageWidth));
+        }
+        if (head.imageHeight > 0) {
+            AddMeta(html, "property", "og:image:height", std::to_string(head.imageHeight));
+        }
+    }
     AddMeta(html, "name", "twitter:card",
             head.imageUrl.empty() ? "summary" : "summary_large_image");
+    if (!head.structuredData.empty()) {
+        AddLine(html, "<script type=\"application/ld+json\" id=\"" +
+                          std::string(kStructuredDataId) + "\">" +
+                          EscapeJsonForScript(head.structuredData) +
+                          "</script>");
+    }
     return html;
 }
 
 Json::Value PageHeadToJson(const PageHead& head) {
-    return Json::Value(Json::JsonObject{
+    Json::JsonObject json{
         {"site_name", Json::Value(head.siteName)},
         {"title", Json::Value(head.title)},
         {"description", Json::Value(head.description)},
         {"image_url", Json::Value(head.imageUrl)},
         {"page_url", Json::Value(head.pageUrl)},
-    });
+    };
+    const auto addIfUsed = [&json](const char* name, const std::string& value) {
+        if (!value.empty()) {
+            json[name] = Json::Value(value);
+        }
+    };
+    addIfUsed("canonical_url", head.canonicalUrl);
+    addIfUsed("no_index", head.noIndex ? "true" : "");
+    addIfUsed("not_found", head.notFound ? "true" : "");
+    addIfUsed("structured_data", head.structuredData);
+    if (!head.imageUrl.empty()) {
+        addIfUsed("image_alt", head.imageAlt);
+        addIfUsed("image_width", head.imageWidth > 0 ? std::to_string(head.imageWidth) : "");
+        addIfUsed("image_height", head.imageHeight > 0 ? std::to_string(head.imageHeight) : "");
+    }
+    return Json::Value(std::move(json));
 }
 
 std::string FillSiteName(std::string_view text, std::string_view siteName) {
@@ -196,6 +283,22 @@ const PageTagsLookup& RegisteredPageTagsLookup() {
 
 void ClearPageTagsLookupForTest() {
     LookupSlot() = nullptr;
+}
+
+void RegisterCanonicalLinks(bool enabled) {
+    CanonicalLinksSlot() = enabled;
+}
+
+bool CanonicalLinksRegistered() {
+    return CanonicalLinksSlot();
+}
+
+void RegisterSiteHeadExtras(SiteHeadExtrasLookup lookup) {
+    ExtrasSlot() = std::move(lookup);
+}
+
+const SiteHeadExtrasLookup& RegisteredSiteHeadExtras() {
+    return ExtrasSlot();
 }
 
 }  // namespace Branding

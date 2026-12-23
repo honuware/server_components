@@ -113,6 +113,26 @@ private:
     Branding::PageTagsLookup saved_;
 };
 
+// Canonical links and tags for every page, for the duration of a test, putting
+// back whatever was registered before.
+class ScopedSiteHead {
+public:
+    ScopedSiteHead(bool canonicalLinks, Branding::SiteHeadExtrasLookup extras)
+        : savedCanonical_(Branding::CanonicalLinksRegistered()),
+          savedExtras_(Branding::RegisteredSiteHeadExtras()) {
+        Branding::RegisterCanonicalLinks(canonicalLinks);
+        Branding::RegisterSiteHeadExtras(std::move(extras));
+    }
+    ~ScopedSiteHead() {
+        Branding::RegisterCanonicalLinks(savedCanonical_);
+        Branding::RegisterSiteHeadExtras(savedExtras_);
+    }
+
+private:
+    bool savedCanonical_;
+    Branding::SiteHeadExtrasLookup savedExtras_;
+};
+
 TEST(PageRouteTest, PathsAreReadWithoutTheQueryAndTheRootObjectIsHome) {
     EXPECT_EQ(PagePathFromUrl("/classes/7?utm=x"), "/classes/7");
     EXPECT_EQ(PagePathFromUrl("/index.html"), "/");
@@ -277,6 +297,213 @@ TEST(PageRouteTest, TheAppsPagesGetTheirOwnTagsAndOthersTheSites) {
         EXPECT_EQ(asked, (std::vector<std::string>{"/classes/7", "/nowhere/at/all", "/"}));
     });
     Auth::ServerConfig::Shutdown();
+}
+
+// The whole block, as the route gave it before an app could ask for more.
+TEST(PageRouteTest, WithNothingNewRegisteredTheHeadIsWhatItAlwaysWas) {
+    Auth::ServerConfig::Shutdown();
+    Auth::ServerConfig::InitializeTestMode();
+    TestDatabaseUtil testDb;
+    testDb.RunInTransaction("PageRouteUnchanged", [&](Transaction& transaction) {
+        EndpointTestHelper endpointHelper(transaction, testDb);
+        endpointHelper.UseDatabaseSecrets(transaction);
+        SetStudio(transaction, testDb);
+        ShellServer shellServer;
+        endpointHelper.GetWebApp().SetPageShellSource(shellServer.MakeSource());
+        ScopedSiteHead siteHead(false, nullptr);
+        ScopedPageTags tags([](Transaction&, DatabaseHelper, std::string_view)
+                                -> std::optional<Branding::PageTags> {
+            return Branding::PageTags{"Aerial Flow", "Fly with us.", ""};
+        });
+
+        crow::response page = Get(endpointHelper, "/classes/7");
+        ASSERT_EQ(page.code, 200);
+        // The whole page: the shell, with this between its markers.
+        const std::string shell = MakeShell("main-AAAA.js");
+        const std::string start = "  <!-- site-head -->\n";
+        const std::string end = "  <!-- /site-head -->\n";
+        EXPECT_EQ(page.body,
+            shell.substr(0, shell.find(start) + start.size()) +
+            "  <title>Aerial Flow | Studio Q Yoga</title>\n"
+            "  <meta name=\"description\" content=\"Fly with us.\">\n"
+            "  <meta name=\"theme-color\" content=\"#123456\">\n"
+            "  <meta property=\"og:site_name\" content=\"Studio Q\">\n"
+            "  <meta property=\"og:type\" content=\"website\">\n"
+            "  <meta property=\"og:title\" content=\"Aerial Flow | Studio Q Yoga\">\n"
+            "  <meta property=\"og:description\" content=\"Fly with us.\">\n"
+            "  <meta property=\"og:url\" content=\"https://studio.test/classes/7\">\n"
+            "  <meta property=\"og:image\" content=\"https://studio.test/api/photo/logo.png\">\n"
+            "  <meta name=\"twitter:card\" content=\"summary_large_image\">\n" +
+            shell.substr(shell.find(end)));
+    });
+    Auth::ServerConfig::Shutdown();
+}
+
+TEST(PageRouteTest, APageCanHaveACanonicalLinkStructuredDataAndTheSitesOwnTags) {
+    Auth::ServerConfig::Shutdown();
+    Auth::ServerConfig::InitializeTestMode();
+    TestDatabaseUtil testDb;
+    testDb.RunInTransaction("PageRouteNewTags", [&](Transaction& transaction) {
+        EndpointTestHelper endpointHelper(transaction, testDb);
+        endpointHelper.UseDatabaseSecrets(transaction);
+        SetStudio(transaction, testDb);
+        ShellServer shellServer;
+        endpointHelper.GetWebApp().SetPageShellSource(shellServer.MakeSource());
+        ScopedSiteHead siteHead(true, [](Transaction& tx, DatabaseHelper) {
+            Branding::SiteHeadExtras extras;
+            extras.metaTags.emplace_back(
+                "google-site-verification",
+                tx.RunSqlStatementReturningOneValue("SELECT 'code' || '\"1'"));
+            return extras;
+        });
+        ScopedPageTags tags([](Transaction&, DatabaseHelper, std::string_view path)
+                                -> std::optional<Branding::PageTags> {
+            if (path != "/events/1") {
+                return std::nullopt;
+            }
+            Branding::PageTags pageTags;
+            pageTags.title = "Hoop night";
+            pageTags.imageUrl = "/api/photo/1.jpg";
+            pageTags.imageAlt = "A hoop";
+            pageTags.imageWidth = 1200;
+            pageTags.imageHeight = 630;
+            pageTags.structuredData = Json::Value(Json::JsonObject{
+                {"name", Json::Value("</script><script>alert(1)</script>")}});
+            return pageTags;
+        });
+
+        crow::response page = Get(endpointHelper, "/events/1?utm=x");
+        ASSERT_EQ(page.code, 200);
+        EXPECT_TRUE(Contains(page.body,
+            "<link rel=\"canonical\" href=\"https://studio.test/events/1\">")) << page.body;
+        EXPECT_TRUE(Contains(page.body,
+            "<meta name=\"google-site-verification\" content=\"code&quot;1\">"));
+        EXPECT_TRUE(Contains(page.body, "<meta property=\"og:image:alt\" content=\"A hoop\">"));
+        EXPECT_TRUE(Contains(page.body, "<meta property=\"og:image:width\" content=\"1200\">"));
+        EXPECT_TRUE(Contains(page.body, "<meta property=\"og:image:height\" content=\"630\">"));
+        EXPECT_TRUE(Contains(page.body, "id=\"page-json-ld\">{\"name\":\"\\u003c/script>"));
+        EXPECT_FALSE(Contains(page.body, "<script>alert"));
+
+        // A page the app doesn't know has the site-wide ones and no more. An
+        // address holding "://" is still a path on this site.
+        crow::response other = Get(endpointHelper, "/x://evil.test/");
+        EXPECT_TRUE(Contains(other.body,
+            "<link rel=\"canonical\" href=\"https://studio.test/x://evil.test/\">")) << other.body;
+        EXPECT_TRUE(Contains(other.body, "google-site-verification"));
+        EXPECT_FALSE(Contains(other.body, "ld+json"));
+        EXPECT_FALSE(Contains(other.body, "og:image:"));
+        crow::response home = Get(endpointHelper, "/index.html");
+        EXPECT_TRUE(Contains(home.body,
+            "<link rel=\"canonical\" href=\"https://studio.test/\">"));
+    });
+    Auth::ServerConfig::Shutdown();
+}
+
+TEST(PageRouteTest, ANoIndexPageOrSiteStaysOutOfSearchAndHasNoCanonicalLink) {
+    Auth::ServerConfig::Shutdown();
+    Auth::ServerConfig::InitializeTestMode();
+    TestDatabaseUtil testDb;
+    testDb.RunInTransaction("PageRouteNoIndex", [&](Transaction& transaction) {
+        EndpointTestHelper endpointHelper(transaction, testDb);
+        endpointHelper.UseDatabaseSecrets(transaction);
+        SetStudio(transaction, testDb);
+        ShellServer shellServer;
+        endpointHelper.GetWebApp().SetPageShellSource(shellServer.MakeSource());
+        ScopedPageTags tags([](Transaction&, DatabaseHelper, std::string_view path)
+                                -> std::optional<Branding::PageTags> {
+            Branding::PageTags pageTags;
+            pageTags.title = "Past event";
+            pageTags.noIndex = path == "/events/1";
+            return pageTags;
+        });
+        const std::string noIndex = "<meta name=\"robots\" content=\"noindex\">";
+        {
+            ScopedSiteHead siteHead(true, nullptr);
+            crow::response past = Get(endpointHelper, "/events/1");
+            EXPECT_EQ(past.code, 200);
+            EXPECT_TRUE(Contains(past.body, noIndex)) << past.body;
+            EXPECT_FALSE(Contains(past.body, "canonical"));
+            crow::response current = Get(endpointHelper, "/events/2");
+            EXPECT_FALSE(Contains(current.body, noIndex));
+            EXPECT_TRUE(Contains(current.body, "canonical"));
+        }
+        ScopedSiteHead siteHead(true, [](Transaction&, DatabaseHelper) {
+            return Branding::SiteHeadExtras{{}, true};
+        });
+        crow::response anyPage = Get(endpointHelper, "/events/3");
+        EXPECT_TRUE(Contains(anyPage.body, noIndex));
+        EXPECT_FALSE(Contains(anyPage.body, "canonical"));
+    });
+    Auth::ServerConfig::Shutdown();
+}
+
+TEST(PageRouteTest, AnAddressThatNamesNothingIsA404WithThePageInIt) {
+    Auth::ServerConfig::Shutdown();
+    Auth::ServerConfig::InitializeTestMode();
+    TestDatabaseUtil testDb;
+    testDb.RunInTransaction("PageRouteNotFound", [&](Transaction& transaction) {
+        EndpointTestHelper endpointHelper(transaction, testDb);
+        endpointHelper.UseDatabaseSecrets(transaction);
+        SetStudio(transaction, testDb);
+        ShellServer shellServer;
+        endpointHelper.GetWebApp().SetPageShellSource(shellServer.MakeSource());
+        ScopedSiteHead siteHead(true, nullptr);
+        bool published = false;
+        ScopedPageTags tags([&published](Transaction&, DatabaseHelper, std::string_view)
+                                -> std::optional<Branding::PageTags> {
+            Branding::PageTags pageTags;
+            pageTags.title = published ? "Hoop night" : "Event not found";
+            pageTags.notFound = !published;
+            pageTags.suppressDefaults = !published;
+            return pageTags;
+        });
+
+        crow::response missing = Get(endpointHelper, "/events/9", {{"If-None-Match", "*"}});
+        EXPECT_EQ(missing.code, 404);
+        EXPECT_EQ(missing.get_header_value("Cache-Control"), "no-store");
+        EXPECT_EQ(missing.get_header_value("Vary"), "X-Honuware-Site");
+        EXPECT_EQ(missing.get_header_value("ETag"), "");
+        EXPECT_EQ(missing.get_header_value("Content-Type"), "text/html; charset=utf-8");
+        EXPECT_TRUE(Contains(missing.body, "<title>Event not found | Studio Q Yoga</title>"))
+            << missing.body;
+        EXPECT_TRUE(Contains(missing.body, "<app-root></app-root>"));
+        EXPECT_TRUE(Contains(missing.body, "<meta name=\"robots\" content=\"noindex\">"));
+        EXPECT_FALSE(Contains(missing.body, "canonical"));
+        // suppressDefaults: neither the site's description nor its logo.
+        EXPECT_FALSE(Contains(missing.body, "Classes for every body"));
+        EXPECT_FALSE(Contains(missing.body, "og:image"));
+
+        // Published a moment later: a page at once, not after the cache's minute.
+        published = true;
+        crow::response there = Get(endpointHelper, "/events/9");
+        EXPECT_EQ(there.code, 200);
+        EXPECT_TRUE(Contains(there.body, "<title>Hoop night | Studio Q Yoga</title>"));
+        EXPECT_TRUE(Contains(there.body, "Classes for every body"));
+        EXPECT_FALSE(there.get_header_value("ETag").empty());
+    });
+    Auth::ServerConfig::Shutdown();
+}
+
+TEST(PageRouteTest, ThereIsNoCanonicalLinkWithoutTheSitesAddress) {
+    const Json::Value noAddress = Json::Value::FromText("{\"display_name\":\"Studio Q\"}");
+    EXPECT_EQ(BuildPageHead(noAddress, "/events", std::nullopt, {}, true).canonicalUrl, "");
+    const Json::Value site = Json::Value::FromText(
+        "{\"display_name\":\"Studio Q\",\"website_url\":\"https://studio.test/login\"}");
+    EXPECT_EQ(BuildPageHead(site, "/events?a=b", std::nullopt, {}, true).canonicalUrl,
+              "https://studio.test/events");
+    EXPECT_EQ(BuildPageHead(site, "/events", std::nullopt).canonicalUrl, "");
+}
+
+TEST(PageRouteTest, APicturesDescriptionIsNeverPutOnTheSitesLogo) {
+    const Json::Value site = Json::Value::FromText(
+        "{\"website_url\":\"https://studio.test\",\"logo_url\":\"/logo.png\"}");
+    Branding::PageTags tags;
+    tags.imageAlt = "A hoop";
+    tags.imageWidth = 1200;
+    const Branding::PageHead head = BuildPageHead(site, "/events/1", tags);
+    EXPECT_EQ(head.imageUrl, "https://studio.test/logo.png");
+    EXPECT_EQ(head.imageAlt, "");
+    EXPECT_EQ(head.imageWidth, 0);
 }
 
 TEST(PageRouteTest, StudioDataIsEscaped) {

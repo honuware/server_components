@@ -5,6 +5,7 @@
 #include <optional>
 #include <string>
 #include <string_view>
+#include <utility>
 #include <vector>
 
 #include "business_logic/branding/site_font_inventory.h"
@@ -63,15 +64,43 @@ struct PageHead {
     std::string pageUrl;    // absolute, or empty for none
     std::vector<FontPreconnect> preconnects;
     std::vector<std::string> stylesheets;
+
+    // Everything below is off until an app asks for it (PageTags,
+    // RegisterCanonicalLinks, RegisterSiteHeadExtras).
+    std::string canonicalUrl;    // absolute, or empty for no canonical link
+    bool noIndex = false;        // "robots: noindex"
+    bool notFound = false;       // the page route answers 404
+    std::string structuredData;  // StructuredDataText's answer, or empty for none
+    std::string imageAlt;        // these three describe imageUrl
+    int imageWidth = 0;          // 0 for not known
+    int imageHeight = 0;
+    std::vector<std::pair<std::string, std::string>> metaTags;  // name, content
 };
 
-// The tags, one per line, every value escaped. Empty values leave their tags out.
+// The id of the one structured-data block in a page.
+inline constexpr std::string_view kStructuredDataId = "page-json-ld";
+
+// Structured data as it goes in the page and in GET /api/page_head: JSON, with
+// every `<` written as \u003c. That is the same JSON, and no value in it can
+// then end the script block it sits in. Empty for a null value.
+std::string StructuredDataText(const Json::Value& structuredData);
+
+// A <meta> name an app may add: letters, digits and . - _ : only, not empty.
+bool IsMetaTagName(std::string_view name);
+
+// The tags, one per line, every value escaped. Empty values leave their tags
+// out, as does a metaTags entry whose name IsMetaTagName refuses (it is logged).
 std::string RenderPageHead(const PageHead& head);
 
 // Beta feedback 13.1 — what GET /api/page_head answers: the page's own fields,
 // for the browser to set as it moves between pages. Every value a string (a
 // title that reads "2026" stays one). The font links and theme colour aren't
 // in it; the app applies those from site_info.
+//
+// The fields an app has to ask for are there only when the page uses them, and
+// are strings too: `canonical_url`, `no_index` and `not_found` ("true"),
+// `structured_data` (JSON text), `image_alt`, `image_width`, `image_height`.
+// A browser moving to a page without one takes the last page's tag away.
 Json::Value PageHeadToJson(const PageHead& head);
 
 // ---- per-page tags: the app's hook -------------------------------------------
@@ -80,10 +109,45 @@ Json::Value PageHeadToJson(const PageHead& head);
 // or one of its fixed pages ("Classes", "Events"). Empty fields fall back to the
 // site's own. A title or description may name the site as `{site_name}`
 // (Beta feedback 13.1): the studio's name is data, the sentence the app's.
+//
+// Everything after imageUrl is optional, and leaving it alone gives the page
+// exactly the head it had without it. An event page, say:
+//
+//     Branding::PageTags tags;
+//     tags.title = event.name;
+//     tags.imageUrl = "/api/public_photo/events/12";
+//     tags.imageAlt = event.photoDescription;
+//     tags.structuredData = Json::Value(Json::JsonObject{
+//         {"@context", Json::Value("https://schema.org")},
+//         {"@type", Json::Value("Event")},
+//         {"name", Json::Value(event.name)}});
+//     tags.noIndex = event.isOver;
+//
+// and an address that looks like an event's but names none:
+//
+//     Branding::PageTags tags;
+//     tags.title = "Event not found";
+//     tags.notFound = true;
+//     tags.suppressDefaults = true;
 struct PageTags {
     std::string title;
     std::string description;
     std::string imageUrl;   // a path on this site (or absolute)
+    // Keeps the page out of search. It then has no canonical link either.
+    bool noIndex = false;
+    // The address names nothing. The page is still served, so the app can say
+    // so in its own words, but as a 404 that is never cached, and noIndex.
+    bool notFound = false;
+    // schema.org data for search engines, as one JSON object or array.
+    Json::Value structuredData;
+    // What imageUrl shows, and its size in pixels. Ignored without an imageUrl:
+    // they would describe the site's logo.
+    std::string imageAlt;
+    int imageWidth = 0;
+    int imageHeight = 0;
+    // No site description and no logo picture for this page: an empty
+    // description or imageUrl then means none, not the site's own.
+    bool suppressDefaults = false;
 };
 
 // The token a page's title or description names the site by.
@@ -106,5 +170,41 @@ using PageTagsLookup =
 void RegisterPageTagsLookup(PageTagsLookup lookup);
 const PageTagsLookup& RegisteredPageTagsLookup();
 void ClearPageTagsLookupForTest();
+
+// ---- canonical links ----------------------------------------------------------
+
+// Gives every page `<link rel="canonical">`: the site's address and the page's
+// path, with no query, so a search engine counts /events?utm=x as /events. A
+// noIndex page has none, nor does a site with no address. Off until an app
+// calls this at start-up:
+//
+//     Branding::RegisterCanonicalLinks();
+void RegisterCanonicalLinks(bool enabled = true);
+bool CanonicalLinksRegistered();
+
+// ---- tags for every page ------------------------------------------------------
+
+// What a site adds to the head of all its pages.
+struct SiteHeadExtras {
+    // <meta name="..." content="...">, in order: a search engine's verification
+    // code, say. An empty content leaves its tag out.
+    std::vector<std::pair<std::string, std::string>> metaTags;
+    // Keeps the whole site out of search (a site that isn't open yet).
+    bool noIndex = false;
+};
+
+// Runs inside a transaction on the path of every page, as PageTagsLookup does,
+// so keep it to a query:
+//
+//     Branding::RegisterSiteHeadExtras([](Transaction& transaction, DatabaseHelper) {
+//         Branding::SiteHeadExtras extras;
+//         extras.metaTags.emplace_back("google-site-verification", ReadCode(transaction));
+//         return extras;
+//     });
+//
+// A second registration replaces the first; an empty function removes it.
+using SiteHeadExtrasLookup = std::function<SiteHeadExtras(Transaction&, DatabaseHelper)>;
+void RegisterSiteHeadExtras(SiteHeadExtrasLookup lookup);
+const SiteHeadExtrasLookup& RegisteredSiteHeadExtras();
 
 }  // namespace Branding

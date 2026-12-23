@@ -65,8 +65,20 @@ void HandlePage(WebApp* webApp, const crow::request& req, crow::response& resp) 
 
         EndpointAuthHelper endpointAuthHelper(*webApp, req, resp);
         endpointAuthHelper.InitializeTenantOnly();
-        Branding::CachedAnswer page =
+        const ServedPage served =
             GetCachedPage(*webApp, endpointAuthHelper, *shell, path);
+        const Branding::CachedAnswer& page = served.answer;
+
+        if (served.notFound) {
+            // No ETag, and If-None-Match isn't read: a 304 would say the page
+            // is there.
+            resp.code = 404;
+            resp.set_header("Cache-Control", "no-store");
+            resp.set_header("Vary", "X-Honuware-Site");
+            resp.set_header("Content-Type", "text/html; charset=utf-8");
+            resp.write(page.body);
+            return;
+        }
 
         resp.set_header("Cache-Control", kPageCacheControl);
         resp.set_header("Vary", "X-Honuware-Site");
@@ -111,7 +123,9 @@ bool IsPagePath(std::string_view path) {
 Branding::PageHead BuildPageHead(
     const Json::Value& siteInfo,
     std::string_view path,
-    const std::optional<Branding::PageTags>& pageTags) {
+    const std::optional<Branding::PageTags>& pageTags,
+    const Branding::SiteHeadExtras& extras,
+    bool canonicalLinks) {
     Branding::PageHead head;
     // website_url is the sign-in page's address; the site is its origin.
     const std::string websiteUrl = Branding::OriginOf(StringAt(siteInfo, "website_url"));
@@ -133,8 +147,10 @@ Branding::PageHead BuildPageHead(
     }
 
     head.title = siteTitle;
-    head.description = siteDescription;
-    head.imageUrl = Branding::AbsoluteUrl(websiteUrl, StringAt(siteInfo, "logo_url"));
+    if (!pageTags.has_value() || !pageTags->suppressDefaults) {
+        head.description = siteDescription;
+        head.imageUrl = Branding::AbsoluteUrl(websiteUrl, StringAt(siteInfo, "logo_url"));
+    }
     if (pageTags.has_value()) {
         // Beta feedback 13.1: the app's fixed pages name the studio as
         // {site_name}; with no name, the site's own title and description stand.
@@ -149,9 +165,23 @@ Branding::PageHead BuildPageHead(
         }
         if (!pageTags->imageUrl.empty()) {
             head.imageUrl = Branding::AbsoluteUrl(websiteUrl, pageTags->imageUrl);
+            head.imageAlt = pageTags->imageAlt;
+            head.imageWidth = pageTags->imageWidth;
+            head.imageHeight = pageTags->imageHeight;
         }
+        head.notFound = pageTags->notFound;
+        head.noIndex = pageTags->noIndex || pageTags->notFound;
+        head.structuredData = Branding::StructuredDataText(pageTags->structuredData);
     }
+    head.noIndex = head.noIndex || extras.noIndex;
+    head.metaTags = extras.metaTags;
     head.pageUrl = websiteUrl.empty() ? std::string() : Branding::AbsoluteUrl(websiteUrl, path);
+    if (canonicalLinks && !head.noIndex && !websiteUrl.empty()) {
+        // Joined here, not by AbsoluteUrl: that takes a path holding "://" for
+        // a whole address, and the path is whatever the visitor asked for.
+        const std::string pagePath = PagePathFromUrl(path);
+        head.canonicalUrl = websiteUrl + (pagePath.front() == '/' ? "" : "/") + pagePath;
+    }
 
     if (const Json::Value* fonts = ChildAt(siteInfo, "fonts")) {
         if (const Json::Value* preconnects = ChildAt(*fonts, "preconnects")) {
@@ -188,16 +218,26 @@ Branding::PageHead LookUpPageHead(
     Branding::CachedAnswer siteInfo =
         GetCachedSiteInfo(webApp, endpointAuthHelper, /*fresh=*/false);
     std::optional<Branding::PageTags> pageTags;
-    if (const Branding::PageTagsLookup& lookup = Branding::RegisteredPageTagsLookup()) {
+    Branding::SiteHeadExtras extras;
+    const Branding::PageTagsLookup& lookup = Branding::RegisteredPageTagsLookup();
+    const Branding::SiteHeadExtrasLookup& extrasLookup = Branding::RegisteredSiteHeadExtras();
+    if (lookup || extrasLookup) {
         endpointAuthHelper.GetTransactionProvider()->RunInTransaction(
             [&](Transaction& transaction) {
-                pageTags = lookup(transaction, endpointAuthHelper.GetDatabaseHelper(), path);
+                DatabaseHelper databaseHelper = endpointAuthHelper.GetDatabaseHelper();
+                if (lookup) {
+                    pageTags = lookup(transaction, databaseHelper, path);
+                }
+                if (extrasLookup) {
+                    extras = extrasLookup(transaction, databaseHelper);
+                }
             });
     }
-    return BuildPageHead(Json::Value::FromText(siteInfo.body), path, pageTags);
+    return BuildPageHead(Json::Value::FromText(siteInfo.body), path, pageTags, extras,
+                         Branding::CanonicalLinksRegistered());
 }
 
-Branding::CachedAnswer GetCachedPage(
+ServedPage GetCachedPage(
     WebApp& webApp,
     EndpointAuthHelper& endpointAuthHelper,
     const Branding::PageShell& shell,
@@ -209,7 +249,7 @@ Branding::CachedAnswer GetCachedPage(
         Branding::MakeEtag(shell.html) + "|" + std::string(path);
     Branding::SiteSettingsCache& cache = webApp.GetSiteSettingsCache();
     if (std::optional<Branding::CachedAnswer> kept = cache.Find(key)) {
-        return *kept;
+        return ServedPage{*kept, false};
     }
     // Read BEFORE building, as site_info does.
     const std::uint64_t generation = Secrets::SiteSettingsGeneration();
@@ -221,10 +261,13 @@ Branding::CachedAnswer GetCachedPage(
         // PageShellSource only keeps a shell with one block, so this is a bug.
         throw std::runtime_error("the page shell has no single site-head block");
     }
-    Branding::CachedAnswer page;
-    page.body = std::move(*filled);
-    page.etag = Branding::MakeEtag(page.body);
-    cache.Store(key, generation, page);
+    ServedPage page;
+    page.notFound = head.notFound;
+    page.answer.body = std::move(*filled);
+    page.answer.etag = Branding::MakeEtag(page.answer.body);
+    if (!page.notFound) {
+        cache.Store(key, generation, page.answer);
+    }
     return page;
 }
 
