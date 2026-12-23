@@ -409,6 +409,46 @@ std::vector<Migration> BuildFrameworkMigrations() {
                     transaction, databaseInfo, DbSchema::kPlatformRequestsTable);
             },
         },
+        // Helpdesk Phase 12: conversations with signed-out visitors. A new
+        // database gets all of this from CreateFrameworkTables; this brings it
+        // to one whose conversations each needed a person. Every step is
+        // skipped when it's already done.
+        Migration{
+            NamespacedMigrationId(kFrameworkMigrationNamespace,
+                                  "0013_assistant_visitors"),
+            [](Transaction& transaction) {
+                std::set<std::string> present;
+                for (const std::string& table : DbMeta::ListTables(transaction)) {
+                    present.insert(table);
+                }
+                DbSchema::DatabaseInfo databaseInfo("");
+                DbSchema::MakeFrameworkTables(databaseInfo);
+                for (std::string_view table : {
+                         DbSchema::kAssistantVisitorsTable,
+                         DbSchema::kAssistantVisitorUsageDailyTable }) {
+                    if (present.count(std::string(table)) == 0) {
+                        DbOps::CreateTable(transaction, databaseInfo, table);
+                    }
+                }
+
+                const std::string conversations(DbSchema::kAssistantConversationsTable);
+                const std::string person(DbSchema::kAssistantConversationsPersonId);
+                const std::string visitor(DbSchema::kAssistantConversationsVisitorId);
+                const std::string check(DbSchema::kAssistantConversationsOneAskerCheck);
+                transaction.RunSqlStatement(
+                    "ALTER TABLE " + conversations + " ALTER COLUMN " + person
+                    + " DROP NOT NULL, ADD COLUMN IF NOT EXISTS " + visitor
+                    + " BIGINT CONSTRAINT fk_" + conversations + "_" + visitor + " REFERENCES " + std::string(DbSchema::kAssistantVisitorsTable)
+                    + "(" + std::string(DbSchema::kAssistantVisitorsId) + ") ON DELETE CASCADE");
+                // ADD CONSTRAINT has no IF NOT EXISTS.
+                transaction.RunSqlStatement(
+                    "ALTER TABLE " + conversations + " DROP CONSTRAINT IF EXISTS " + check);
+                transaction.RunSqlStatement(
+                    "ALTER TABLE " + conversations + " ADD CONSTRAINT " + check
+                    + " CHECK ((" + person + " IS NULL) <> (" + visitor + " IS NULL))");
+                DbSchema::CreateAssistantVisitorIndexes(transaction);
+            },
+        },
     };
 }
 

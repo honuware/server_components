@@ -16,7 +16,9 @@ namespace DbSchema {
 	// endpoints and Manage Data can neither read nor write them.
 	//
 	// Every column that names a person references people, so a deleted person's
-	// rows go with them (the DDL generator's foreign keys cascade).
+	// rows go with them (the DDL generator's foreign keys cascade). A signed-out
+	// visitor is nobody in people: they have a row of their own, and what names
+	// them goes with that.
 	//
 	// A `*_date_us` column is a calendar date token (util/date_time_util.h): UTC
 	// midnight of the studio's own date, whatever its time zone. A month is the
@@ -29,10 +31,29 @@ namespace DbSchema {
 	inline constexpr std::string_view kAssistantTierStaff = "staff";
 	inline constexpr std::string_view kAssistantTierAdmin = "admin";
 
+	// ---- assistant_visitors ----
+	// Helpdesk Phase 12: a browser, not a person. Someone signed out who read the
+	// visitors' notice; the row's key is in a signed cookie of theirs.
+	inline constexpr std::string_view kAssistantVisitorsTable = "assistant_visitors";
+	inline constexpr std::string_view kAssistantVisitorsId = "id";
+	// What the cookie holds: random, and nothing about them.
+	inline constexpr std::string_view kAssistantVisitorsVisitorKey = "visitor_key";
+	// Their network address when they last did something, scrambled with the
+	// site's own key. The address itself is stored nowhere.
+	inline constexpr std::string_view kAssistantVisitorsAddressKey = "address_key";
+	// The notice they pressed Got it on, and when. The cookie lasts from then.
+	inline constexpr std::string_view kAssistantVisitorsNoticeVersion = "notice_version";
+	inline constexpr std::string_view kAssistantVisitorsAcknowledgedUs = "acknowledged_us";
+	inline constexpr std::string_view kAssistantVisitorsCreatedUs = "created_us";
+
 	// ---- assistant_conversations ----
 	inline constexpr std::string_view kAssistantConversationsTable = "assistant_conversations";
 	inline constexpr std::string_view kAssistantConversationsId = "id";
+	// Exactly one of the two is set: a person, or a signed-out visitor.
 	inline constexpr std::string_view kAssistantConversationsPersonId = "person_id";
+	inline constexpr std::string_view kAssistantConversationsVisitorId = "visitor_id";
+	inline constexpr std::string_view kAssistantConversationsOneAskerCheck =
+		"assistant_conversations_one_asker_check";
 	// One of the status constants below.
 	inline constexpr std::string_view kAssistantConversationsStatus = "status";
 	// The person's tier when it started; the conversation keeps it.
@@ -186,6 +207,22 @@ namespace DbSchema {
 	inline constexpr std::string_view kAssistantPersonUsageDailyTierCheck =
 		"assistant_person_usage_daily_tier_check";
 
+	// ---- assistant_visitor_usage_daily ----
+	// The same for visitors, who are counted twice: by their cookie, and by their
+	// network address, so a fresh browser on it doesn't start over.
+	inline constexpr std::string_view kAssistantVisitorUsageDailyTable = "assistant_visitor_usage_daily";
+	inline constexpr std::string_view kAssistantVisitorUsageDailyId = "id";
+	inline constexpr std::string_view kAssistantVisitorUsageDailyCountedBy = "counted_by";
+	// assistant_visitors' visitor_key or address_key.
+	inline constexpr std::string_view kAssistantVisitorUsageDailyCountedKey = "counted_key";
+	inline constexpr std::string_view kAssistantVisitorUsageDailyDayDateUs = "day_date_us";
+	inline constexpr std::string_view kAssistantVisitorUsageDailyMessages = "messages";
+
+	inline constexpr std::string_view kAssistantVisitorUsageDailyByBrowser = "browser";
+	inline constexpr std::string_view kAssistantVisitorUsageDailyByAddress = "address";
+	inline constexpr std::string_view kAssistantVisitorUsageDailyCountedByCheck =
+		"assistant_visitor_usage_daily_counted_by_check";
+
 	// ---- assistant_notice_acknowledgements ----
 	// Who pressed Got it on which version of the first-open notice. Kept past
 	// the conversations, as the record that they saw it.
@@ -207,5 +244,9 @@ namespace DbSchema {
 	// conversations and actions, and retention's oldest conversations. Safe to
 	// run again.
 	void CreateAssistantIndexes(Transaction& transaction);
+
+	// The visitors' indexes. Apart from the ones above, whose migration runs
+	// before the one that gives an older database these columns.
+	void CreateAssistantVisitorIndexes(Transaction& transaction);
 
 }  // namespace DbSchema

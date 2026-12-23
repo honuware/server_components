@@ -129,6 +129,7 @@ const std::vector<std::string_view>& FrameworkTableCreationOrder() {
         DbSchema::kAuthEventsTable,
         DbSchema::kWorkItemsTable,
         DbSchema::kPersonMergesTable,
+        DbSchema::kAssistantVisitorsTable,
         DbSchema::kAssistantConversationsTable,
         DbSchema::kAssistantPromptSnapshotsTable,
         DbSchema::kAssistantMessagesTable,
@@ -136,6 +137,7 @@ const std::vector<std::string_view>& FrameworkTableCreationOrder() {
         DbSchema::kAssistantUsageMonthlyTable,
         DbSchema::kAssistantToolUsageMonthlyTable,
         DbSchema::kAssistantPersonUsageDailyTable,
+        DbSchema::kAssistantVisitorUsageDailyTable,
         DbSchema::kAssistantNoticeAcknowledgementsTable,
         DbSchema::kPlatformRequestsTable,
     };
@@ -153,6 +155,7 @@ void CreateFrameworkTables(
     DbSchema::CreateLoginAttemptsIndexes(transaction);
     DbSchema::CreateAuthEventsIndexes(transaction);
     DbSchema::CreateAssistantIndexes(transaction);
+    DbSchema::CreateAssistantVisitorIndexes(transaction);
 }
 
 void PopulateFrameworkTables(

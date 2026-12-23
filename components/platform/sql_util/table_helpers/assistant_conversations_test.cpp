@@ -1,10 +1,13 @@
 #include "sql_util/table_helpers/assistant_conversations.h"
 
+#include <cstdint>
+
 #include <gtest/gtest.h>
 
 #include "db_schema/assistant_tables.h"
 #include "sql_util/table_helpers/assistant_actions.h"
 #include "sql_util/table_helpers/assistant_messages.h"
+#include "sql_util/table_helpers/assistant_visitors.h"
 #include "sql_util/table_helpers/people.h"
 #include "test/src/util/database_test_helper.h"
 
@@ -133,6 +136,48 @@ TEST(AssistantConversationsTableTest, ADeletedPersonsConversationsGoWithThem) {
         People(db).DeletePerson(transaction, person);
 
         EXPECT_TRUE(AssistantConversations(db).GetConversation(transaction, id).empty());
+    });
+}
+
+// A visitor's id and a person's can be the same number, and stay apart.
+TEST(AssistantConversationsTableTest, AVisitorsConversationsAreTheirsAndNobodyElses) {
+    TestDatabaseUtil testDb;
+    testDb.RunInTransaction("ConversationsVisitor", [&](Transaction& transaction) {
+        DatabaseHelper db = testDb.GetDatabaseHelper();
+        const int64_t person = testDb.AddPerson(transaction, "a@example.com", "A", "A", "h");
+        transaction.RunSqlStatement(
+            "INSERT INTO assistant_visitors (id, visitor_key, address_key, notice_version) "
+            "VALUES ($1, 'v', 'a', 1)", StringFromInt(person));
+        const int64_t visitor = AskerIdOfVisitor(person);
+        AssistantConversations conversations(db);
+        const int64_t members = conversations.AddConversation(
+            transaction, person, DbSchema::kAssistantTierMember, "t", "s");
+        const int64_t visitors = conversations.AddConversation(
+            transaction, visitor, DbSchema::kAssistantTierVisitor, "t", "s");
+
+        EXPECT_EQ(Column(conversations.GetConversation(transaction, members),
+                         DbSchema::kAssistantConversationsPersonId), StringFromInt(person));
+        EXPECT_EQ(Column(conversations.GetConversation(transaction, visitors),
+                         DbSchema::kAssistantConversationsPersonId), StringFromInt(visitor));
+
+        conversations.StartTurn(transaction, visitors, 1000);
+        EXPECT_TRUE(conversations.HasTurnStartedSince(transaction, visitor, 999));
+        EXPECT_FALSE(conversations.HasTurnStartedSince(transaction, person, 999));
+        EXPECT_EQ(conversations.CountStartedSince(transaction, visitor, 0), 1);
+        EXPECT_EQ(conversations.CountStartedSince(transaction, visitor, INT64_MAX), 0);
+
+        EXPECT_EQ(conversations.EndOpenConversations(transaction, visitor), 1);
+        EXPECT_EQ(conversations.EndOpenConversations(transaction, visitor), 0);
+        EXPECT_EQ(Column(conversations.GetConversation(transaction, visitors),
+                         DbSchema::kAssistantConversationsStatus), "ended");
+        EXPECT_EQ(Column(conversations.GetConversation(transaction, members),
+                         DbSchema::kAssistantConversationsStatus), "open");
+
+        conversations.StartTurn(transaction, members, 1000);
+        EXPECT_EQ(conversations.DeleteVisitorsLastMessagedBefore(transaction, 1000), 0);
+        EXPECT_EQ(conversations.DeleteVisitorsLastMessagedBefore(transaction, 1001), 1);
+        EXPECT_TRUE(conversations.GetConversation(transaction, visitors).empty());
+        EXPECT_FALSE(conversations.GetConversation(transaction, members).empty());
     });
 }
 

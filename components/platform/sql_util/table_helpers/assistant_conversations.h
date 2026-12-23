@@ -10,6 +10,9 @@ namespace TableHelpers {
 
 // Helpdesk Phase 2: one conversation with the assistant per row
 // (db_schema/assistant_tables.h). Deleting one deletes its messages and actions.
+//
+// Where a method takes personId it also takes a signed-out visitor, as
+// AskerIdOfVisitor (assistant_visitors.h) writes them: a negative number.
 class AssistantConversations {
 public:
     explicit AssistantConversations(DatabaseHelper databaseHelper);
@@ -25,6 +28,8 @@ public:
         std::string_view toolsHash,
         std::string_view systemHash);
 
+    // A visitor's has their asker id as its person_id, so a caller that compares
+    // it with who is asking is right for both.
     KeyValueTable GetConversation(Transaction& transaction, int64_t id) const;
 
     // One of the kAssistantConversationsStatus* constants.
@@ -43,6 +48,12 @@ public:
     // sinceUs and hasn't finished.
     bool HasTurnStartedSince(Transaction& transaction, int64_t personId, int64_t sinceUs) const;
 
+    // Ends the person's open conversations. Returns how many.
+    int64_t EndOpenConversations(Transaction& transaction, int64_t personId);
+
+    // How many conversations the person has started since sinceUs.
+    int64_t CountStartedSince(Transaction& transaction, int64_t personId, int64_t sinceUs) const;
+
     // Adds one model call: its cost, and its prompt if it's the largest so far.
     void AddModelCall(
         Transaction& transaction, int64_t id, int64_t promptTokens, int64_t costMicros);
@@ -50,6 +61,8 @@ public:
     // Deletes every conversation whose last message is before beforeUs. Returns
     // how many.
     int64_t DeleteLastMessagedBefore(Transaction& transaction, int64_t beforeUs);
+    // The same, for visitors' only.
+    int64_t DeleteVisitorsLastMessagedBefore(Transaction& transaction, int64_t beforeUs);
 
 private:
     DatabaseHelper databaseHelper_;

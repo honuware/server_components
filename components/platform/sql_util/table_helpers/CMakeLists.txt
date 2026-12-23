@@ -47,6 +47,10 @@ target_sources(honuware_platform
     assistant_tool_usage_monthly.cpp
     assistant_usage_monthly.h
     assistant_usage_monthly.cpp
+    assistant_visitor_usage_daily.h
+    assistant_visitor_usage_daily.cpp
+    assistant_visitors.h
+    assistant_visitors.cpp
     auth_events.h
     auth_events.cpp
     device_tokens.h
@@ -154,6 +158,8 @@ target_sources(${HONUWARE_TESTS_TARGET}
     assistant_reads_test.cpp
     assistant_tool_usage_monthly_test.cpp
     assistant_usage_monthly_test.cpp
+    assistant_visitor_usage_daily_test.cpp
+    assistant_visitors_test.cpp
 )
 
 target_link_libraries(${HONUWARE_TESTS_TARGET} PUBLIC  ${PQXX_LIB} ${GTEST_LIB})
