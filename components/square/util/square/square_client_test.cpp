@@ -257,6 +257,124 @@ TEST(SquareClientTest, CreatePaymentExhaustsRetries) {
     EXPECT_EQ(testHttpClient->GetRequestCount(), 4);
 }
 
+// A try nobody answered, then one refused for another reason
+
+constexpr const char* kPaymentAnswer = R"({"payment": {"id": "pay_1", "status": "COMPLETED",
+    "amount_money": {"amount": 1000, "currency": "USD"}}})";
+constexpr const char* kServerError =
+    R"({"errors":[{"category":"API_ERROR","code":"INTERNAL_SERVER_ERROR","detail":"down"}]})";
+constexpr const char* kRateLimited =
+    R"({"errors":[{"category":"RATE_LIMIT_ERROR","code":"RATE_LIMITED","detail":"Too many requests."}]})";
+
+Square::RetryPolicy FastRetry(int maxRetries) {
+    return {maxRetries, std::chrono::milliseconds(1), std::chrono::milliseconds(1), 1.0, false};
+}
+
+struct RetriedPayment {
+    Http::Test::TestHttpClientPtr http = Http::Test::MakeTestHttpClient();
+    Square::SquareClientPtr square = Square::MakeSquareClient(http, "token", /*sandbox=*/true);
+
+    Square::PaymentResult Pay(int maxRetries) {
+        return square->CreatePayment(
+            "nonce", 1000, "USD", "key", "", "", FastRetry(maxRetries));
+    }
+};
+
+TEST(SquareClientTest, ALostConnectionThenRateLimitedIsStillUnanswered) {
+    RetriedPayment f;
+    f.http->QueueError("connection reset");
+    f.http->QueueResponse(429, kRateLimited);
+    f.http->QueueResponse(429, kRateLimited);
+
+    try {
+        f.Pay(2);
+        FAIL() << "expected the lost connection";
+    } catch (const Square::NetworkException& e) {
+        EXPECT_THAT(e.what(), HasSubstr("connection reset"));
+    }
+    EXPECT_EQ(f.http->GetRequestCount(), 3);
+}
+
+TEST(SquareClientTest, AServerErrorThenRateLimitedIsStillUnanswered) {
+    RetriedPayment f;
+    f.http->QueueResponse(500, kServerError);
+    f.http->QueueResponse(429, kRateLimited);
+
+    try {
+        f.Pay(1);
+        FAIL() << "expected the server error";
+    } catch (const Square::SquareServerException& e) {
+        EXPECT_EQ(e.GetCode(), "INTERNAL_SERVER_ERROR");
+        EXPECT_EQ(e.GetDetail(), "down");
+    }
+    EXPECT_EQ(f.http->GetRequestCount(), 2);
+}
+
+TEST(SquareClientTest, AServerErrorThenRefusedKeysOrRequestIsStillUnanswered) {
+    for (const char* category : {"AUTHENTICATION_ERROR", "INVALID_REQUEST_ERROR"}) {
+        RetriedPayment f;
+        f.http->QueueResponse(500, kServerError);
+        f.http->QueueResponse(400, std::string(R"({"errors":[{"category":")") + category +
+            R"(","code":"REFUSED","detail":"no"}]})");
+        EXPECT_THROW(f.Pay(3), Square::SquareServerException) << category;
+        EXPECT_EQ(f.http->GetRequestCount(), 2) << category;
+    }
+}
+
+TEST(SquareClientTest, ADeclineOrSuccessSettlesATryNobodyAnswered) {
+    RetriedPayment declined;
+    declined.http->QueueResponse(500, kServerError);
+    declined.http->QueueResponse(402,
+        R"({"errors":[{"category":"PAYMENT_METHOD_ERROR","code":"CARD_DECLINED","detail":"no"}]})");
+    EXPECT_THROW(declined.Pay(3), Square::PaymentDeclinedException);
+
+    RetriedPayment paid;
+    paid.http->QueueError("connection reset");
+    paid.http->QueueResponse(200, kPaymentAnswer);
+    EXPECT_EQ(paid.Pay(3).paymentId, "pay_1");
+    ASSERT_EQ(paid.http->GetRequestCount(), 2);
+    // The same idempotency key, so the first can't be charged twice.
+    EXPECT_EQ(paid.http->GetRequests()[0].body, paid.http->GetRequests()[1].body);
+}
+
+TEST(SquareClientTest, RateLimitedOnEveryTryIsARateLimit) {
+    RetriedPayment f;
+    f.http->QueueResponse(429, kRateLimited);
+    f.http->QueueResponse(429, kRateLimited);
+    EXPECT_THROW(f.Pay(1), Square::RateLimitException);
+    EXPECT_EQ(f.http->GetRequestCount(), 2);
+}
+
+TEST(SquareClientTest, ALostConnectionOnEveryTryIsANetworkError) {
+    RetriedPayment f;
+    f.http->QueueError("timed out");
+    f.http->QueueError("timed out");
+    EXPECT_THROW(f.Pay(1), Square::NetworkException);
+    EXPECT_EQ(f.http->GetRequestCount(), 2);
+    EXPECT_GT(f.http->GetRequests()[0].timeoutMilliseconds, 0);
+    EXPECT_GT(f.http->GetRequests()[0].connectTimeoutMilliseconds, 0);
+}
+
+TEST(SquareClientTest, AnAnswerThatCannotBeReadIsUnanswered) {
+    // A gateway's own error page, and a success cut short.
+    for (int statusCode : {502, 200}) {
+        RetriedPayment f;
+        f.http->QueueResponse(statusCode, "<html>oops");
+        f.http->QueueResponse(429, kRateLimited);
+        EXPECT_THROW(f.Pay(1), Square::SquareServerException) << statusCode;
+        EXPECT_EQ(f.http->GetRequestCount(), 2) << statusCode;
+    }
+}
+
+TEST(SquareClientTest, ARefundNobodyAnsweredThenRateLimitedIsStillUnanswered) {
+    RetriedPayment f;
+    f.http->QueueResponse(500, kServerError);
+    f.http->QueueResponse(429, kRateLimited);
+    EXPECT_THROW(
+        f.square->RefundPayment("pay_1", 1000, "USD", "key", "", FastRetry(1)),
+        Square::SquareServerException);
+}
+
 TEST(SquareClientTest, CreatePaymentWithCustomerId) {
     auto testHttpClient = Http::Test::MakeTestHttpClient();
     auto squareClient = Square::MakeSquareClient(

@@ -231,4 +231,19 @@ TEST(SquareProcessorClientTest, WorksOverTheRealSquareClientToo) {
         Payments::PaymentDeclinedException);
 }
 
+// What an app reads to know a charge may have gone through.
+TEST(SquareProcessorClientTest, AChargeNobodyAnsweredThenRateLimitedIsANetworkError) {
+    auto http = Http::Test::MakeTestHttpClient();
+    auto client = Square::MakeSquareProcessorClient(
+        Square::MakeSquareClient(http, "token", /*sandbox=*/true));
+    http->QueueError("connection reset");
+    http->QueueResponse(429, R"({"errors":[{"category":"RATE_LIMIT_ERROR"}]})");
+
+    RetryPolicy once = RetryPolicy::NoRetry();
+    once.maxRetries = 1;
+    EXPECT_THROW(
+        client->CreatePayment("cnon:x", 100, "USD", "k", "", "", once, false),
+        Payments::NetworkException);
+}
+
 }  // namespace
