@@ -53,6 +53,12 @@ struct MessagesRequest {
     // Caches the conversation up to its last message for five minutes. The
     // stored messages stay as they are: the API places the breakpoint itself.
     bool cacheConversation = false;
+    // The end customer the request is for: the ID of their Anthropic user
+    // profile, so a restriction can fall on them alone. Empty sends none.
+    std::string userProfileId;
+    // Who asked, as `metadata.user_id`: an opaque ID, never a name or an email.
+    // Empty sends none.
+    std::string userId;
     // When whoever asked stops waiting. No attempt outlives it.
     std::optional<std::chrono::steady_clock::time_point> deadline;
 };
@@ -60,7 +66,14 @@ struct MessagesRequest {
 // The request's JSON body, built as text. Throws std::invalid_argument when a
 // stored piece isn't the JSON it should be, so a damaged row can't change what
 // the rest of the request says.
-std::string BuildRequestBody(const MessagesRequest& request, std::string_view model);
+//
+// The user profile goes in the body only on Amazon Bedrock; the other services
+// read kUserProfileHeader, and only that, so ask for it where it's read.
+// https://platform.claude.com/docs/en/manage-claude/user-profiles/platforms
+enum class ProfilePlace { Header, Body };
+inline constexpr const char* kUserProfileHeader = "anthropic-user-profile-id";
+std::string BuildRequestBody(const MessagesRequest& request, std::string_view model,
+    ProfilePlace profilePlace = ProfilePlace::Header);
 
 struct Usage {
     int64_t inputTokens = 0;  // read at the full price: neither from nor to the cache

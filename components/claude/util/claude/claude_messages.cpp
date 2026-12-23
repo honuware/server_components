@@ -82,11 +82,18 @@ void RequireJson(const std::string& text, std::string_view firstCharacters, cons
 
 }  // namespace
 
-std::string BuildRequestBody(const MessagesRequest& request, std::string_view model) {
+std::string BuildRequestBody(
+    const MessagesRequest& request, std::string_view model, ProfilePlace profilePlace) {
     std::string body = R"({"model":)" + JsonString(model)
         + R"(,"max_tokens":)" + std::to_string(request.maxTokens)
         + R"(,"output_config":{"effort":")" + EffortText(request.effort)
         + R"("},"thinking":{"type":")" + (request.thinking ? "adaptive" : "disabled") + R"("})";
+    if (profilePlace == ProfilePlace::Body && !request.userProfileId.empty()) {
+        body += R"(,"user_profile_id":)" + JsonString(request.userProfileId);
+    }
+    if (!request.userId.empty()) {
+        body += R"(,"metadata":{"user_id":)" + JsonString(request.userId) + '}';
+    }
     if (request.cacheConversation) {
         body += R"(,"cache_control":)";
         body += CacheControl(CacheLifetime::FiveMinutes);

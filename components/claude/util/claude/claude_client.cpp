@@ -179,6 +179,11 @@ std::string HttpClaudeClient::SigningService() const {
     return config_.bedrockService == BedrockService::Mantle ? "bedrock-mantle" : "bedrock";
 }
 
+ProfilePlace HttpClaudeClient::WhereTheProfileGoes() const {
+    // Bedrock ignores the header without an error, and the others the body.
+    return config_.source == Source::Bedrock ? ProfilePlace::Body : ProfilePlace::Header;
+}
+
 SendResult HttpClaudeClient::Send(const MessagesRequest& request) {
     try {
         return SendWithRetry(request);
@@ -192,7 +197,7 @@ SendResult HttpClaudeClient::Send(const MessagesRequest& request) {
 }
 
 SendResult HttpClaudeClient::SendWithRetry(const MessagesRequest& request) {
-    const std::string body = BuildRequestBody(request, config_.model);
+    const std::string body = BuildRequestBody(request, config_.model, WhereTheProfileGoes());
     const auto timeLeft = [&]() -> milliseconds {
         if (!request.deadline) return kTotalTimeout;
         return duration_cast<milliseconds>(*request.deadline - hooks_.steadyNow());
@@ -207,7 +212,7 @@ SendResult HttpClaudeClient::SendWithRetry(const MessagesRequest& request) {
 
     for (int number = 1;; ++number) {
         const SteadyTime start = hooks_.steadyNow();
-        Attempt attempt = SendOnce(body, std::min(timeLeft(), kTotalTimeout));
+        Attempt attempt = SendOnce(request, body, std::min(timeLeft(), kTotalTimeout));
         SendResult& result = attempt.result;
         result.attempts = number;
 
@@ -241,7 +246,7 @@ SendResult HttpClaudeClient::SendWithRetry(const MessagesRequest& request) {
 }
 
 HttpClaudeClient::Attempt HttpClaudeClient::SendOnce(
-    const std::string& body, milliseconds timeout) {
+    const MessagesRequest& request, const std::string& body, milliseconds timeout) {
     Attempt attempt;
     SendResult& result = attempt.result;
 
@@ -251,6 +256,9 @@ HttpClaudeClient::Attempt HttpClaudeClient::SendOnce(
     http.body = body;
     http.headers["content-type"] = "application/json";
     http.headers["anthropic-version"] = kApiVersion;
+    if (WhereTheProfileGoes() == ProfilePlace::Header && !request.userProfileId.empty()) {
+        http.headers[kUserProfileHeader] = request.userProfileId;
+    }
     http.maxResponseBytes = kMaxResponseBytes;
     http.webOnly = true;
 

@@ -8,6 +8,7 @@
 #include <gtest/gtest.h>
 
 #include "util/claude/claude_stand_in.h"
+#include "util/claude/raw_json.h"
 #include "util/http/http_client_test_util.h"
 
 namespace Claude {
@@ -180,6 +181,54 @@ TEST(ClaudeClientTest, ClaudeApiSendsItsKey) {
     EXPECT_EQ(HeaderOf(sent, "anthropic-version"), "2026-10-21");
     EXPECT_EQ(HeaderOf(sent, "x-api-key"), "sk-ant-value");
     EXPECT_EQ(HeaderOf(sent, "Authorization"), "(none)");
+}
+
+// Every way of reaching Claude, with the profile where that service reads it:
+// one sent in the wrong place is ignored without an error.
+TEST(ClaudeClientTest, TheProfileAndThePersonGoOutOnEveryTransport) {
+    struct Transport {
+        const char* name;
+        Source source;
+        BedrockService service;
+        const char* bedrockKey;
+        bool inBody;
+    };
+    for (const Transport& transport : {
+             Transport{"runtime", Source::Bedrock, BedrockService::Runtime, "", true},
+             Transport{"runtime with a key", Source::Bedrock, BedrockService::Runtime, "key", true},
+             Transport{"mantle", Source::Bedrock, BedrockService::Mantle, "", true},
+             Transport{"claude_platform_aws", Source::ClaudePlatformAws, BedrockService::Runtime, "", false},
+             Transport{"claude_api", Source::ClaudeApi, BedrockService::Runtime, "", false}}) {
+        SCOPED_TRACE(transport.name);
+        Bench bench(transport.source);
+        bench.config.bedrockService = transport.service;
+        bench.config.bedrockApiKey = transport.bedrockKey;
+        bench.http->QueueResponse(200, kAnswer);
+        bench.http->QueueResponse(200, kAnswer);
+        MessagesRequest request = Question();
+        request.userProfileId = "uprof_1";
+        request.userId = "abc123";
+
+        ASSERT_TRUE(bench.Send(request).Ok());
+        const Http::HttpRequest tagged = bench.LastRequest();
+        EXPECT_EQ(RawMember(tagged.body, "metadata"), R"({"user_id":"abc123"})") << tagged.body;
+        EXPECT_EQ(RawMember(tagged.body, "user_profile_id").value_or("(none)"),
+            transport.inBody ? R"("uprof_1")" : "(none)");
+        EXPECT_EQ(HeaderOf(tagged, "anthropic-user-profile-id"),
+            transport.inBody ? "(none)" : "uprof_1");
+        if (transport.source == Source::ClaudePlatformAws) {
+            EXPECT_NE(HeaderOf(tagged, "Authorization").find("anthropic-user-profile-id"),
+                std::string::npos) << "signed with the rest";
+        }
+
+        // Without them the request is the one that always went out.
+        ASSERT_TRUE(bench.Send(Question()).Ok());
+        const Http::HttpRequest plain = bench.LastRequest();
+        EXPECT_EQ(plain.body, BuildRequestBody(Question(), "the-model"));
+        EXPECT_EQ(RawMember(plain.body, "metadata"), std::nullopt);
+        EXPECT_EQ(RawMember(plain.body, "user_profile_id"), std::nullopt);
+        EXPECT_EQ(HeaderOf(plain, "anthropic-user-profile-id"), "(none)");
+    }
 }
 
 TEST(ClaudeClientTest, SendsTheBodyWithTheStoredMessageByteForByte) {

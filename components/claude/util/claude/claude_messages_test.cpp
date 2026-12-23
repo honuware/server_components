@@ -58,6 +58,19 @@ TEST(ClaudeClientTest, BodyOfAFullRequest) {
         R"({"role":"assistant","content":"Yes?"},{"role":"system","content":"Be brief"}]})");
 }
 
+TEST(ClaudeClientTest, BodyWithAProfileAndAPerson) {
+    MessagesRequest request = Question();
+    request.userProfileId = "uprof_1";
+    request.userId = "abc\"123";
+    const std::string start = R"({"model":"m","max_tokens":2048,"output_config":{"effort":"low"},)"
+        R"("thinking":{"type":"adaptive"},)";
+    const std::string end = R"("metadata":{"user_id":"abc\"123"},)"
+        R"("messages":[{"role":"user","content":[{"type":"text","text":"Hi"}]}]})";
+    EXPECT_EQ(BuildRequestBody(request, "m", ProfilePlace::Body),
+        start + R"("user_profile_id":"uprof_1",)" + end);
+    EXPECT_EQ(BuildRequestBody(request, "m"), start + end) << "it goes in a header";
+}
+
 TEST(ClaudeClientTest, HighEffortAndAutoToolChoice) {
     MessagesRequest request = Question();
     request.effort = Effort::High;
