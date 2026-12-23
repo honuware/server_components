@@ -168,6 +168,7 @@ const RouteCensus::MatrixRowRegistrar g_frameworkMatrixRows({
     // permissions make someone staff comes with the assistant, so here only an
     // admin may; platform_requests_test covers staff, and the platform's own site.
     Row("GET", "/api/assistant/usage", kAdminAccess),
+    Row("PUT", "/api/assistant/extra_charge_limit", kAdminAccess),
     Row("GET", "/api/assistant/flagged", kAdminAccess, "Only while the studio shares them."),
     Row("GET", "/api/assistant/flagged/<int>", kAdminAccess, "Only while the studio shares them."),
     Row("POST", "/api/assistant/platform_requests", kAdminAccess, "The studio's staff and admins."),

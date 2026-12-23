@@ -3,10 +3,12 @@
 #include <functional>
 #include <memory>
 #include <string>
+#include <vector>
 
 #include <gmock/gmock.h>
 #include <gtest/gtest.h>
 
+#include "business_logic/assistant/assistant_allowance.h"
 #include "business_logic/assistant/engine/assistant_engine_test_util.h"
 #include "business_logic/auth/cookie_manager_test_util.h"
 #include "db_schema/assistant_tables.h"
@@ -22,8 +24,10 @@
 #include "test/src/util/database_test_helper.h"
 #include "util/date_time_util.h"
 #include "util/json_value.h"
+#include "util/mail/mail_helper_test_util.h"
 #include "util/secrets/secret_keys.h"
 #include "util/secrets/secrets_helper_test_util.h"
+#include "util/thread_pool.h"
 
 namespace Endpoints {
 namespace {
@@ -62,6 +66,16 @@ struct Site {
         if (!query.empty()) request.url_params = crow::query_string(query);
         crow::response response;
         helper.GetWebApp().GetApp().handle_full(request, response);
+        return {response.code, response.body, Json::Value::FromText(response.body)};
+    }
+    Reply PutLimit(const std::string& body) {
+        crow::request request;
+        request.method = crow::HTTPMethod::Put;
+        request.url = "/api/assistant/extra_charge_limit";
+        request.body = body;
+        crow::response response;
+        helper.GetWebApp().GetApp().handle_full(request, response);
+        ThreadPool::Shutdown();  // the emails
         return {response.code, response.body, Json::Value::FromText(response.body)};
     }
     // Someone asks, a tool answers, and the reply gets a thumb ("" for none).
@@ -219,6 +233,127 @@ TEST(AssistantReportsTest, TheBudgetItsAlertsAndTheToolsAreShown) {
 
         site.Set(Secrets::kAssistantMonthlyBudgetCents, "2000");
         EXPECT_FALSE(site.Get("usage").json["budget"]["alerted_80"].Get<bool>()) << "a new budget";
+    });
+}
+
+TEST(AssistantReportsTest, AStudioWithAnAllowanceSeesItAndNotTheBudget) {
+    WithSite("AssistantReportsAllowance", [](Site& site) {
+        site.Set(Secrets::kAssistantIncludedMessages, "10");
+        site.Set(Secrets::kAssistantExtraChargeLimitCents, "2000");
+        TableHelpers::AssistantUsage sent;
+        sent.messages = 13;
+        TableHelpers::AssistantUsageMonthly(site.database).Add(site.txn, site.month, "member", sent);
+        const int64_t lastMonth = DateTimeUtil::StartOfContainingMonthUs(site.month - 1);
+        Assistant::ExtraUsage extra;
+        Assistant::ExtraMonth month;
+        month.messages = 3;
+        month.chargeMillicents = 1200;
+        extra.Set(site.month, month);
+        month.messages = 500;
+        month.chargeMillicents = 200'000;
+        extra.Set(lastMonth, month);
+        extra.Save(site.txn, *site.helper.GetSecretsHelper());
+
+        const Reply reply = site.Get("usage");
+        ASSERT_EQ(reply.code, 200) << reply.body;
+        EXPECT_TRUE(reply.json["budget"].IsNull());
+        const Json::Value& allowance = reply.json["allowance"];
+        const auto number = [&](const char* name) { return allowance[name].Get<int64_t>(); };
+        EXPECT_EQ(number("included_messages"), 10);
+        EXPECT_EQ(number("messages"), 13);
+        EXPECT_EQ(number("included_used"), 10);
+        EXPECT_EQ(number("included_left"), 0);
+        EXPECT_EQ(number("extra_messages"), 3);
+        EXPECT_EQ(number("extra_left"), 4997);
+        EXPECT_EQ(number("extra_charge_micros"), 12'000);
+        EXPECT_EQ(number("extra_charge_cents"), 1) << "1.2, rounded down";
+        EXPECT_EQ(number("extra_price_cents_per_thousand"), 400);
+        EXPECT_EQ(number("extra_charge_limit_cents"), 2000);
+        EXPECT_EQ(number("extra_messages_at_limit"), 5000);
+        EXPECT_FALSE(allowance["resting"].Get<bool>());
+
+        // What each month's bill needs.
+        const Json::Value& months = reply.json["months"];
+        EXPECT_EQ(months[0]["extra_messages"].Get<int64_t>(), 3);
+        EXPECT_EQ(months[1]["extra_messages"].Get<int64_t>(), 500);
+        EXPECT_EQ(months[1]["extra_charge_cents"].Get<int64_t>(), 200);
+        EXPECT_EQ(months[1]["extra_charge_micros"].Get<int64_t>(), 2'000'000);
+        EXPECT_EQ(months[2]["extra_messages"].Get<int64_t>(), 0);
+
+        site.Set(Secrets::kAssistantExtraChargeLimitCents, "1");
+        EXPECT_TRUE(site.Get("usage").json["allowance"]["resting"].Get<bool>());
+    });
+}
+
+TEST(AssistantReportsTest, ANewLimitForExtraMessagesIsSavedRecordedAndEmailedToEveryAdmin) {
+    WithSite("AssistantReportsLimit", [](Site& site) {
+        site.Set(Secrets::kMailSenderName, "Studio One");
+        site.Set(Secrets::kMailSenderAddress, "studio@example.com");
+        site.Set(Secrets::kAssistantIncludedMessages, "10");
+        // Another admin, and a member of staff, who hears nothing.
+        const auto session = site.helper.GetCookieManagerTest()->GetCookies().at("session_token");
+        const int64_t other = site.helper.SignInAsNewPerson(site.txn, "other@example.com");
+        TableHelpers::RoleAssignments(site.database).AddRoleAssignment(site.txn, other,
+            std::stoll(TableHelpers::Roles(site.database)
+                           .GetRole(site.txn, DbSchema::kRoleNameAdmin).at("id")));
+        const int64_t staff = site.helper.SignInAsNewPerson(site.txn, "staff@example.com");
+        site.helper.GrantPermissionToPerson(site.txn, staff, "staff_access");
+        EXPECT_EQ(site.PutLimit(R"({"cents":2000})").code, 403);
+        site.helper.GetCookieManagerTest()->SetCookie("session_token", session, {});
+
+        const Reply saved = site.PutLimit(R"({"cents":2000})");
+        ASSERT_EQ(saved.code, 200) << saved.body;
+        EXPECT_EQ(saved.json["cents"].Get<int64_t>(), 2000);
+        EXPECT_EQ(site.Get("usage").json["allowance"]["extra_charge_limit_cents"].Get<int64_t>(), 2000);
+        EXPECT_EQ(site.txn.RunSqlStatementReturningOneValue(
+                      "SELECT person_id FROM auth_events "
+                      "WHERE kind = 'assistant_extra_charge_limit_changed'"),
+            std::to_string(site.person));
+
+        std::vector<std::string> to;
+        for (const auto& mail : site.helper.GetMailHelper()->GetMessages()) {
+            to.push_back(mail.GetTo().front().address);
+            EXPECT_THAT(mail.GetBodyText(), HasSubstr("From: 0.00 USD\r\nTo: 20.00 USD\r\n"));
+            EXPECT_THAT(mail.GetBodyText(), HasSubstr("Signed In changed"));
+        }
+        EXPECT_THAT(to, ::testing::IsSupersetOf({"admin@example.com", "other@example.com"}));
+        EXPECT_THAT(to, Not(::testing::Contains("staff@example.com")));
+
+        const size_t mails = to.size();
+        EXPECT_EQ(site.PutLimit(R"({"cents":2000})").code, 200);
+        EXPECT_EQ(site.helper.GetMailHelper()->GetMessages().size(), mails) << "nothing changed";
+    });
+}
+
+TEST(AssistantReportsTest, ALimitThatCantBeSetSaysWhyAndChangesNothing) {
+    WithSite("AssistantReportsBadLimit", [](Site& site) {
+        const Reply none = site.PutLimit(R"({"cents":2000})");
+        EXPECT_EQ(none.code, 409);
+        EXPECT_THAT(none.body, HasSubstr("assistant_no_allowance"));
+
+        site.Set(Secrets::kAssistantIncludedMessages, "10");
+        site.Set(Secrets::kAssistantExtraChargeLimitCents, "2000");
+        Assistant::ExtraUsage extra;
+        Assistant::ExtraMonth month;
+        month.messages = 3000;
+        month.chargeMillicents = 1'200'000;
+        extra.Set(site.month, month);
+        extra.Save(site.txn, *site.helper.GetSecretsHelper());
+        const Reply below = site.PutLimit(R"({"cents":1199})");
+        EXPECT_EQ(below.code, 409);
+        EXPECT_THAT(below.body, HasSubstr("assistant_limit_below_used"));
+        EXPECT_THAT(below.body, HasSubstr("You've used 12.00 USD of extra messages this month"));
+
+        for (const char* body : {"", "{", "[]", "{}", R"({"cents":"2000"})", R"({"cents":12.5})",
+                 R"({"cents":-1})", R"({"cents":100001})"}) {
+            EXPECT_EQ(site.PutLimit(body).code, 400) << body;
+        }
+        EXPECT_EQ(site.helper.GetSecretsHelper()->LookupSecretTest(
+                      Secrets::kAssistantExtraChargeLimitCents), "2000");
+        EXPECT_TRUE(site.helper.GetMailHelper()->GetMessages().empty());
+
+        site.helper.GetCookieManagerTest()->ClearCookies();
+        EXPECT_EQ(site.PutLimit(R"({"cents":2000})").code, 401);
     });
 }
 
