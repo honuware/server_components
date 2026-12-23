@@ -1,0 +1,196 @@
+#include "register.h"
+
+#include <gtest/gtest.h>
+
+#include <string>
+
+#include "business_logic/auth/person.h"
+#include "db_schema/login_attempts.h"
+#include "endpoints/endpoint_test_helper.h"
+#include "endpoints/web_app.h"
+#include "sql_util/table_helpers/login_attempts.h"
+#include "sql_util/table_helpers/people.h"
+#include "util/error_codes.h"
+#include "util/json_value.h"
+#include "util/mail/mail_helper_test_util.h"
+#include "util/secrets/secret_keys.h"
+#include "util/secrets/secrets_helper_test_util.h"
+#include "util/thread_pool.h"
+
+namespace Endpoints {
+namespace {
+
+crow::response PostRegister(
+    EndpointTestHelper& endpointHelper, const std::string& body, const std::string& ip = "",
+    const std::string& url = "/api/register") {
+    crow::request req;
+    req.method = crow::HTTPMethod::Post;
+    req.url = url;
+    req.body = body;
+    req.remote_ip_address = ip;
+    crow::response resp;
+    endpointHelper.GetWebApp().GetApp().handle_full(req, resp);
+    ThreadPool::GetInstance().Shutdown();
+    return resp;
+}
+
+std::string AccountBody(const std::string& email) {
+    return Json::Value(Json::JsonObject{
+        {"first_name", Json::Value("Alice")},
+        {"last_name", Json::Value("Smith")},
+        {"email", Json::Value(email)},
+        {"password", Json::Value("Password123!")},
+    }).ToString();
+}
+
+void AddRequests(Transaction& transaction, TestDatabaseUtil& testDb, int count,
+                 const std::string& email, const std::string& ip) {
+    TableHelpers::LoginAttempts attempts(testDb.GetDatabaseHelper());
+    for (int i = 0; i < count; ++i) {
+        attempts.RecordAttempt(transaction, email, ip,
+            DbSchema::kLoginAttemptsKindRegister, /*success=*/true);
+    }
+}
+
+bool HasAccount(Transaction& transaction, TestDatabaseUtil& testDb, const std::string& email) {
+    return !TableHelpers::People(testDb.GetDatabaseHelper())
+        .LookupPersonByEmail(transaction, email).empty();
+}
+
+TEST(RegisterTest, ANewPersonGetsAnAccountAndOneEmail) {
+    TestDatabaseUtil testDb;
+    testDb.RunInTransaction("RegisterNew", [&](Transaction& transaction) {
+        EndpointTestHelper endpointHelper(transaction, testDb);
+
+        crow::response resp = PostRegister(
+            endpointHelper, AccountBody("alice@example.com"), "10.0.0.7");
+
+        EXPECT_EQ(resp.code, 200) << resp.body;
+        EXPECT_EQ(resp.body, "");
+        EXPECT_TRUE(HasAccount(transaction, testDb, "alice@example.com"));
+        ASSERT_EQ(endpointHelper.GetMailHelper()->GetMessages().size(), 1u);
+        EXPECT_EQ(endpointHelper.GetMailHelper()->GetMessages()[0].GetTo()[0].address,
+                  "alice@example.com");
+        // And it was counted, for the address and for the IP.
+        TableHelpers::LoginAttempts attempts(testDb.GetDatabaseHelper());
+        constexpr int64_t kHour = 3600LL * 1000000LL;
+        EXPECT_EQ(attempts.RecentAttemptCountForEmail(transaction, "alice@example.com",
+                      DbSchema::kLoginAttemptsKindRegister, kHour), 1);
+        EXPECT_EQ(attempts.RecentAttemptCountForIp(transaction, "10.0.0.7",
+                      DbSchema::kLoginAttemptsKindRegister, kHour), 1);
+    });
+}
+
+TEST(RegisterTest, OneRequestUnderTheLimitWorksAndTheNextIsRefused) {
+    TestDatabaseUtil testDb;
+    testDb.RunInTransaction("RegisterAtLimit", [&](Transaction& transaction) {
+        EndpointTestHelper endpointHelper(transaction, testDb);
+        AddRequests(transaction, testDb, 29, "", "10.0.0.1");
+
+        EXPECT_EQ(PostRegister(endpointHelper, AccountBody("last@example.com"), "10.0.0.1").code,
+                  200);
+        crow::response refused =
+            PostRegister(endpointHelper, AccountBody("over@example.com"), "10.0.0.1");
+
+        EXPECT_EQ(refused.code, 429);
+        EXPECT_FALSE(HasAccount(transaction, testDb, "over@example.com"));
+        EXPECT_EQ(endpointHelper.GetMailHelper()->GetMessages().size(), 1u);
+        // Somewhere else, the same person can.
+        EXPECT_EQ(PostRegister(endpointHelper, AccountBody("over@example.com"), "10.0.0.2").code,
+                  200);
+    });
+}
+
+TEST(RegisterTest, OverTheLimitForAnAddressNothingIsMadeOrSent) {
+    TestDatabaseUtil testDb;
+    testDb.RunInTransaction("RegisterEmailLimit", [&](Transaction& transaction) {
+        EndpointTestHelper endpointHelper(transaction, testDb);
+        AddRequests(transaction, testDb, 5, "victim@example.com", "10.0.0.1");
+
+        // Capitals and spaces don't make it another address.
+        for (const char* email : {"victim@example.com", " Victim@Example.com "}) {
+            crow::response resp =
+                PostRegister(endpointHelper, AccountBody(email), "203.0.113.9");
+            EXPECT_EQ(resp.code, 429) << email;
+            EXPECT_EQ(Json::Value::FromText(resp.body)["type"].Get<std::string>(),
+                      ErrorCodes::kTooManyAttempts);
+        }
+        EXPECT_FALSE(HasAccount(transaction, testDb, "victim@example.com"));
+        EXPECT_TRUE(endpointHelper.GetMailHelper()->GetMessages().empty());
+    });
+}
+
+TEST(RegisterTest, TheRefusalIsTheSameForAKnownAddressAndAnUnknownOne) {
+    TestDatabaseUtil testDb;
+    testDb.RunInTransaction("RegisterSameRefusal", [&](Transaction& transaction) {
+        EndpointTestHelper endpointHelper(transaction, testDb);
+        Auth::PersonHelper(testDb.GetDatabaseHelper()).CreateFullyValidatedUser(
+            transaction, Auth::PersonInfo{"known@example.com", "Known", "Person"}, "pw");
+        AddRequests(transaction, testDb, 5, "known@example.com", "");
+        AddRequests(transaction, testDb, 5, "unknown@example.com", "");
+
+        crow::response known = PostRegister(endpointHelper, AccountBody("known@example.com"));
+        crow::response unknown = PostRegister(endpointHelper, AccountBody("unknown@example.com"));
+        EXPECT_EQ(known.code, 429);
+        EXPECT_EQ(known.code, unknown.code);
+        EXPECT_EQ(known.body, unknown.body);
+        EXPECT_TRUE(endpointHelper.GetMailHelper()->GetMessages().empty());
+
+        // And it is the password reset's own answer.
+        TableHelpers::LoginAttempts attempts(testDb.GetDatabaseHelper());
+        for (int i = 0; i < 5; ++i) {
+            attempts.RecordAttempt(transaction, "known@example.com", "",
+                DbSchema::kLoginAttemptsKindPasswordResetRequest, /*success=*/true);
+        }
+        crow::response reset = PostRegister(
+            endpointHelper, AccountBody("known@example.com"), "", "/api/forgot_password");
+        EXPECT_EQ(reset.code, known.code);
+        EXPECT_EQ(reset.body, known.body);
+    });
+}
+
+// The request for an address that has an account fails in the database, and
+// that failure takes its transaction with it. It must have been counted by then.
+TEST(RegisterTest, ARequestThatFailsCountsTowardsTheLimit) {
+    TestDatabaseUtil testDb;
+    testDb.RunInTransaction("RegisterCountsFailures", [&](Transaction& transaction) {
+        EndpointTestHelper endpointHelper(transaction, testDb);
+        Json::Value noPassword(Json::JsonObject{
+            {"first_name", Json::Value("Alice")},
+            {"last_name", Json::Value("Smith")},
+            {"email", Json::Value("alice@example.com")},
+        });
+        for (int i = 0; i < 5; ++i) {
+            EXPECT_EQ(PostRegister(endpointHelper, noPassword.ToString()).code, 400) << i;
+        }
+        EXPECT_EQ(PostRegister(endpointHelper, AccountBody("alice@example.com")).code, 429);
+        EXPECT_TRUE(endpointHelper.GetMailHelper()->GetMessages().empty());
+    });
+}
+
+TEST(RegisterTest, AfterTheWindowTheAddressCanRegister) {
+    TestDatabaseUtil testDb;
+    testDb.RunInTransaction("RegisterWindowPasses", [&](Transaction& transaction) {
+        EndpointTestHelper endpointHelper(transaction, testDb);
+        AddRequests(transaction, testDb, 5, "alice@example.com", "10.0.0.1");
+        EXPECT_EQ(PostRegister(endpointHelper, AccountBody("alice@example.com")).code, 429);
+        // Just over the hour the password reset counts over.
+        transaction.RunSqlStatement(
+            "UPDATE login_attempts SET attempted_at = attempted_at - 3601000000 "
+            "WHERE kind = 'register'");
+        EXPECT_EQ(PostRegister(endpointHelper, AccountBody("alice@example.com")).code, 200);
+    });
+}
+
+TEST(RegisterTest, AnEmptyBodyIsAnswered) {
+    TestDatabaseUtil testDb;
+    testDb.RunInTransaction("RegisterEmptyBody", [&](Transaction& transaction) {
+        EndpointTestHelper endpointHelper(transaction, testDb);
+        crow::response resp = PostRegister(endpointHelper, "");
+        EXPECT_EQ(resp.code, 400);
+        EXPECT_TRUE(resp.is_completed());
+    });
+}
+
+}  // namespace
+}  // namespace Endpoints

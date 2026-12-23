@@ -145,6 +145,10 @@ inline constexpr std::string_view kAuthPasswordResetMaxRequestsPerEmailPerWindow
 inline constexpr std::string_view kAuthPasswordResetMaxRequestsPerIpPerWindowValue = "20";
 inline constexpr std::string_view kAuthPasswordResetRequestWindowInMicrosValue = "3600000000";
 inline constexpr std::string_view kAuthPasswordResetMaxFailuresPerIpPerWindowValue = "30";
+// New accounts: 30 per IP, more than password resets get, so people signing up
+// together on one venue's Wi-Fi aren't turned away.
+inline constexpr std::string_view kAuthRegisterMaxRequestsPerEmailPerWindowValue = "5";
+inline constexpr std::string_view kAuthRegisterMaxRequestsPerIpPerWindowValue = "30";
 inline constexpr std::string_view kAuthPasswordResetFailureWindowInMicrosValue = "900000000";
 
 // Phase 9.2 of the security review: digest delivery for admin_alerts.
@@ -221,6 +225,8 @@ void FillInSecretsStringView(std::function<void(std::string_view, std::string_vi
     addSecret(kAuthPasswordResetMaxRequestsPerEmailPerWindow, kAuthPasswordResetMaxRequestsPerEmailPerWindowValue);
     addSecret(kAuthPasswordResetMaxRequestsPerIpPerWindow, kAuthPasswordResetMaxRequestsPerIpPerWindowValue);
     addSecret(kAuthPasswordResetRequestWindowInMicros, kAuthPasswordResetRequestWindowInMicrosValue);
+    addSecret(kAuthRegisterMaxRequestsPerEmailPerWindow, kAuthRegisterMaxRequestsPerEmailPerWindowValue);
+    addSecret(kAuthRegisterMaxRequestsPerIpPerWindow, kAuthRegisterMaxRequestsPerIpPerWindowValue);
     addSecret(kAuthPasswordResetMaxFailuresPerIpPerWindow, kAuthPasswordResetMaxFailuresPerIpPerWindowValue);
     addSecret(kAuthPasswordResetFailureWindowInMicros, kAuthPasswordResetFailureWindowInMicrosValue);
     addSecret(kAdminAlertsRecipient, kAdminAlertsRecipientValue);

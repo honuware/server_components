@@ -164,6 +164,11 @@ inline constexpr std::string_view kAuthPasswordResetTtlMinutes = "auth_password_
 inline constexpr std::string_view kAuthPasswordResetMaxRequestsPerEmailPerWindow = "auth_password_reset_max_requests_per_email";
 inline constexpr std::string_view kAuthPasswordResetMaxRequestsPerIpPerWindow = "auth_password_reset_max_requests_per_ip";
 inline constexpr std::string_view kAuthPasswordResetRequestWindowInMicros = "auth_password_reset_request_window_in_micros";
+// New accounts (/api/register), over the same window. Each one sends an email
+// to whatever address it is given, so every request counts here too, whether or
+// not it made an account.
+inline constexpr std::string_view kAuthRegisterMaxRequestsPerEmailPerWindow = "auth_register_max_requests_per_email";
+inline constexpr std::string_view kAuthRegisterMaxRequestsPerIpPerWindow = "auth_register_max_requests_per_ip";
 // Using a link: failures per IP only, like verify — the caller has no
 // confirmed email.
 inline constexpr std::string_view kAuthPasswordResetMaxFailuresPerIpPerWindow = "auth_password_reset_max_failures_per_ip";

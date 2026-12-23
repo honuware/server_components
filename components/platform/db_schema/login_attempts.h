@@ -29,7 +29,7 @@ namespace DbSchema {
 	// people.created_at, sessions.created_at, etc.).
 	inline constexpr std::string_view kLoginAttemptsAttemptedAt = "attempted_at";
 	inline constexpr std::string_view kLoginAttemptsSuccess = "success";
-	// One of "login", "verify", "remember" — see Phase 5.6.
+	// Which bucket the attempt counts in: one of the kinds below.
 	inline constexpr std::string_view kLoginAttemptsKind = "kind";
 
 	// Kind values used by the gate / recorder. Keeping these as
@@ -45,6 +45,9 @@ namespace DbSchema {
 	// when it fails, per IP, as verify does.
 	inline constexpr std::string_view kLoginAttemptsKindPasswordResetRequest = "password_reset_request";
 	inline constexpr std::string_view kLoginAttemptsKindPasswordReset = "password_reset";
+	// A new account asked for. Every request counts, whether or not it made
+	// one, against the per-email and per-IP caps on /api/register.
+	inline constexpr std::string_view kLoginAttemptsKindRegister = "register";
 
 	void MakeLoginAttemptsTable(DatabaseInfo databaseInfo);
 

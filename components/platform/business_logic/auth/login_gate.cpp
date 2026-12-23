@@ -1,6 +1,8 @@
 #include "login_gate.h"
 
+#include <charconv>
 #include <stdexcept>
+#include <system_error>
 
 #include "db_schema/login_attempts.h"
 #include "db_schema/people.h"
@@ -26,6 +28,8 @@ constexpr int64_t kDefaultRememberFailureWindowMicros = 900LL * 1000000LL;
 constexpr int64_t kDefaultPasswordResetMaxRequestsPerEmail = 5;
 constexpr int64_t kDefaultPasswordResetMaxRequestsPerIp = 20;
 constexpr int64_t kDefaultPasswordResetRequestWindowMicros = 3600LL * 1000000LL;  // 1 hour
+constexpr int64_t kDefaultRegisterMaxRequestsPerEmail = 5;
+constexpr int64_t kDefaultRegisterMaxRequestsPerIp = 30;
 constexpr int64_t kDefaultPasswordResetMaxFailuresPerIp = 30;
 constexpr int64_t kDefaultPasswordResetFailureWindowMicros = 900LL * 1000000LL;
 
@@ -47,6 +51,20 @@ int64_t LoginGate::LookupInt64Secret(
     } catch (...) {
         return fallback;
     }
+}
+
+int64_t LoginGate::LookupPositiveInt64Secret(
+    Transaction& transaction,
+    Secrets::SecretsHelperPtr secrets,
+    std::string_view key,
+    int64_t fallback) {
+    if (!secrets) return fallback;
+    const std::string text = secrets->LookupSecret(transaction, key);
+    int64_t value = 0;
+    const char* end = text.data() + text.size();
+    const auto [parsedTo, error] = std::from_chars(text.data(), end, value);
+    if (error != std::errc() || parsedTo != end || value <= 0) return fallback;
+    return value;
 }
 
 LoginGateResult LoginGate::CheckBeforeLogin(
@@ -217,6 +235,40 @@ LoginGateResult LoginGate::CheckBeforeForgotPassword(
         if (ipRequests >= ipThreshold) {
             return LoginGateResult::RateLimitedIp;
         }
+    }
+    return LoginGateResult::Allow;
+}
+
+LoginGateResult LoginGate::CheckBeforeRegister(
+    Transaction& transaction,
+    Secrets::SecretsHelperPtr secrets,
+    std::string_view email,
+    std::string_view ip) {
+    const int64_t windowMicros = LookupPositiveInt64Secret(
+        transaction, secrets,
+        Secrets::kAuthPasswordResetRequestWindowInMicros,
+        kDefaultPasswordResetRequestWindowMicros);
+    const int64_t emailThreshold = LookupPositiveInt64Secret(
+        transaction, secrets,
+        Secrets::kAuthRegisterMaxRequestsPerEmailPerWindow,
+        kDefaultRegisterMaxRequestsPerEmail);
+    const int64_t ipThreshold = LookupPositiveInt64Secret(
+        transaction, secrets,
+        Secrets::kAuthRegisterMaxRequestsPerIpPerWindow,
+        kDefaultRegisterMaxRequestsPerIp);
+
+    TableHelpers::LoginAttempts attempts(databaseHelper_);
+    if (!email.empty() &&
+        attempts.RecentAttemptCountForEmail(
+            transaction, email, DbSchema::kLoginAttemptsKindRegister,
+            windowMicros) >= emailThreshold) {
+        return LoginGateResult::RateLimitedEmail;
+    }
+    if (!ip.empty() &&
+        attempts.RecentAttemptCountForIp(
+            transaction, ip, DbSchema::kLoginAttemptsKindRegister,
+            windowMicros) >= ipThreshold) {
+        return LoginGateResult::RateLimitedIp;
     }
     return LoginGateResult::Allow;
 }

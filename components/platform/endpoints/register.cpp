@@ -2,8 +2,12 @@
 
 #include "endpoints/endpoint_auth_helper.h"
 #include "endpoints/registration_hooks.h"
+#include "business_logic/auth/login_gate.h"
 #include "business_logic/auth/person.h"
+#include "business_logic/auth/proxy_trust.h"
+#include "db_schema/login_attempts.h"
 #include "db_schema/people.h"
+#include "sql_util/table_helpers/login_attempts.h"
 #include "sql_util/table_helpers/people.h"
 #include "util/error_response.h"
 #include "util/json_value.h"
@@ -24,9 +28,9 @@ void HandlePost(WebApp* webApp, const crow::request& req, crow::response& resp) 
         endpointAuthHelper.Initialize();
         if (req.body.empty()) {
             resp = ErrorResponse::BadRequest("Request body required");
-            return;
+        } else {
+            Register(endpointAuthHelper, req, resp, Json::Value::FromText(req.body));
         }
-        Register(endpointAuthHelper, req, resp, Json::Value::FromText(req.body));
     }
     catch (std::exception& e) {
         resp = ErrorResponse::ValidationError(e.what());
@@ -45,13 +49,51 @@ public:
     }
 } g_setupRouting;
 
+// True when this request is within the limits, and then counts it. In a
+// transaction of its own, committed before the account is made: a request that
+// goes on to fail (the address already has an account, say) must count too, or
+// the limit itself would tell the two kinds of address apart.
+bool CountTowardsTheLimit(
+    EndpointAuthHelper& endpointAuthHelper,
+    const crow::request& req,
+    const Json::Value& message) {
+    const Json::Value* emailValue = nullptr;
+    // As the account's address is stored, so spaces around it don't make it a
+    // different one here. Empty when there is none: only the IP counts then.
+    const std::string email =
+        message.HasChild("email", &emailValue) && emailValue->Is<std::string>()
+            ? TableHelpers::NormalizePersonEmail(emailValue->Get<std::string>())
+            : std::string();
+    const std::string clientIp = Auth::ResolveClientIp(req);
+
+    bool allowed = false;
+    endpointAuthHelper.GetTransactionProvider()->RunInTransaction(
+        [&](Transaction& transaction) {
+            Auth::LoginGate gate(endpointAuthHelper.GetDatabaseHelper());
+            allowed = gate.CheckBeforeRegister(
+                transaction, endpointAuthHelper.GetSecretsHelper(),
+                email, clientIp) == Auth::LoginGateResult::Allow;
+            if (allowed) {
+                TableHelpers::LoginAttempts attempts(endpointAuthHelper.GetDatabaseHelper());
+                attempts.RecordAttempt(
+                    transaction, email, clientIp,
+                    DbSchema::kLoginAttemptsKindRegister, /*success=*/true);
+            }
+        });
+    return allowed;
+}
+
 }  // namespace
 
 void Register(
     EndpointAuthHelper& endpointAuthHelper,
-    const crow::request&,
+    const crow::request& req,
     crow::response& resp,
     const Json::Value& message) {
+    if (!CountTowardsTheLimit(endpointAuthHelper, req, message)) {
+        resp = ErrorResponse::TooManyAttempts();
+        return;
+    }
     if (!message.HasChildren()) {
         resp = ErrorResponse::ValidationError("Request body required");
         return;
