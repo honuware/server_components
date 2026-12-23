@@ -23,7 +23,18 @@ namespace ImageResize {
         unsigned char blue = 255;
     };
 
+    // The image's size, read from the file's header alone: no pixel is decoded
+    // and nothing is allocated for one. A file of a few KB can declare a size
+    // that would take gigabytes to decode, so an upload is measured with this
+    // before anything decodes it. Throws std::runtime_error (or the decoder's
+    // own std::exception) when the header can't be read. A good header says
+    // nothing about the pixels after it: see RequireDecodableImage.
     ImageDimensions GetImageDimensions(const std::vector<char>& srcImage, ImageType imageType);
+
+    // Decodes the whole image and throws a std::exception if it can't be. It
+    // takes width x height x 3 bytes, so check GetImageDimensions first.
+    void RequireDecodableImage(const std::vector<char>& srcImage, ImageType imageType);
+
     std::vector<char> ResizeImage(const std::vector<char>& srcImage, int width, int height, ImageType imageType);
 
     // A `size` x `size` opaque PNG holding the image, scaled to fit with its

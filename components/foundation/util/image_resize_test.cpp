@@ -1,9 +1,11 @@
 #include "image_resize.h"
+#include "image_resize_test_util.h"
 
 #include <gtest/gtest.h>
 #include <gmock/gmock.h>
 
 #include <boost/gil.hpp>
+#include <boost/gil/extension/io/bmp.hpp>
 #include <boost/gil/extension/io/jpeg.hpp>
 #include <boost/gil/extension/io/png.hpp>
 #include <boost/gil/extension/numeric/sampler.hpp>
@@ -14,6 +16,7 @@
 
 #include <png.h>
 
+#include <algorithm>
 #include <cstring>
 #include <sstream>
 #include <stdexcept>
@@ -126,6 +129,114 @@ namespace ImageResize {
             auto dims = GetImageDimensions(vec, IMAGE_TYPE_JPEG);
             EXPECT_EQ(dims.width, 128);
             EXPECT_EQ(dims.height, 96);
+        }
+
+        // The size comes from the header: these files have no pixels to decode,
+        // and decoding a real one of 20000 x 20000 would take 1.2 GB.
+        TEST(ImageResizeTest, GetImageDimensionsReadsAPngsHeaderWithoutItsPixels)
+        {
+            auto dims = GetImageDimensions(
+                ImageResize::Test::MakePngWithoutPixels(20000, 20000), IMAGE_TYPE_PNG);
+            EXPECT_EQ(dims.width, 20000);
+            EXPECT_EQ(dims.height, 20000);
+
+            // Over the million pixels a side that libpng will read.
+            dims = GetImageDimensions(
+                ImageResize::Test::MakePngWithoutPixels(2147483647, 2000000), IMAGE_TYPE_PNG);
+            EXPECT_EQ(dims.width, 2147483647);
+            EXPECT_EQ(dims.height, 2000000);
+        }
+
+        TEST(ImageResizeTest, GetImageDimensionsReadsAJpegsHeaderWithoutItsPixels)
+        {
+            boost::gil::rgb8_image_t img(16, 16);
+            MakeRedGreenImage(img);
+            std::string jpeg;
+            for (char byte : ImageToArray(img)) {
+                jpeg.push_back(byte);
+            }
+            // The frame header: FF C0, its length (2 bytes), the bit depth (1),
+            // then the height and the width, two bytes each.
+            const size_t frame = jpeg.find("\xff\xc0");
+            ASSERT_NE(frame, std::string::npos);
+            jpeg.replace(frame + 5, 4, std::string("\xc3\x50\x9c\x40", 4));
+            // The scan header, FF DA and 12 bytes for three colours, is where
+            // the pixels start. Keep it, and none of them.
+            const size_t scan = jpeg.find("\xff\xda");
+            ASSERT_NE(scan, std::string::npos);
+            jpeg.resize(scan + 14);
+
+            const auto dims = GetImageDimensions(
+                std::vector<char>(jpeg.begin(), jpeg.end()), IMAGE_TYPE_JPEG);
+            EXPECT_EQ(dims.width, 40000);
+            EXPECT_EQ(dims.height, 50000);
+        }
+
+        TEST(ImageResizeTest, GetImageDimensionsReadsABmpsHeaderWithoutItsPixels)
+        {
+            boost::gil::rgb8_image_t img(12, 7);
+            MakeRedGreenImage(img);
+            std::vector<char> bmp;
+            {
+                VectorSink sink(bmp);
+                VectorStream stream(sink);
+                boost::gil::write_view(
+                    stream, boost::gil::const_view(img), boost::gil::bmp_tag());
+            }
+            constexpr size_t kHeaderSize = 54;
+            ASSERT_GT(bmp.size(), kHeaderSize);
+            bmp.resize(kHeaderSize);
+
+            auto dims = GetImageDimensions(bmp, IMAGE_TYPE_BMP);
+            EXPECT_EQ(dims.width, 12);
+            EXPECT_EQ(dims.height, 7);
+
+            // A negative height means the rows run from the top down.
+            const std::string minusSeven("\xf9\xff\xff\xff", 4);
+            std::copy(minusSeven.begin(), minusSeven.end(), bmp.begin() + 22);
+            dims = GetImageDimensions(bmp, IMAGE_TYPE_BMP);
+            EXPECT_EQ(dims.width, 12);
+            EXPECT_EQ(dims.height, 7);
+
+            // A negative width means nothing.
+            std::copy(minusSeven.begin(), minusSeven.end(), bmp.begin() + 18);
+            EXPECT_THROW(GetImageDimensions(bmp, IMAGE_TYPE_BMP), std::exception);
+        }
+
+        TEST(ImageResizeTest, GetImageDimensionsRefusesAFileWithNoReadableHeader)
+        {
+            const std::vector<char> notAnImage = { 'n', 'o', 'p', 'e' };
+            EXPECT_THROW(GetImageDimensions(notAnImage, IMAGE_TYPE_PNG), std::exception);
+            EXPECT_THROW(GetImageDimensions(notAnImage, IMAGE_TYPE_JPEG), std::exception);
+            EXPECT_THROW(GetImageDimensions(notAnImage, IMAGE_TYPE_BMP), std::exception);
+
+            // Long enough to hold a BMP's header, but another format's.
+            EXPECT_THROW(
+                GetImageDimensions(ImageResize::Test::MakePngWithoutPixels(64, 64), IMAGE_TYPE_BMP),
+                std::exception);
+
+            // Cut off in the middle of the height.
+            std::vector<char> cutOff = ImageResize::Test::MakePngWithoutPixels(64, 64);
+            cutOff.resize(22);
+            EXPECT_THROW(GetImageDimensions(cutOff, IMAGE_TYPE_PNG), std::exception);
+
+            // Sizes the PNG format doesn't allow.
+            EXPECT_THROW(
+                GetImageDimensions(ImageResize::Test::MakePngWithoutPixels(0, 64), IMAGE_TYPE_PNG),
+                std::exception);
+            EXPECT_THROW(
+                GetImageDimensions(ImageResize::Test::MakePngWithoutPixels(64, 2147483648u), IMAGE_TYPE_PNG),
+                std::exception);
+        }
+
+        TEST(ImageResizeTest, RequireDecodableImageThrowsWhenThePixelsAreMissing)
+        {
+            boost::gil::rgb8_image_t img(16, 16);
+            MakeRedGreenImage(img);
+            EXPECT_NO_THROW(RequireDecodableImage(ImageToArray(img), IMAGE_TYPE_JPEG));
+            EXPECT_THROW(
+                RequireDecodableImage(ImageResize::Test::MakePngWithoutPixels(16, 16), IMAGE_TYPE_PNG),
+                std::exception);
         }
 
         // ---- PNG transparency ----

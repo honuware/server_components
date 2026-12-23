@@ -40,6 +40,14 @@ target_sources(honuware_foundation
     thread_pool.cpp
 )
 
+# Makes the crafted image files the upload tests send. In honuware_testing, as
+# the HTTP client's test double is, so the tests of every layer can use it.
+target_sources(honuware_testing
+    PRIVATE
+    image_resize_test_util.h
+    image_resize_test_util.cpp
+)
+
 target_sources(${HONUWARE_TESTS_TARGET}
     PUBLIC
     bind_address_test.cpp
@@ -53,6 +61,7 @@ target_sources(${HONUWARE_TESTS_TARGET}
     error_response_test.cpp
     ical_generator_test.cpp
     image_resize_test.cpp
+    image_resize_test_util_test.cpp
     json_util_test.cpp
     json_value_test.cpp
     json_value_property_test.cpp

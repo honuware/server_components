@@ -14,7 +14,9 @@
 
 #include <algorithm>
 #include <cmath>
+#include <cstdint>
 #include <cstring>
+#include <limits>
 #include <stdexcept>
 #include <string>
 
@@ -113,6 +115,53 @@ namespace ImageResize {
             }
         }
 
+        // The size a PNG declares, from its first 24 bytes: the signature, then
+        // the IHDR chunk's length and name, then the width and the height, each
+        // four bytes with the highest first. IHDR is always the first chunk.
+        //
+        // Not asked of libpng, which refuses a side over a million pixels with
+        // an error instead of saying what the size is. The caller has to know
+        // it, to tell a person their image is too large.
+        ImageDimensions ReadPngDimensions(const std::vector<char>& srcImage) {
+            constexpr unsigned char kStart[] = {
+                0x89, 'P', 'N', 'G', '\r', '\n', 0x1a, '\n', 0, 0, 0, 13, 'I', 'H', 'D', 'R' };
+            constexpr size_t kWidthOffset = sizeof(kStart);
+            constexpr size_t kHeightOffset = kWidthOffset + 4;
+            if (srcImage.size() < kHeightOffset + 4
+                || std::memcmp(srcImage.data(), kStart, sizeof(kStart)) != 0) {
+                throw std::runtime_error("Not a readable PNG: it has no PNG header");
+            }
+            const auto readSide = [&](size_t offset) {
+                uint32_t side = 0;
+                for (size_t i = 0; i < 4; ++i) {
+                    side = (side << 8) | static_cast<unsigned char>(srcImage[offset + i]);
+                }
+                // The PNG format allows no side of 0, or over 2^31 - 1.
+                if (side == 0
+                    || side > static_cast<uint32_t>(std::numeric_limits<int32_t>::max())) {
+                    throw std::runtime_error("Not a readable PNG: its size is not valid");
+                }
+                return static_cast<int>(side);
+            };
+            return { readSide(kWidthOffset), readSide(kHeightOffset) };
+        }
+
+        // The size a JPEG or BMP declares. read_image_info stops at the header.
+        template <typename FormatTag>
+        ImageDimensions ReadHeaderDimensions(
+            const std::vector<char>& srcImage, const FormatTag& formatTag) {
+            ArraySource source(srcImage.data(), srcImage.size());
+            ArrayStream inputStream(source);
+            const auto header = boost::gil::read_image_info(inputStream, formatTag);
+            const ImageDimensions dimensions{
+                static_cast<int>(header._info._width),
+                static_cast<int>(header._info._height) };
+            if (dimensions.width < 1 || dimensions.height < 1) {
+                throw std::runtime_error("Not a readable image: its size is not valid");
+            }
+            return dimensions;
+        }
+
         template <typename Device, typename View>
         void WriteView(Device& device, View& view, ImageType imageType) {
             switch (imageType) {
@@ -132,12 +181,30 @@ namespace ImageResize {
 
     ImageDimensions GetImageDimensions(
         const std::vector<char>& srcImage, ImageType imageType) {
+        switch (imageType) {
+        case IMAGE_TYPE_BMP: {
+            // GIL's reader checks neither of these: it takes bytes that aren't
+            // a BMP, and reads on past the end of a short file. The width and
+            // height end at byte 26.
+            constexpr size_t kSizeEnd = 26;
+            if (srcImage.size() < kSizeEnd || srcImage[0] != 'B' || srcImage[1] != 'M') {
+                throw std::runtime_error("Not a readable BMP: it has no BMP header");
+            }
+            return ReadHeaderDimensions(srcImage, boost::gil::bmp_tag());
+        }
+        case IMAGE_TYPE_JPEG:
+            return ReadHeaderDimensions(srcImage, boost::gil::jpeg_tag());
+        case IMAGE_TYPE_PNG:
+            return ReadPngDimensions(srcImage);
+        }
+        throw std::invalid_argument("Unknown image type");
+    }
+
+    void RequireDecodableImage(const std::vector<char>& srcImage, ImageType imageType) {
         boost::gil::rgb8_image_t img;
         ArraySource source(srcImage.data(), srcImage.size());
         ArrayStream inputStream(source);
         ReadImage(inputStream, img, imageType);
-        return { static_cast<int>(img.width()),
-                 static_cast<int>(img.height()) };
     }
 
     std::vector<char> ResizeImage(
