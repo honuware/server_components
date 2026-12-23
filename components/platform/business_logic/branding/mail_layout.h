@@ -25,8 +25,7 @@ class SecretsHelper;
 // A template puts `{mail_base_styles}` at the top of its <style> block (body,
 // the neutral header band, the content panel, the footer and `.muted`), and
 // names a theme colour as `{mail_surface_tint}`, `{mail_border}` and so on in
-// its own rules. AddMailLookParams fills them, in the same FormatString call
-// as the template's data.
+// its own rules. FormatMailBody fills them, with the template's data.
 //
 // Status colours stay in the templates — a cancellation's red header, a
 // reminder's blue panel. They say what kind of email it is, not whose studio
@@ -88,5 +87,16 @@ std::string MailBaseStyles(const MailLook& look);
 // Adds `mail_base_styles` and one `mail_*` parameter per colour to a
 // template's parameters.
 void AddMailLookParams(const MailLook& look, KeyValueTable& params);
+
+// An HTML email body from its template: `params` and the look's values filled
+// in with FormatHtml (util/html_escape.h), and the line endings mailio needs.
+// Every value is escaped, so a name or note someone typed shows as typed. The
+// look's styles and font are the server's own CSS and go in as they are; name
+// in `rawKeys` any other piece of HTML the server built (rows, a footer).
+std::string FormatMailBody(
+    std::string_view bodyTemplate,
+    KeyValueTable params,
+    const MailLook& look,
+    const StringViewArray& rawKeys = {});
 
 }  // namespace Mail

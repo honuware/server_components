@@ -90,6 +90,7 @@ TEST(StandInSignInEndpointTest, TheSignInPageKeepsTheRequestInHiddenFieldsAndEsc
         EXPECT_THAT(resp.body, HasSubstr("name=\"client_id\" value=\"client-1\""));
         EXPECT_THAT(resp.body, HasSubstr("action=\"/api/stand_in_idp/microsoft/complete\""));
         EXPECT_THAT(resp.body, Not(HasSubstr("<script>")));
+        EXPECT_THAT(resp.body, HasSubstr("&quot;&gt;&lt;script&gt;alert(1)&lt;/script&gt;"));
     });
 }
 

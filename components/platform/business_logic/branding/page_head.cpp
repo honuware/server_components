@@ -28,22 +28,6 @@ void AddMeta(std::string& html, std::string_view attribute, std::string_view nam
 
 }  // namespace
 
-std::string EscapeHtml(std::string_view text) {
-    std::string escaped;
-    escaped.reserve(text.size());
-    for (char c : text) {
-        switch (c) {
-            case '&': escaped += "&amp;"; break;
-            case '<': escaped += "&lt;"; break;
-            case '>': escaped += "&gt;"; break;
-            case '"': escaped += "&quot;"; break;
-            case '\'': escaped += "&#39;"; break;
-            default: escaped += c; break;
-        }
-    }
-    return escaped;
-}
-
 std::size_t CountSiteHeadBlocks(std::string_view shell) {
     std::size_t count = 0;
     std::size_t from = 0;

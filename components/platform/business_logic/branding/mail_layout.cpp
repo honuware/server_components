@@ -6,6 +6,7 @@
 
 #include "business_logic/branding/site_theme_tokens.h"
 #include "sql_util/database_access/transaction.h"
+#include "util/html_escape.h"
 #include "util/secrets/secrets_helper.h"
 
 namespace Mail {
@@ -192,6 +193,19 @@ void AddMailLookParams(const MailLook& look, KeyValueTable& params) {
     params["mail_border"] = look.border;
     params["mail_header_background"] = look.headerBackground;
     params["mail_header_text"] = look.headerText;
+}
+
+std::string FormatMailBody(
+    std::string_view bodyTemplate,
+    KeyValueTable params,
+    const MailLook& look,
+    const StringViewArray& rawKeys /* = {} */) {
+    AddMailLookParams(look, params);
+    // A quoted font name ('Open Sans') must keep its quotes: a <style> block
+    // is CSS, where &#39; means nothing.
+    StringViewArray allRawKeys = { "mail_base_styles", "mail_font_family" };
+    allRawKeys.insert(allRawKeys.end(), rawKeys.begin(), rawKeys.end());
+    return NormalizeCrLf(FormatHtml(bodyTemplate, params, allRawKeys));
 }
 
 }  // namespace Mail

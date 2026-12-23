@@ -10,6 +10,7 @@
 #include "business_logic/branding/site_font_inventory.h"
 #include "sql_util/database_access/database_helper.h"
 #include "sql_util/database_access/transaction.h"
+#include "util/html_escape.h"
 #include "util/json_value.h"
 
 namespace Branding {
@@ -30,10 +31,10 @@ namespace Branding {
 inline constexpr std::string_view kSiteHeadStart = "<!-- site-head -->";
 inline constexpr std::string_view kSiteHeadEnd = "<!-- /site-head -->";
 
-// Escapes the five characters that matter in HTML text and attribute values
-// (& < > " '). Every value the server puts in the page goes through this:
-// a class name is studio data, and studio data must never become markup.
-std::string EscapeHtml(std::string_view text);
+// Every value the server puts in the page goes through this: a class name is
+// studio data, and studio data must never become markup. It is foundation's
+// EscapeHtml (util/html_escape.h), under the name the page's callers use.
+using ::EscapeHtml;
 
 // How many complete marked blocks `shell` holds. A usable shell has exactly one.
 std::size_t CountSiteHeadBlocks(std::string_view shell);
