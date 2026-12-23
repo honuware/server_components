@@ -21,7 +21,8 @@ namespace Assistant {
 
 // ---- The system blocks ----
 
-// The first one: what the assistant does and doesn't do.
+// The first one: what the assistant does and doesn't do, on any site. It names no
+// tool but the platform's own.
 std::string RulesText(std::string_view studioName);
 
 // The blocks as one JSON text, to keep with the conversation, and back again. The

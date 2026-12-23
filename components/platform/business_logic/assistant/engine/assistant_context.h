@@ -49,7 +49,8 @@ public:
     // An IANA name, such as "America/Los_Angeles".
     virtual std::string StudioTimeZone(const Studio& studio) = 0;
     // The second system block: studio facts, words, how things work, guides and
-    // the site map, for this person's permissions. Everyone with the same
+    // the site map, for this person's permissions, and which of the site's own
+    // tools to use for what: the platform's rules name none of them. Everyone with the same
     // permissions shares it (and its cache), so nothing about the person goes
     // in it.
     virtual std::string KnowledgeText(const Studio& studio, const AssistantPerson& person) = 0;
