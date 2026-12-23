@@ -48,7 +48,7 @@ int64_t SignIn(
 
 crow::response Post(
     EndpointTestHelper& endpointHelper, const std::string& url, Json::JsonObject body,
-    const std::string& userAgent = "") {
+    const std::string& userAgent = "", const std::string& ip = "") {
     crow::request req;
     req.method = crow::HTTPMethod::Post;
     req.url = url;
@@ -56,6 +56,7 @@ crow::response Post(
     if (!userAgent.empty()) {
         req.add_header("User-Agent", userAgent);
     }
+    req.remote_ip_address = ip;
     crow::response resp;
     endpointHelper.GetWebApp().GetApp().handle_full(req, resp);
     // The confirmation mail is queued on the ThreadPool.
@@ -201,6 +202,11 @@ TEST(SetUserInfoTest, ANewEmailWithoutTheRightCurrentPasswordIsRefused) {
         EXPECT_EQ(after.email, "info_user@example.com");
         EXPECT_EQ(after.firstName, "First") << "a refused change changes nothing";
         EXPECT_TRUE(endpointHelper.GetMailHelper()->GetMessages().empty());
+        EXPECT_EQ(transaction.RunSqlStatementReturningOneValue(
+                      "SELECT COUNT(*) FROM auth_events WHERE kind = $1 AND person_id = $2",
+                      std::string(DbSchema::kAuthEventsKindLoginFailure),
+                      std::to_string(personId)), "1")
+            << "the wrong password is a failed sign-in, the missing one is not";
     });
 
     Auth::ServerConfig::Shutdown();
@@ -234,11 +240,12 @@ TEST(SetUserInfoTest, AnEmailAnotherAccountHasIsRefused) {
 // Asks to move the account to `newEmail`, renaming it "Renamed" with it.
 crow::response AskToMove(
     EndpointTestHelper& endpointHelper, const std::string& newEmail,
-    const std::string& password, const std::string& userAgent = "") {
+    const std::string& password, const std::string& userAgent = "",
+    const std::string& ip = "") {
     return Post(endpointHelper, "/api/set_user_info", Json::JsonObject{
         { "email", newEmail },
         { "current_password", password },
-        { "first_name", std::string("Renamed") } }, userAgent);
+        { "first_name", std::string("Renamed") } }, userAgent, ip);
 }
 
 std::string TypeOf(const crow::response& resp) {
@@ -283,6 +290,30 @@ TEST(SetUserInfoTest, PastTheSignInLimitEvenTheRightPasswordIsRefused) {
         crow::response unchanged = AskToMove(endpointHelper, info.email, "");
         EXPECT_EQ(unchanged.code, 200);
         EXPECT_EQ(Lookup(transaction, testDb, personId).firstName, "Renamed");
+    });
+
+    Auth::ServerConfig::Shutdown();
+}
+
+TEST(SetUserInfoTest, GuessesCountAgainstTheAddressTheyComeFrom) {
+    Auth::ServerConfig::Shutdown();
+    Auth::ServerConfig::InitializeTestMode();
+
+    TestDatabaseUtil testDb;
+    testDb.RunInTransaction("SetUserInfoGuessesPerIp", [&](Transaction& transaction) {
+        EndpointTestHelper endpointHelper(transaction, testDb);
+        endpointHelper.GetSecretsHelper()->AddSecret(
+            transaction, Secrets::kAuthLoginMaxFailuresPerIpPerWindow, "1");
+        SignIn(transaction, testDb, endpointHelper,
+            Auth::PersonInfo{ "first@example.com", "One", "Member" }, "MyPassword!");
+        EXPECT_EQ(AskToMove(endpointHelper, "new@example.com", "guess", "", "10.0.0.1").code, 401);
+
+        // Another member, with no failures of their own.
+        SignIn(transaction, testDb, endpointHelper,
+            Auth::PersonInfo{ "second@example.com", "Two", "Member" }, "MyPassword!");
+
+        EXPECT_EQ(AskToMove(endpointHelper, "new@example.com", "MyPassword!", "", "10.0.0.1").code, 429);
+        EXPECT_EQ(AskToMove(endpointHelper, "new@example.com", "MyPassword!", "", "10.0.0.2").code, 200);
     });
 
     Auth::ServerConfig::Shutdown();

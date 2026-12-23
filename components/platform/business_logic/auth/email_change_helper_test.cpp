@@ -258,6 +258,45 @@ TEST(EmailChangeHelperTest, WrongPasswordsLockTheAccountAsAtSignIn) {
     });
 }
 
+TEST(EmailChangeHelperTest, AnAddressOverTheSignInLimitIsRefusedWhateverTheAccount) {
+    TestDatabaseUtil testDb;
+    testDb.RunInTransaction("EmailChangeIpLimit", [&](Transaction& tx) {
+        auto secrets = MakeSecrets();
+        secrets->AddSecretTest(Secrets::kAuthLoginMaxFailuresPerIpPerWindow, "1");
+        const int64_t aliceId = AddVerifiedPerson(tx, testDb, kOldEmail);
+        const int64_t bobId = AddVerifiedPerson(tx, testDb, "bob@example.com");
+        EmailChangeHelper helper(testDb.GetDatabaseHelper());
+
+        EXPECT_EQ(helper.RequestChange(tx, secrets, nullptr, aliceId, "guess", kNewEmail, "10.0.0.1"),
+                  RequestOutcome::WrongPassword);
+        EXPECT_EQ(helper.RequestChange(tx, secrets, nullptr, bobId, kPassword, kNewEmail, "10.0.0.1"),
+                  RequestOutcome::TooManyPasswordAttempts);
+        EXPECT_EQ(helper.RequestChange(tx, secrets, nullptr, bobId, kPassword, kNewEmail, "10.0.0.2"),
+                  RequestOutcome::Mailed);
+    });
+}
+
+TEST(EmailChangeHelperTest, TheRightPasswordClearsTheLockCountAsAtSignIn) {
+    TestDatabaseUtil testDb;
+    testDb.RunInTransaction("EmailChangeClearsLockCount", [&](Transaction& tx) {
+        auto secrets = MakeSecrets();
+        const int64_t personId = AddVerifiedPerson(tx, testDb, kOldEmail);
+        EmailChangeHelper helper(testDb.GetDatabaseHelper());
+        auto failedCount = [&]() {
+            return tx.RunSqlStatementReturningOneValue(
+                "SELECT failed_login_attempts FROM people WHERE id = $1",
+                std::to_string(personId));
+        };
+
+        EXPECT_EQ(helper.RequestChange(tx, secrets, nullptr, personId, "guess", kNewEmail),
+                  RequestOutcome::WrongPassword);
+        EXPECT_EQ(failedCount(), "1");
+        EXPECT_EQ(helper.RequestChange(tx, secrets, nullptr, personId, kPassword, kNewEmail),
+                  RequestOutcome::Mailed);
+        EXPECT_EQ(failedCount(), "0");
+    });
+}
+
 TEST(EmailChangeHelperTest, OnlyRequestsThatMailCountTowardsTheMailCaps) {
     TestDatabaseUtil testDb;
     testDb.RunInTransaction("EmailChangeMailCount", [&](Transaction& tx) {
