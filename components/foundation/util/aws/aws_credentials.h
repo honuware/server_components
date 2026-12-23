@@ -18,7 +18,11 @@ struct Credentials {
     std::string secretAccessKey;
     std::string sessionToken;  // empty for a long-lived key
     // Microseconds since the Unix epoch; std::nullopt for a long-lived key.
+    // Also std::nullopt for a session token from the environment or the file,
+    // which don't say when it expires.
     std::optional<int64_t> expiresAtUs;
+
+    bool operator==(const Credentials&) const = default;
 };
 
 struct CredentialsResult {
@@ -41,7 +45,9 @@ struct CredentialsResult {
 //   4. EC2 instance metadata, IMDSv2 only (AWS_EC2_METADATA_DISABLED=true skips
 //      it).
 //
-// They're kept until five minutes before they expire. Safe to share between
+// They're kept until five minutes before they expire. The credentials file doesn't
+// say when that is, so keys from it are read again at each Get(): once someone puts
+// new ones there, the next request is signed with them. Safe to share between
 // threads: one looks them up while the others wait for its answer. A refresh that
 // fails keeps the old ones while they still work.
 class CredentialChain {
@@ -72,6 +78,9 @@ private:
     Credentials FromInstance();
 
     CredentialsResult Find();
+    // Takes the file's keys if they changed; keeps the current ones if it can't be
+    // read. Never throws.
+    void ReadFileAgain();
     // The metadata service's answer to GET `path`, with a token it accepts.
     Http::HttpResponse GetMetadata(const std::string& path);
     void RefreshMetadataToken();

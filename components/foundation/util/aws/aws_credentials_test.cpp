@@ -117,6 +117,49 @@ TEST(AwsCredentialsTest, ReadsTheDefaultProfileAndANamedFile) {
     EXPECT_EQ(machine.Chain()->Get().credentials.value().accessKeyId, "OTHERID");
 }
 
+// The file doesn't say when a session token expires, so only a new look at it
+// finds the keys that replace it.
+TEST(AwsCredentialsTest, UsesNewKeysAsSoonAsTheFileHasThem) {
+    Machine machine;
+    machine.GiveFile();
+    machine.environment["AWS_PROFILE"] = "dev";
+    auto chain = machine.Chain();
+    ASSERT_EQ(chain->Get().credentials.value().accessKeyId, "DEVID");
+
+    std::string& file = machine.files["/home/me/.aws/credentials"];
+    file = "[dev]\naws_access_key_id = NEWID\naws_secret_access_key = NEWSECRET\n"
+           "aws_session_token = NEWTOKEN\n";
+    const CredentialsResult renewed = chain->Get();
+    ASSERT_TRUE(renewed.credentials) << renewed.error;
+    EXPECT_EQ(renewed.source, "shared credentials file");
+    EXPECT_EQ(renewed.credentials->accessKeyId, "NEWID");
+    EXPECT_EQ(renewed.credentials->secretAccessKey, "NEWSECRET");
+    EXPECT_EQ(renewed.credentials->sessionToken, "NEWTOKEN");
+
+    // Read while its token was still being written, then whole.
+    file = "[dev]\naws_access_key_id = THIRDID\naws_secret_access_key = THIRDSECRET\n";
+    EXPECT_EQ(chain->Get().credentials.value().sessionToken, "");
+    file += "aws_session_token = THIRDTOKEN\n";
+    EXPECT_EQ(chain->Get().credentials.value().sessionToken, "THIRDTOKEN");
+}
+
+TEST(AwsCredentialsTest, KeepsTheFilesKeysWhileItCannotBeRead) {
+    Machine machine;
+    machine.GiveFile();
+    machine.environment["AWS_PROFILE"] = "dev";
+    auto chain = machine.Chain();
+    ASSERT_TRUE(chain->Get().credentials);
+
+    for (const char* unusable : {"", "[dev]\n"}) {
+        machine.files["/home/me/.aws/credentials"] = unusable;
+        EXPECT_EQ(chain->Get().credentials.value().accessKeyId, "DEVID") << unusable;
+    }
+    machine.files.clear();
+    EXPECT_EQ(chain->Get().credentials.value().accessKeyId, "DEVID");
+    // It didn't go on to the container or the instance for someone else's keys.
+    EXPECT_EQ(machine.http->GetRequestCount(), 0u);
+}
+
 TEST(AwsCredentialsTest, ReadsContainerCredentials) {
     Machine machine;
     machine.GiveContainer();
@@ -358,14 +401,22 @@ TEST(AwsCredentialsTest, NoSecretReachesTheLog) {
         keys.Chain()->Get();
         Machine file;
         file.GiveFile();
-        file.Chain()->Get();
+        auto fileChain = file.Chain();
+        fileChain->Get();
+        // New keys in the file, then no file.
+        file.files["/home/me/.aws/credentials"] =
+            "[default]\naws_access_key_id=RENEWEDID\naws_secret_access_key=RENEWEDSECRET\n"
+            "aws_session_token=RENEWEDTOKEN\n";
+        fileChain->Get();
+        file.files.clear();
+        fileChain->Get();
     }
     const std::string log = testing::internal::GetCapturedStdout();
     EXPECT_NE(log.find("event=found source=\"EC2 instance metadata\""), std::string::npos) << log;
     EXPECT_NE(log.find("event=refresh_failed"), std::string::npos) << log;
     EXPECT_NE(log.find("event=not_found"), std::string::npos) << log;
     for (const char* secret : {"SECRET", "SESSION-", "METADATATOKEN", "ENVTOKEN", "EC2ID",
-             "ENVID", "FILEID"}) {
+             "ENVID", "FILEID", "RENEWEDID", "RENEWEDTOKEN"}) {
         // The error names the variables, which aren't secrets.
         std::string text = log;
         const std::string name = "AWS_SECRET_ACCESS_KEY";

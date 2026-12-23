@@ -22,6 +22,7 @@ constexpr int64_t kMetadataTokenSeconds = 6 * 60 * 60;
 constexpr long kLocalTimeoutMilliseconds = 1000;
 constexpr size_t kMaxLocalResponseBytes = 64 * 1024;
 
+constexpr const char* kFileSource = "shared credentials file";
 constexpr const char* kMetadataAddress = "http://169.254.169.254";
 constexpr const char* kContainerAddress = "http://169.254.170.2";
 constexpr const char* kInstanceRolePath = "/latest/meta-data/iam/security-credentials/";
@@ -131,6 +132,10 @@ CredentialsResult CredentialChain::Get() {
     std::lock_guard<std::mutex> lock(mutex_);
     const int64_t now = hooks_.nowUs();
     const bool haveCurrent = cached_.credentials.has_value();
+    if (haveCurrent && cached_.source == kFileSource) {
+        ReadFileAgain();
+        return cached_;
+    }
     const std::optional<int64_t> currentExpiry =
         haveCurrent ? cached_.credentials->expiresAtUs : std::nullopt;
     if (haveCurrent && (!currentExpiry || now < *currentExpiry - kRefreshBeforeExpiryUs)) {
@@ -157,11 +162,25 @@ CredentialsResult CredentialChain::Get() {
     return found;
 }
 
+// Only the file: while it's being rewritten, another source may hold keys for
+// something else.
+void CredentialChain::ReadFileAgain() {
+    try {
+        const Credentials read = FromFile();
+        if (read == *cached_.credentials) return;
+        cached_.credentials = read;
+        LogInfo() << "[aws_credentials] event=changed source=\"" << kFileSource << "\"\n";
+    } catch (const std::exception& error) {
+        LogWarning() << "[aws_credentials] event=refresh_failed keeping_current=true "
+                     << kFileSource << ": " << error.what() << "\n";
+    }
+}
+
 CredentialsResult CredentialChain::Find() {
     using Read = std::function<Credentials()>;
     const std::pair<const char*, Read> sources[] = {
         {"environment variables", [this] { return FromEnvironment(); }},
-        {"shared credentials file", [this] { return FromFile(); }},
+        {kFileSource, [this] { return FromFile(); }},
         {"container credentials", [this] { return FromContainer(); }},
         {"EC2 instance metadata", [this] { return FromInstance(); }},
     };
