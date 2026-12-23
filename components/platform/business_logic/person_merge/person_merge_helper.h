@@ -41,7 +41,8 @@ struct TableChange {
     // Rows deleted, by a Delete rule.
     int64_t deleted = 0;
     // Rows of the duplicate's that the kept account already had a copy of, so
-    // the kept account's copy stays and these are removed.
+    // the kept account's copy stays and these are removed (after their number
+    // is added to it, by a rule that adds up).
     int64_t droppedAsDuplicate = 0;
     // Moved rows whose flag (such as "default card") was set false because the
     // kept account has one.

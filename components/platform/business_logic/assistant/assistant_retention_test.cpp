@@ -165,7 +165,10 @@ TEST(AssistantRetentionTest, MergingTwoPeopleDeletesTheDuplicatesConversations) 
         EXPECT_EQ(CountRows(transaction, DbSchema::kAssistantMessagesTable), 1);
         EXPECT_EQ(CountRows(transaction, DbSchema::kAssistantActionsTable), 1);
         EXPECT_TRUE(notices.HasAcknowledged(transaction, kept, 2));
-        EXPECT_EQ(daily.GetCounts(transaction, kept, 200, 0).month, 2);
+        // The messages of a day both sent some are added up, so the limits still
+        // see all of them.
+        EXPECT_EQ(daily.GetCounts(transaction, kept, 100, 0).day, 2);
+        EXPECT_EQ(daily.GetCounts(transaction, kept, 200, 0).month, 3);
     });
 }
 

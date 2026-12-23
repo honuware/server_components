@@ -70,6 +70,13 @@ std::string ColumnProblem(
     std::string_view columnName,
     const std::vector<DbMeta::UniqueIndexInfo>& indexes) {
     if (rules.HasRule(tableName)) {
+        const std::string added = rules.RuleFor(tableName).addedColumn;
+        const std::vector<DbMeta::UniqueIndexInfo> onColumn = IndexesWithColumn(indexes, columnName);
+        if (!added.empty() && (onColumn.size() > 1 || (onColumn.size() == 1 && !onColumn[0].plain))) {
+            return "Table " + std::string(tableName) + " adds up " + added +
+                ", which needs a single plain unique index on " + std::string(columnName) +
+                ": fix its rule";
+        }
         return {};
     }
     for (const DbMeta::UniqueIndexInfo& index : IndexesWithColumn(indexes, columnName)) {
@@ -134,6 +141,26 @@ std::string ConflictPredicate(
         predicate += (predicate.empty() ? "" : " OR ") + exists;
     }
     return predicate;
+}
+
+// Adds each of the duplicate's rows to the kept account's row that clashes with
+// it under `index`. $1 is the kept account, $2 the duplicate.
+std::string AddUpStatement(
+    std::string_view tableName,
+    std::string_view columnName,
+    std::string_view addedColumn,
+    const DbMeta::UniqueIndexInfo& index) {
+    const std::string table = Quote(tableName);
+    const std::string person = Quote(columnName);
+    const std::string added = Quote(addedColumn);
+    std::string sql = "UPDATE " + table + " AS k SET " + added + " = k." + added + " + d." + added +
+        " FROM " + table + " AS d WHERE k." + person + " = $1::bigint AND d." + person + " = $2::bigint";
+    for (const std::string& other : index.columns) {
+        if (other != columnName) {
+            sql += " AND k." + Quote(other) + " = d." + Quote(other);
+        }
+    }
+    return sql;
 }
 
 }  // namespace
@@ -366,6 +393,15 @@ MergeResult PersonMergeHelper::Plan(
             const std::string conflict = ConflictPredicate(
                 column.tableName, column.columnName, indexes->second,
                 keptHasFlag ? std::string_view(rule.keepKeptFlagColumn) : std::string_view());
+            if (apply && !rule.addedColumn.empty()) {
+                // One at most, as ColumnProblem checked.
+                for (const DbMeta::UniqueIndexInfo& index :
+                     IndexesWithColumn(indexes->second, column.columnName)) {
+                    transaction.RunSqlStatement(
+                        AddUpStatement(column.tableName, column.columnName, rule.addedColumn, index),
+                        kept, duplicate);
+                }
+            }
             if (!conflict.empty()) {
                 if (apply) {
                     change.droppedAsDuplicate = Count(

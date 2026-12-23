@@ -24,6 +24,7 @@ TEST(PersonMergeRulesTest, EachKindOfRuleIsRememberedByTable) {
     PersonMergeRules rules;
     rules.DeleteRows("tokens")
         .MoveRowsKeepingKeptFlag("saved_cards", "is_default")
+        .MoveRowsAddingUp("daily_counts", "messages")
         .MoveRows("skills");
 
     EXPECT_EQ(rules.RuleFor("tokens").action, RowAction::Delete);
@@ -31,7 +32,10 @@ TEST(PersonMergeRulesTest, EachKindOfRuleIsRememberedByTable) {
     EXPECT_EQ(rules.RuleFor("saved_cards").keepKeptFlagColumn, "is_default");
     EXPECT_TRUE(rules.HasRule("skills"));
     EXPECT_EQ(rules.RuleFor("skills").action, RowAction::Move);
-    EXPECT_EQ(rules.Rules().size(), 3u);
+    EXPECT_TRUE(rules.RuleFor("skills").addedColumn.empty());
+    EXPECT_EQ(rules.RuleFor("daily_counts").action, RowAction::Move);
+    EXPECT_EQ(rules.RuleFor("daily_counts").addedColumn, "messages");
+    EXPECT_EQ(rules.Rules().size(), 4u);
 }
 
 TEST(PersonMergeRulesTest, ALaterRuleForTheSameTableReplacesTheEarlierOne) {
@@ -53,7 +57,9 @@ TEST(PersonMergeRulesTest, FrameworkRulesDeleteSignInStateAndConversationsAndMov
     }
     EXPECT_TRUE(rules.HasRule(DbSchema::kRoleAssignmentsTable));
     EXPECT_EQ(rules.RuleFor(DbSchema::kRoleAssignmentsTable).action, RowAction::Move);
-    EXPECT_EQ(rules.Rules().size(), 7u);
+    EXPECT_EQ(rules.RuleFor(DbSchema::kAssistantPersonUsageDailyTable).addedColumn,
+              DbSchema::kAssistantPersonUsageDailyMessages);
+    EXPECT_EQ(rules.Rules().size(), 8u);
 }
 
 TEST(PersonMergeRulesTest, AddBringsAnotherSetOfRulesInAndItsRuleWins) {

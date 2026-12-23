@@ -1,5 +1,7 @@
 #include "business_logic/person_merge/person_merge_rules.h"
 
+#include <utility>
+
 #include "db_schema/assistant_tables.h"
 #include "db_schema/device_tokens.h"
 #include "db_schema/email_verifications.h"
@@ -23,10 +25,13 @@ PersonMergeRules PersonMergeRules::Framework() {
     // kept once (the unique person-and-role constraint).
     rules.MoveRows(DbSchema::kRoleAssignmentsTable);
     // What the duplicate said to the assistant was private to that account, so it
-    // isn't shown to whoever keeps the other (Helpdesk Phase 2). Their daily
-    // counts and the notices they acknowledged have no rule, so they move.
+    // isn't shown to whoever keeps the other (Helpdesk Phase 2). The notices they
+    // acknowledged have no rule, so they move.
     rules.DeleteRows(DbSchema::kAssistantConversationsTable);
     rules.DeleteRows(DbSchema::kAssistantActionsTable);
+    // What each sent on the same day is added up: the person's limits count it all.
+    rules.MoveRowsAddingUp(
+        DbSchema::kAssistantPersonUsageDailyTable, DbSchema::kAssistantPersonUsageDailyMessages);
     return rules;
 }
 
@@ -44,6 +49,14 @@ PersonMergeRules& PersonMergeRules::MoveRowsKeepingKeptFlag(
     std::string_view tableName, std::string_view flagColumn, std::string_view ownerColumn) {
     rules_[std::string(tableName)] =
         TableRule{ RowAction::Move, std::string(flagColumn), std::string(ownerColumn) };
+    return *this;
+}
+
+PersonMergeRules& PersonMergeRules::MoveRowsAddingUp(
+    std::string_view tableName, std::string_view addedColumn) {
+    TableRule rule;
+    rule.addedColumn = std::string(addedColumn);
+    rules_[std::string(tableName)] = std::move(rule);
     return *this;
 }
 
