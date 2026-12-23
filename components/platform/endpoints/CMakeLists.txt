@@ -156,6 +156,9 @@ target_sources(honuware_platform
     assistant_service.cpp
     assistant.h
     assistant.cpp
+    # Helpdesk Phase 10: Manage > Helpdesk, and what goes to the platform team.
+    platform_requests.h
+    platform_requests.cpp
     admin_assistant_retention.h
     admin_assistant_retention.cpp
     admin_cleanup_idempotency_keys.h
@@ -246,6 +249,7 @@ target_sources(${HONUWARE_TESTS_TARGET}
     assistant_test.cpp
     assistant_live_server_test.cpp
     assistant_tables_access_test.cpp
+    platform_requests_test.cpp
     admin_cleanup_idempotency_keys_test.cpp
     admin_notify_admin_alerts_test.cpp
 )

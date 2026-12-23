@@ -163,6 +163,17 @@ const RouteCensus::MatrixRowRegistrar g_frameworkMatrixRows({
     Row("POST", "/api/assistant/actions/<int>/cancel", kAssistantOff, "Your own only."),
     Row("POST", "/api/assistant/messages/<int>/feedback", kAssistantOff, "Your own only."),
 
+    // Manage > Helpdesk, and the platform team's queue. They answer with no
+    // assistant installed. Staff may write to the platform team too, but which
+    // permissions make someone staff comes with the assistant, so here only an
+    // admin may; platform_requests_test covers staff, and the platform's own site.
+    Row("POST", "/api/assistant/platform_requests", kAdminAccess, "The studio's staff and admins."),
+    Row("GET", "/api/assistant/platform_requests", kAdminAccess, "The studio's own only."),
+    Row("GET", "/api/platform/requests", kAdminAccess, "The platform's own site only."),
+    Row("POST", "/api/platform/requests/<int>/reply", kAdminAccess, "The platform's own site only."),
+    Row("POST", "/api/platform/requests/<int>/approve", kAdminAccess, "The platform's own site only."),
+    Row("POST", "/api/platform/requests/<int>/decline", kAdminAccess, "The platform's own site only."),
+
     // The generic writes: write access to the table first, so they're sent
     // naming people, which only an admin may change.
     ProbedRow("POST", "/api/add_item", kAdminAccess, "",
