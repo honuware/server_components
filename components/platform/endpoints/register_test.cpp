@@ -3,6 +3,8 @@
 #include <gtest/gtest.h>
 #include <gmock/gmock.h>
 
+#include "business_logic/tenancy/tenant_resolver.h"
+#include "business_logic/tenancy/tenant_resources.h"
 #include "db_schema/login_attempts.h"
 #include "endpoints/endpoint_test_helper.h"
 #include "endpoints/web_app.h"
@@ -37,6 +39,41 @@ crow::response PostRegister(
     crow::response resp;
     endpointHelper.GetWebApp().GetApp().handle_full(req, resp);
     return resp;
+}
+
+// Runs each of the endpoint's transactions in a savepoint of the test's own, so
+// one that fails is undone by itself and the ones before it are kept, as they
+// are when each really is a transaction.
+class SavepointTransactionProvider : public TransactionProvider {
+public:
+    explicit SavepointTransactionProvider(TransactionProviderPtr inner)
+        : inner_(std::move(inner)) {}
+
+    void RunInTransaction(DatabaseFunc databaseFunc) override {
+        inner_->RunInTransaction([&](Transaction& transaction) {
+            transaction.RunSqlStatement("SAVEPOINT endpoint_transaction");
+            try {
+                databaseFunc(transaction);
+            } catch (...) {
+                transaction.RunSqlStatement("ROLLBACK TO SAVEPOINT endpoint_transaction");
+                throw;
+            }
+            transaction.RunSqlStatement("RELEASE SAVEPOINT endpoint_transaction");
+        });
+    }
+
+private:
+    TransactionProviderPtr inner_;
+};
+
+void KeepEachTransactionApart(EndpointTestHelper& endpointHelper) {
+    WebApp& webApp = endpointHelper.GetWebApp();
+    Tenancy::TenantResourcesPtr resources =
+        webApp.GetTenantResourceRegistry()->GetOrCreate(
+            webApp.GetTenantResolver()->Resolve(
+                EndpointTestHelper::kDefaultTestSiteKey).value());
+    resources->transactionProvider =
+        std::make_shared<SavepointTransactionProvider>(resources->transactionProvider);
 }
 
 bool HasAccount(Transaction& transaction, TestDatabaseUtil& testDb, std::string_view email) {
@@ -112,6 +149,27 @@ TEST(RegisterTest, TooManyRequestsForOneAddressGet429AndSendNoMail) {
         EXPECT_EQ(PostRegister(endpointHelper, " Target@Example.com", "203.0.113.9").code, 429);
         EXPECT_TRUE(endpointHelper.GetMailHelper()->GetMessages().empty());
         EXPECT_FALSE(HasAccount(transaction, testDb, "target@example.com"));
+    });
+}
+
+TEST(RegisterTest, ARegistrationThatFailsStillCountsTowardsTheAddressCap) {
+    // An address has one account, so asking again for the same one fails. Those
+    // failures have to count, or the address would never reach its cap.
+    TestDatabaseUtil testDb;
+    testDb.RunInTransaction("RegisterFailureCounts", [&](Transaction& transaction) {
+        EndpointTestHelper endpointHelper(transaction, testDb);
+        KeepEachTransactionApart(endpointHelper);
+        endpointHelper.GetSecretsHelper()->AddSecret(
+            transaction, Secrets::kAuthRegisterMaxRequestsPerEmailPerWindow, "2");
+
+        EXPECT_EQ(PostRegister(endpointHelper, "alice@example.com", "10.0.0.1").code, 200);
+        EXPECT_EQ(PostRegister(endpointHelper, "alice@example.com", "10.0.0.2").code, 400);
+
+        TableHelpers::LoginAttempts attempts(testDb.GetDatabaseHelper());
+        EXPECT_EQ(attempts.RecentAttemptCountForEmail(transaction, "alice@example.com",
+                      DbSchema::kLoginAttemptsKindRegister, kHourUs), 2);
+        EXPECT_EQ(PostRegister(endpointHelper, "alice@example.com", "10.0.0.3").code, 429);
+        EXPECT_EQ(endpointHelper.GetMailHelper()->GetMessages().size(), 1u);
     });
 }
 
