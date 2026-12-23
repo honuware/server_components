@@ -950,6 +950,37 @@ TEST(AssistantLimitsTest, WithNoLimitTheAlertsSayItRestsAndHowToKeepItAwake) {
     });
 }
 
+TEST(AssistantLimitsTest, WithTheLimitUsedUpARaisedAllowancesAlertsSayItRests) {
+    TestDatabaseUtil testDb;
+    testDb.RunInTransaction("AllowanceAlertsRaised", [&](Transaction& transaction) {
+        ScopedTestClock clock(transaction, kNoon);
+        SetAllowance(transaction, testDb, {2, 100'000, 100});
+        AssistantLimits limits = AllowanceLimits(transaction, testDb);
+        const Person person = AddPerson(transaction, testDb, "a");
+        const auto send = [&](int times) {
+            for (int i = 0; i < times; ++i) {
+                EXPECT_TRUE(Send(transaction, limits, Tier::Member, person).Allowed());
+            }
+        };
+        // Two included, and the one extra message the limit buys.
+        send(3);
+        SetAllowance(transaction, testDb, {4, 100'000, 100});
+        send(2);
+        EXPECT_THAT(Alerts(transaction, testDb), Contains(
+            "Helpdesk: the 4 messages your plan includes this month are used. It rests for everyone "
+            "until January 1, 2027. To wake it now, raise your limit of 1.00 USD a month for extra "
+            "messages."));
+        EXPECT_EQ(Send(transaction, limits, Tier::Member, person).limit, Limit::Allowance);
+
+        SetAllowance(transaction, testDb, {10, 100'000, 100});
+        send(4);
+        EXPECT_THAT(Alerts(transaction, testDb), Contains(
+            "Helpdesk: 80 percent of the 10 messages your plan includes this month are used. After "
+            "them, it rests for everyone until January 1, 2027. To keep it awake, raise your limit "
+            "of 1.00 USD a month for extra messages."));
+    });
+}
+
 TEST(AssistantLimitsTest, WithAnAllowanceTheBudgetIsASafetyNetTheStudioIsntShown) {
     TestDatabaseUtil testDb;
     testDb.RunInTransaction("AllowanceNet", [&](Transaction& transaction) {

@@ -371,7 +371,12 @@ void AssistantLimits::AlertAllowance(Transaction& transaction, const Moment& mom
     ExtraMonth month = extra.Get(moment.monthDateUs);
     const std::string until = DateTimeUtil::FormatDateFromMicroseconds(moment.nextMonthUs, timeZone_);
     const std::string limit = Usd(allowance.extraChargeLimitCents);
-    const bool pays = month.messages + use->extraLeft > 0;
+    // Not whether any were bought: the limit may be used up, and the allowance
+    // raised since.
+    const bool pays = use->extraLeft > 0;
+    const std::string how = allowance.extraChargeLimitCents > 0
+        ? "raise your limit of " + limit + " a month for extra messages."
+        : "set the most you'll pay for extra messages.";
     std::vector<std::string> alerts;
 
     const AlertDue included = DueAlert(use->includedUsed, allowance.includedMessages,
@@ -384,7 +389,7 @@ void AssistantLimits::AlertAllowance(Transaction& transaction, const Moment& mom
             + (pays ? "After them, extra messages cost " + price + ", up to your limit of " + limit
                       + " a month."
                     : "After them, it rests for everyone until " + until
-                      + ". To keep it awake, set the most you'll pay for extra messages."));
+                      + ". To keep it awake, " + how));
     } else if (included == AlertDue::At100) {
         month.includedAlert100 = allowance.includedMessages;
         alerts.push_back("Helpdesk: the " + WithCommas(allowance.includedMessages)
@@ -392,7 +397,7 @@ void AssistantLimits::AlertAllowance(Transaction& transaction, const Moment& mom
             + (pays ? "Extra messages now cost " + price + ", up to your limit of " + limit
                       + " a month."
                     : "It rests for everyone until " + until
-                      + ". To wake it now, set the most you'll pay for extra messages."));
+                      + ". To wake it now, " + how));
     }
 
     if (month.chargeMillicents > 0) {
