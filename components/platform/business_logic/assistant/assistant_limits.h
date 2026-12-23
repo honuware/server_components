@@ -66,6 +66,12 @@ public:
     // promises nothing: StartTurn decides.
     TurnDecision Check(Transaction& transaction, Tier tier, int64_t personId) const;
 
+    // Check, for a message that has been sent: a caller that turns it away
+    // without going on to StartTurn tells the admins here what StartTurn's
+    // refusal would have. Counts nothing and marks nothing. Commit the
+    // transaction either way.
+    TurnDecision CheckMessage(Transaction& transaction, Tier tier, int64_t personId);
+
     // Decides and, when it may go ahead, counts the message and marks the
     // conversation as being answered, before anything is answered. Tells the
     // admins when the group reaches 80 or 100 percent of its total. A refusal

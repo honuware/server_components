@@ -7,6 +7,7 @@
 
 #include "business_logic/assistant/engine/assistant_engine_test_util.h"
 #include "db_schema/assistant_tables.h"
+#include "sql_util/table_helpers/admin_alerts.h"
 #include "sql_util/table_helpers/assistant_actions.h"
 #include "sql_util/table_helpers/assistant_conversations.h"
 #include "sql_util/table_helpers/assistant_messages.h"
@@ -491,6 +492,21 @@ TEST(AssistantTurnRunnerTest, AMessagePastALimitReachesNoModel) {
         EXPECT_EQ(reply.limit.limit, Limit::PersonDay);
         EXPECT_GT(reply.limit.resetsUs, 0);
         EXPECT_EQ(bench.claude->GetRequests().size(), 1u);
+    });
+}
+
+TEST(AssistantTurnRunnerTest, AMessagePastALoweredTotalTellsTheAdmins) {
+    WithBench("TurnLoweredTotal", [](TurnBench& bench) {
+        bench.claude->QueueText("Hi.");
+        bench.claude->QueueText("Hello.");
+        bench.Say("Hi");
+        bench.Say("Hi again");
+        bench.secrets->AddSecret(bench.txn, Secrets::kAssistantGroupMonthlyMessagesMember, "1");
+        TableHelpers::AdminAlerts alerts(bench.db.GetDatabaseHelper());
+        ASSERT_THAT(alerts.GetAdminAlertsSince(bench.txn, 0), IsEmpty());
+
+        EXPECT_EQ(bench.Say("And now?").limit.limit, Limit::GroupMonth);
+        EXPECT_EQ(alerts.GetAdminAlertsSince(bench.txn, 0).size(), 1u);
     });
 }
 

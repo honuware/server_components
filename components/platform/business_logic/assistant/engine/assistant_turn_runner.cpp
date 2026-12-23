@@ -214,6 +214,7 @@ std::vector<ToolResultText> TurnRunner::SettleUnanswered(
 TurnReply TurnRunner::SendMessage(
     int64_t conversationId, const std::string& text, const PageContext& page) {
     Turn turn;
+    std::optional<TurnReply> refused;
     try {
         parts_.transactions->RunInTransaction([&](Transaction& transaction) {
             TableHelpers::AssistantConversations conversations(parts_.database);
@@ -226,9 +227,11 @@ TurnReply TurnRunner::SendMessage(
             LoadStudio(transaction, turn);
             AssistantLimits limits = Limits(turn);
             // Before a new conversation is made for a message that can't be sent.
-            if (TurnDecision early = limits.Check(transaction, person_.tier, person_.id);
+            // Returned rather than thrown: what it tells the admins is kept.
+            if (TurnDecision early = limits.CheckMessage(transaction, person_.tier, person_.id);
                 !early.Allowed()) {
-                throw Stop{Limited(std::move(early))};
+                refused = Limited(std::move(early));
+                return;
             }
             turn.tools = Tools(transaction, std::make_shared<PageState>(PageState{page.route}));
             turn.conversationId = conversationId;
@@ -280,6 +283,7 @@ TurnReply TurnRunner::SendMessage(
     } catch (const Stop& stop) {
         return stop.reply;
     }
+    if (refused) return *refused;
     return RunGuarded(turn);
 }
 

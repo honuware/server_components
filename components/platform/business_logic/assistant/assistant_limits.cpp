@@ -89,6 +89,18 @@ TurnDecision AssistantLimits::Check(Transaction& transaction, Tier tier, int64_t
     return CheckAt(transaction, Now(transaction), tier, personId);
 }
 
+TurnDecision AssistantLimits::CheckMessage(
+    Transaction& transaction, Tier tier, int64_t personId) {
+    TurnDecision decision = Check(transaction, tier, personId);
+    if (!decision.Allowed()) {
+        TakeLock(transaction);
+        const Moment moment = Now(transaction);
+        AlertBudget(transaction, moment, tier);
+        AlertGroup(transaction, moment, tier);
+    }
+    return decision;
+}
+
 TurnDecision AssistantLimits::CheckAt(
     Transaction& transaction, const Moment& moment, Tier tier, int64_t personId) const {
     if (conversations_.HasTurnStartedSince(transaction, personId, moment.nowUs - kStaleTurnUs)) {

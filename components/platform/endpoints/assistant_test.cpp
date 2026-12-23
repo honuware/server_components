@@ -403,6 +403,22 @@ TEST(AssistantEndpointTest, ASpentBudgetRestsUntilNextMonth) {
     });
 }
 
+TEST(AssistantEndpointTest, AMessagePastALoweredTotalTellsTheAdmins) {
+    WithSite("AssistantLoweredTotal", [](Site& site) {
+        site.GotIt();
+        const std::string conversation = site.Start();
+        site.claude->QueueText("Hello.");
+        site.claude->QueueText("Hello again.");
+        ASSERT_EQ(site.Say(conversation, "Hi").code, 200);
+        ASSERT_EQ(site.Say(conversation, "Hi again").code, 200);
+        site.Set(Secrets::kAssistantGroupMonthlyMessagesMember, "1");
+        ASSERT_EQ(site.Count("admin_alerts"), "0");
+
+        EXPECT_EQ(site.Say(conversation, "And now?").code, 429);
+        EXPECT_EQ(site.Count("admin_alerts"), "1");
+    });
+}
+
 TEST(AssistantEndpointTest, AFullQueueIsBusyAndCostsNothing) {
     WithSite("AssistantBusy", [](Site& site) {
         site.GotIt();

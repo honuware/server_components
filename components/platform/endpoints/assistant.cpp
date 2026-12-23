@@ -527,7 +527,7 @@ bool PostAssistantMessage(EndpointAuthHelper& helper, const crow::request& req,
         // the queue, and a message that finds it full costs nothing.
         const TurnDecision decision =
             AssistantLimits(helper.GetDatabaseHelper(), caller.settings, caller.timeZone)
-                .Check(transaction, caller.person.tier, caller.person.id);
+                .CheckMessage(transaction, caller.person.tier, caller.person.id);
         if (!decision.Allowed()) {
             resp = AtLimit(decision);
             return;
