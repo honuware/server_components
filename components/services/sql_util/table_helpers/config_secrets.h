@@ -29,6 +29,11 @@ public:
     KeyValueTable LookupSecrets(
         Transaction& transaction, const std::vector<std::string_view>& names);
 
+    // The same, but a name with no row is left out, so that it can be told from
+    // one whose stored value is empty.
+    KeyValueTable LookupStoredSecrets(
+        Transaction& transaction, const std::vector<std::string_view>& names);
+
 private:
     DatabaseHelper databaseHelper_;
 };

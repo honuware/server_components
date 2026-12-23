@@ -141,17 +141,20 @@ AssistantSettings LoadAssistantSettings(
     for (const Rule& rule : Rules()) {
         names.push_back(rule.key);
     }
-    KeyValueTable values = secrets.LookupSecrets(transaction, names);
+    // Only the stored ones: an empty value can be the studio's "no limit", which
+    // a missing row isn't.
+    KeyValueTable values = secrets.LookupStoredSecrets(transaction, names);
     for (const Rule& rule : Rules()) {
-        std::string& value = values[std::string(rule.key)];
-        if (Problem(rule, value).empty()) {
-            continue;
-        }
-        if (!value.empty()) {
+        const std::string key(rule.key);
+        const auto stored = values.find(key);
+        if (stored != values.end()) {
+            if (Problem(rule, stored->second).empty()) {
+                continue;
+            }
             LogWarning() << "Setting " << rule.key
                          << " holds a value it may not; using its default" << std::endl;
         }
-        value = defaults.at(std::string(rule.key));
+        values[key] = defaults.at(key);
     }
 
     // Every value has passed its check by now, the defaults' included

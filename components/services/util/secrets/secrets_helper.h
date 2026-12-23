@@ -41,6 +41,21 @@ public:
         return values;
     }
 
+    // The same, but a name with no stored value is left out, so that a setting
+    // nobody has stored can be told from one stored empty. LookupSecret can't
+    // tell them apart, so this default leaves out the empty ones too.
+    virtual KeyValueTable LookupStoredSecrets(
+        Transaction& transaction,
+        const std::vector<std::string_view>& names) const {
+        KeyValueTable values;
+        for (const auto& [name, value] : LookupSecrets(transaction, names)) {
+            if (!value.empty()) {
+                values[name] = value;
+            }
+        }
+        return values;
+    }
+
 protected:
     SecretsHelper() = default;
     SecretsHelper(const SecretsHelper&) = default;

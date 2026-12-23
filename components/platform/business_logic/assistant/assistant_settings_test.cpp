@@ -10,6 +10,7 @@
 #include "test/src/util/database_test_helper.h"
 #include "util/secrets/secret_keys.h"
 #include "util/secrets/secret_values.h"
+#include "util/secrets/secrets_helper.h"
 #include "util/secrets/secrets_helper_test_util.h"
 
 namespace Assistant {
@@ -176,6 +177,55 @@ TEST(AssistantSettingsTest, ABadStoredValueReadsAsTheDefaultAndIsLoggedWithoutTh
         EXPECT_THAT(log, HasSubstr("assistant_monthly_messages_member"));
         EXPECT_THAT(log, HasSubstr("assistant_enabled_for_members"));
         EXPECT_THAT(log, Not(HasSubstr("lots-of-them")));
+    });
+}
+
+// From the database, where a missing row and an empty value are different: the
+// first is nobody's choice, the second may be the studio's "no limit".
+TEST(AssistantSettingsTest, AMissingRowReadsAsTheDefaultWithoutALogLine) {
+    TestDatabaseUtil testDb;
+    testDb.RunInTransaction("SettingsMissing", [&](Transaction& transaction) {
+        transaction.RunSqlStatement("DELETE FROM config_secrets");
+        const Secrets::SecretsHelperPtr secrets = Secrets::MakeSecretsHelper(testDb.GetDatabaseHelper());
+
+        testing::internal::CaptureStdout();
+        const AssistantSettings settings = LoadAssistantSettings(transaction, *secrets);
+        const std::string log = testing::internal::GetCapturedStdout();
+
+        EXPECT_EQ(settings.For(Tier::Visitor).monthlyMessages, 30);
+        EXPECT_EQ(settings.For(Tier::Member).monthlyMessages, 100);
+        EXPECT_EQ(settings.For(Tier::Staff).monthlyMessages, std::nullopt);
+        EXPECT_EQ(settings.For(Tier::Visitor).groupMonthlyMessages, 300);
+        EXPECT_EQ(settings.For(Tier::Member).groupMonthlyMessages, std::nullopt);
+        EXPECT_EQ(settings.For(Tier::Member).dailyMessages, 30);
+        EXPECT_EQ(settings.monthlyBudgetCents, 2500);
+        EXPECT_EQ(settings.displayName, "Help");
+        EXPECT_THAT(log, Not(HasSubstr("assistant_")));
+    });
+}
+
+TEST(AssistantSettingsTest, AStoredEmptyValueIsNoLimitWhereItMayBeAndLoggedWhereItMayNot) {
+    TestDatabaseUtil testDb;
+    testDb.RunInTransaction("SettingsEmpty", [&](Transaction& transaction) {
+        const Secrets::SecretsHelperPtr secrets = Secrets::MakeSecretsHelper(testDb.GetDatabaseHelper());
+        for (std::string_view key : {
+                 Secrets::kAssistantMonthlyMessagesMember, Secrets::kAssistantGroupMonthlyMessagesVisitor,
+                 Secrets::kAssistantDailyMessagesMember, Secrets::kAssistantDisplayName }) {
+            secrets->AddSecret(transaction, key, "");
+        }
+
+        testing::internal::CaptureStdout();
+        const AssistantSettings settings = LoadAssistantSettings(transaction, *secrets);
+        const std::string log = testing::internal::GetCapturedStdout();
+
+        EXPECT_EQ(settings.For(Tier::Member).monthlyMessages, std::nullopt);
+        EXPECT_EQ(settings.For(Tier::Visitor).groupMonthlyMessages, std::nullopt);
+        EXPECT_EQ(settings.For(Tier::Member).dailyMessages, 30);
+        EXPECT_EQ(settings.displayName, "Help");
+        EXPECT_THAT(log, HasSubstr("assistant_daily_messages_member"));
+        EXPECT_THAT(log, HasSubstr("assistant_display_name"));
+        EXPECT_THAT(log, Not(HasSubstr("assistant_monthly_messages_member")));
+        EXPECT_THAT(log, Not(HasSubstr("assistant_group_monthly_messages_visitor")));
     });
 }
 

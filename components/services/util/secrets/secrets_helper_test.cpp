@@ -199,6 +199,25 @@ TEST(SecretsHelperTest, LookupSecretsOnTheTestDouble) {
     });
 }
 
+// Both the database's helper, which decrypts, and the test double.
+TEST(SecretsHelperTest, LookupStoredSecretsLeavesOutOnlyTheNamesNobodyStored) {
+    TestDatabaseUtil testDatabaseUtil;
+    testDatabaseUtil.RunInTransaction(
+        "SecretsHelperTest.LookupStoredSecrets", [&](Transaction& transaction) {
+        for (const SecretsHelperPtr& secretsHelper : std::vector<SecretsHelperPtr>{
+                 MakeSecretsHelper(testDatabaseUtil.GetDatabaseHelper(), MakeTestSecretsAtRest()),
+                 Secrets::Test::MakeTestSecretsHelper() }) {
+            secretsHelper->AddSecret(transaction, "stored_a", "a");
+            secretsHelper->AddSecret(transaction, "stored_empty", "");
+            KeyValueTable values = secretsHelper->LookupStoredSecrets(
+                transaction, {"stored_a", "stored_empty", "stored_missing"});
+            EXPECT_EQ(values.size(), 2u);
+            EXPECT_EQ(values.at("stored_a"), "a");
+            EXPECT_EQ(values.at("stored_empty"), "");
+        }
+    });
+}
+
 TEST(SecretsHelperTest, AtRestPassthroughForLegacyPlaintext) {
     // Phase 8.1c migration window: rows seeded by
     // PopulateConfigSecrets are plaintext until the migration pass

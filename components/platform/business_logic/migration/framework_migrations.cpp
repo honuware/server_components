@@ -339,10 +339,9 @@ std::vector<Migration> BuildFrameworkMigrations() {
         // present, as 0009's are, and the indexes are IF NOT EXISTS.
         //
         // It also gives that database the settings' defaults, which a new one
-        // gets from its seed. For most settings a missing row reads as the
-        // default anyway, but an empty monthly limit means "no limit", and a
-        // missing row reads as empty: without this, members and visitors would
-        // have no monthly limit. A setting that has a row keeps it.
+        // gets from its seed. A missing row reads as the default anyway; with
+        // the rows there, both kinds of database hold the same settings. A
+        // setting that has a row keeps it.
         Migration{
             NamespacedMigrationId(kFrameworkMigrationNamespace,
                                   "0010_assistant"),

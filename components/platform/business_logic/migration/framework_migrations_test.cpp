@@ -591,8 +591,7 @@ TEST(FrameworkMigrationsTest, AssistantMigrationCreatesTheTablesAndSeedsTheSetti
                       "WHERE indexname = 'assistant_conversations_last_message_idx'"),
                   "1");
 
-        // An empty monthly limit means none, and a missing one reads as empty,
-        // so each must have its row.
+        // Each has its row, as in a new database.
         Secrets::Values::FillInAssistantSecrets([&](std::string_view key, std::string_view value) {
             EXPECT_EQ(transaction.RunSqlStatementReturningOneValue(
                           "SELECT count(*) FROM config_secrets WHERE name = $1", key), "1") << key;
