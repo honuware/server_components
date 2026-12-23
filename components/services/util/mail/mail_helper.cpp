@@ -84,62 +84,6 @@ void MailMessage::AddHeader(std::string_view name, std::string_view value) {
     headers_.emplace_back(name, value);
 }
 
-std::string MailMessageText(const MailMessage& message) {
-    mailio::message msg;
-
-    // Set From
-    msg.from(mailio::mail_address(message.GetFrom().name, message.GetFrom().address));
-
-    // Set To
-    for (const auto& to : message.GetTo()) {
-        msg.add_recipient(mailio::mail_address(to.name, to.address));
-    }
-
-    // Set Subject
-    msg.subject(message.GetSubject());
-
-    // Set Body (prefer HTML if set, otherwise text)
-    if (!message.GetBodyHtml().empty()) {
-        msg.content_type(mailio::message::media_type_t::TEXT, "html", "utf-8");
-        msg.content(message.GetBodyHtml());
-    }
-    else {
-        msg.content_type(mailio::message::media_type_t::TEXT, "plain", "utf-8");
-        msg.content(message.GetBodyText());
-    }
-
-    // Add attachments
-    const auto& attachments = message.GetAttachments();
-    if (!attachments.empty()) {
-        std::list<std::tuple<std::istream&, mailio::string_t, mailio::message::content_type_t>> attList;
-        std::vector<std::istringstream> streams;
-        streams.reserve(attachments.size());
-
-        for (const auto& att : attachments) {
-            streams.emplace_back(att.content);
-            mailio::message::content_type_t ct(
-                mailio::message::media_type_t::TEXT, att.contentType.empty() ? "calendar" : att.contentType);
-            attList.emplace_back(streams.back(), att.filename, ct);
-        }
-        msg.attach(attList);
-    }
-
-    // The app's own headers go first, written here and not by mailio, which
-    // breaks a value at 78 characters, inside an address if need be. The order
-    // of headers means nothing, and in front of mailio's text they can't
-    // disturb a byte of it.
-    std::string text;
-    for (const auto& [name, value] : message.GetHeaders()) {
-        if (name.front() == '.') {
-            text += '.';
-        }
-        text += name + ": " + value + "\r\n";
-    }
-    std::string mailioText;
-    msg.format(mailioText, {/*dot_escape*/true});
-    return text + mailioText;
-}
-
 namespace {
 
 class MailHelperImpl : public MailHelper {
@@ -363,9 +307,22 @@ void MailHelperImpl::SendMail(const MailMessage& message) {
 }  // namespace {
 
 std::string MailMessageText(const MailMessage& message) {
+    const mailio::message msg = MakeMailioMessage(message);
+
+    // The app's own headers go first, written here and not by mailio, which
+    // breaks a value at 78 characters, inside an address if need be. The order
+    // of headers means nothing, and in front of mailio's text they can't
+    // disturb a byte of it.
     std::string text;
-    MakeMailioMessage(message).format(text);
-    return text;
+    for (const auto& [name, value] : message.GetHeaders()) {
+        if (name.front() == '.') {
+            text += '.';
+        }
+        text += name + ": " + value + "\r\n";
+    }
+    std::string mailioText;
+    msg.format(mailioText, {/*dot_escape*/true});
+    return text + mailioText;
 }
 
 MailAuthMethod ParseMailAuthMethod(const std::string_view methodStr) {

@@ -89,7 +89,8 @@ private:
 // The message as it goes to the mail server after DATA: headers, a blank line
 // and the body, each line ending in CRLF, with a leading dot doubled as SMTP
 // asks. The dot that ends the message isn't in it. Throws what mailio throws
-// for a message it can't write.
+// for a message it can't write. For a test of what is really sent, or that
+// mailio refuses: TestMailHelper only stores messages.
 std::string MailMessageText(const MailMessage& message);
 
 // Connecting to the mail server or signing in failed, so no part of the message
@@ -111,10 +112,6 @@ class FailedBeforeMessage {
 public:
     virtual ~FailedBeforeMessage() = default;
 };
-
-// The message as it is sent, headers and body. For a test of what mailio makes of
-// one, or refuses: TestMailHelper only stores messages.
-std::string MailMessageText(const MailMessage& message);
 
 class MailHelper {
 public:
