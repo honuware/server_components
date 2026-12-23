@@ -469,6 +469,13 @@ namespace
             Eq("Mixed\r\nLines\r\nAnd\r\nNewlines"));
     }
 
+    // A lone \r is a line break too: mailio refuses a body that holds one.
+    TEST(TypesTest, NormalizeCrLfLoneCarriageReturn) {
+        EXPECT_THAT(NormalizeCrLf("Pat\rLee"), Eq("Pat\r\nLee"));
+        EXPECT_THAT(NormalizeCrLf("\rPat\r"), Eq("\r\nPat\r\n"));
+        EXPECT_THAT(NormalizeCrLf("a\r\r\nb\n\rc"), Eq("a\r\n\r\nb\r\n\r\nc"));
+    }
+
     TEST(TypesTest, RemoveCrLfBasic) {
         EXPECT_THAT(RemoveCrLf(""), Eq(""));
         EXPECT_THAT(RemoveCrLf("One line"), Eq("One line"));

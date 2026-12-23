@@ -344,6 +344,8 @@ std::string NormalizeCrLf(std::string_view in) {
                 out += '\r';
         }
         out += in[i];
+        if (in[i] == '\r' && (i + 1 == in.size() || in[i + 1] != '\n'))
+            out += '\n';
     }
     return out;
 }

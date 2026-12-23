@@ -66,6 +66,10 @@ private:
     std::vector<MailAttachment> attachments_;
 };
 
+// The message as it is sent, headers and body. For a test of what mailio makes of
+// one, or refuses: TestMailHelper only stores messages.
+std::string MailMessageText(const MailMessage& message);
+
 class MailHelper {
 public:
     virtual ~MailHelper() = default;
