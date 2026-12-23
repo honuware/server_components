@@ -1,5 +1,8 @@
 #include "quick_account_helper.h"
 
+#include <stdexcept>
+#include <string>
+
 #include <gtest/gtest.h>
 #include <gmock/gmock.h>
 
@@ -17,6 +20,18 @@ namespace {
 using ::Mail::Test::MakeTestMailHelper;
 using ::Mail::Test::TestMailHelperPtr;
 using ::testing::HasSubstr;
+
+// The temporary password in a welcome email's body, which the template renders
+// as <span class="password">XXXX</span>; empty when there is none.
+std::string TemporaryPasswordIn(const std::string& body) {
+    const std::string marker = "<span class=\"password\">";
+    const auto start = body.find(marker);
+    const auto end = body.find("</span>", start);
+    if (start == std::string::npos || end == std::string::npos) {
+        return {};
+    }
+    return body.substr(start + marker.size(), end - start - marker.size());
+}
 
 TEST(QuickAccountHelperTest, CreatesAccountWithPasswordAndWelcomeEmail) {
     TestDatabaseUtil testDb;
@@ -75,17 +90,10 @@ TEST(QuickAccountHelperTest, TemporaryPasswordInEmailActuallyLogsIn) {
 
         // Pull the temporary password out of the welcome email body and
         // verify it against the stored hash — the end-to-end "can this
-        // person actually log in" guarantee. The template renders it as
-        // <span class="password">XXXX</span>.
+        // person actually log in" guarantee.
         ASSERT_EQ(mailHelper->GetMessages().size(), 1u);
-        const std::string& body = mailHelper->GetMessages()[0].GetBodyHtml();
-        const std::string marker = "<span class=\"password\">";
-        auto start = body.find(marker);
-        ASSERT_NE(start, std::string::npos);
-        start += marker.size();
-        auto end = body.find("</span>", start);
-        ASSERT_NE(end, std::string::npos);
-        std::string temporaryPassword = body.substr(start, end - start);
+        const std::string temporaryPassword =
+            TemporaryPasswordIn(mailHelper->GetMessages()[0].GetBodyHtml());
         ASSERT_FALSE(temporaryPassword.empty());
 
         PersonHelper personHelper(db);
@@ -223,6 +231,115 @@ TEST(QuickAccountHelperTest, PostCreateHookExceptionDoesNotBlockAccountCreation)
         KeyValueTable person = people.GetPersonById(tx, result.personId);
         EXPECT_EQ(person.at(std::string(DbSchema::kPeopleEmail)),
                   "sturdy@example.com");
+    });
+}
+
+// VAMP parity Phase 25: a person without a sign-in.
+
+TEST(QuickAccountHelperTest, AReservedAddressIsRefusedAndReusesNobody) {
+    TestDatabaseUtil testDb;
+    testDb.RunInTransaction("QuickAccountReserved", [&](Transaction& tx) {
+        DatabaseHelper db = testDb.GetDatabaseHelper();
+        TestMailHelperPtr mailHelper = MakeTestMailHelper();
+        QuickAccountHelper helper(db, Secrets::Test::MakeTestSecretsHelper(), mailHelper);
+        TableHelpers::People people(db);
+        const int64_t id = people.AddPersonWithoutSignIn(tx, "Ava", "Williams");
+
+        EXPECT_THROW(helper.EnsureAccountWithWelcome(
+            tx, "Ava", "Williams", TableHelpers::NoSignInEmail(id)), std::invalid_argument);
+        EXPECT_THROW(helper.EnsureAccountWithWelcome(
+            tx, "Ava", "Williams", "no-sign-in-999999@no-sign-in.invalid"), std::invalid_argument);
+
+        EXPECT_TRUE(people.LookupPersonByEmail(tx, "no-sign-in-999999@no-sign-in.invalid").empty());
+        EXPECT_TRUE(mailHelper->GetMessages().empty());
+    });
+}
+
+TEST(QuickAccountHelperTest, GiveSignInTurnsThePersonIntoAnAccountThatSignsIn) {
+    TestDatabaseUtil testDb;
+    testDb.RunInTransaction("GiveSignIn", [&](Transaction& tx) {
+        DatabaseHelper db = testDb.GetDatabaseHelper();
+        TestMailHelperPtr mailHelper = MakeTestMailHelper();
+        auto secrets = Secrets::Test::MakeTestSecretsHelper();
+        secrets->AddSecretTest(Secrets::kMailSenderName, "Test Studio");
+        int hookCalls = 0;
+        int64_t hookPersonId = 0;
+        std::string hookEmail;
+        QuickAccountHelper helper(
+            db, secrets, mailHelper,
+            [&](Transaction&, int64_t personId, const std::string& email) {
+                ++hookCalls;
+                hookPersonId = personId;
+                hookEmail = email;
+            });
+        TableHelpers::People people(db);
+        const int64_t id = people.AddPersonWithoutSignIn(tx, "Ava", "Williams");
+
+        GiveSignInResult result = helper.GiveSignIn(tx, id, " Ava@Example.com ");
+
+        EXPECT_TRUE(result.success);
+        EXPECT_FALSE(result.addressTaken || result.addressUnusable || result.notWithoutSignIn);
+        KeyValueTable person = people.GetPersonById(tx, id);
+        EXPECT_EQ(person.at(std::string(DbSchema::kPeopleEmail)), "ava@example.com");
+        EXPECT_EQ(person.at(std::string(DbSchema::kPeopleFirstName)), "Ava");
+        EXPECT_FALSE(person.at(std::string(DbSchema::kPeopleEmailVerifiedAt)).empty());
+        const std::string mustChange = person.at(std::string(DbSchema::kPeopleMustChangePassword));
+        EXPECT_TRUE(mustChange == "t" || mustChange == "true") << mustChange;
+        EXPECT_EQ(hookCalls, 1);
+        EXPECT_EQ(hookPersonId, id);
+        EXPECT_EQ(hookEmail, "ava@example.com");
+
+        // The same welcome mail as a quick account's, to the new address, with
+        // a password that signs in.
+        ASSERT_EQ(mailHelper->GetMessages().size(), 1u);
+        const auto& message = mailHelper->GetMessages()[0];
+        ASSERT_EQ(message.GetTo().size(), 1u);
+        EXPECT_EQ(message.GetTo()[0].address, "ava@example.com");
+        EXPECT_EQ(message.GetSubject(), "Welcome to Test Studio - Your Account");
+        const std::string password = TemporaryPasswordIn(message.GetBodyHtml());
+        PersonHelper personHelper(db);
+        PersonHelper::LoginAttemptResult login =
+            personHelper.LoginPerson(tx, secrets, "ava@example.com", password);
+        EXPECT_TRUE(login.success) << password;
+        EXPECT_EQ(login.personId, id);
+    });
+}
+
+TEST(QuickAccountHelperTest, GiveSignInRefusalsChangeNothing) {
+    TestDatabaseUtil testDb;
+    testDb.RunInTransaction("GiveSignInRefusals", [&](Transaction& tx) {
+        DatabaseHelper db = testDb.GetDatabaseHelper();
+        TestMailHelperPtr mailHelper = MakeTestMailHelper();
+        int hookCalls = 0;
+        QuickAccountHelper helper(
+            db, Secrets::Test::MakeTestSecretsHelper(), mailHelper,
+            [&](Transaction&, int64_t, const std::string&) { ++hookCalls; });
+        TableHelpers::People people(db);
+        const int64_t ava = people.AddPersonWithoutSignIn(tx, "Ava", "Williams");
+        const int64_t kit = people.AddPerson(tx, "kit@example.com", "Kit", "Williams", "hash");
+        const KeyValueTable avaBefore = people.GetPersonById(tx, ava);
+        const KeyValueTable kitBefore = people.GetPersonById(tx, kit);
+
+        GiveSignInResult taken = helper.GiveSignIn(tx, ava, "KIT@example.com");
+        EXPECT_TRUE(taken.addressTaken);
+        EXPECT_FALSE(taken.success);
+
+        for (const char* address : { "no-sign-in-999999@no-sign-in.invalid", "a@merged.invalid", "ava", "" }) {
+            GiveSignInResult unusable = helper.GiveSignIn(tx, ava, address);
+            EXPECT_TRUE(unusable.addressUnusable) << address;
+            EXPECT_FALSE(unusable.success) << address;
+        }
+
+        for (int64_t personId : { kit, int64_t{ 0 } }) {
+            GiveSignInResult hasOne = helper.GiveSignIn(tx, personId, "new@example.com");
+            EXPECT_TRUE(hasOne.notWithoutSignIn) << personId;
+            EXPECT_FALSE(hasOne.success) << personId;
+        }
+
+        EXPECT_EQ(people.GetPersonById(tx, ava), avaBefore);
+        EXPECT_EQ(people.GetPersonById(tx, kit), kitBefore);
+        EXPECT_EQ(hookCalls, 0);
+        EXPECT_TRUE(mailHelper->GetMessages().empty());
     });
 }
 

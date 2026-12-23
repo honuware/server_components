@@ -1,8 +1,10 @@
 #include "quick_account_helper.h"
 
+#include <stdexcept>
 #include <utility>
 
 #include "business_logic/auth/auth_helper.h"
+#include "business_logic/auth/email_change_helper.h"
 #include "business_logic/auth/person.h"
 #include "business_logic/auth/quick_account_welcome_mail.h"
 #include "business_logic/branding/mail_layout.h"
@@ -55,6 +57,9 @@ QuickAccountResult QuickAccountHelper::EnsureAccountWithWelcome(
     const std::string& firstName,
     const std::string& lastName,
     const std::string& email) {
+    if (TableHelpers::IsReservedEmailAddress(email)) {
+        throw std::invalid_argument(std::string(kUnreachableEmailMessage));
+    }
     QuickAccountResult result;
 
     KeyValueTable existing = people_.LookupPersonByEmail(transaction, email);
@@ -81,7 +86,59 @@ QuickAccountResult QuickAccountHelper::EnsureAccountWithWelcome(
     result.firstName = firstName;
     result.lastName = lastName;
 
-    people_.SetMustChangePassword(transaction, result.personId, true);
+    FinishNewSignIn(transaction, result.personId, firstName, email, temporaryPassword);
+    return result;
+}
+
+GiveSignInResult QuickAccountHelper::GiveSignIn(
+    Transaction& transaction,
+    int64_t personId,
+    const std::string& email) {
+    GiveSignInResult result;
+
+    // Locked, so of two callers at once the second sees the first's address.
+    transaction.RunSqlStatementReturningKeyValueTableArray(
+        "SELECT id FROM people WHERE id = $1::bigint FOR UPDATE", StringFromInt(personId));
+    KeyValueTable person = people_.GetPersonById(transaction, personId);
+    if (person.empty() ||
+        !TableHelpers::IsNoSignInEmail(ReadColumn(person, DbSchema::kPeopleEmail))) {
+        result.notWithoutSignIn = true;
+        return result;
+    }
+    const std::string address = TableHelpers::NormalizePersonEmail(email);
+    if (!EmailChangeHelper::IsUsableAddress(address)) {
+        result.addressUnusable = true;
+        return result;
+    }
+    if (!people_.LookupPersonByEmail(transaction, address).empty()) {
+        result.addressTaken = true;
+        return result;
+    }
+
+    // The address first: PersonHelper gives no password to a person without a
+    // sign-in. It counts as verified already (AddPersonWithoutSignIn), as a
+    // quick account's does.
+    people_.UpdatePerson(
+        transaction, personId, { { std::string(DbSchema::kPeopleEmail), address } });
+    const std::string temporaryPassword = GenerateRandomPassword();
+    PersonHelper personHelper(databaseHelper_);
+    if (!personHelper.UpdatePassword(transaction, address, temporaryPassword, secretsHelper_)) {
+        throw std::runtime_error("QuickAccountHelper::GiveSignIn - password update failed");
+    }
+    FinishNewSignIn(
+        transaction, personId, ReadColumn(person, DbSchema::kPeopleFirstName),
+        address, temporaryPassword);
+    result.success = true;
+    return result;
+}
+
+void QuickAccountHelper::FinishNewSignIn(
+    Transaction& transaction,
+    int64_t personId,
+    const std::string& firstName,
+    const std::string& email,
+    const std::string& temporaryPassword) {
+    people_.SetMustChangePassword(transaction, personId, true);
 
     // App-specific post-creation side effects (e.g. converting pending
     // gift-permission invitations addressed to this email). Kept out of auth
@@ -89,7 +146,7 @@ QuickAccountResult QuickAccountHelper::EnsureAccountWithWelcome(
     // modules. Failures must not block the account creation itself.
     if (postCreateHook_) {
         try {
-            postCreateHook_(transaction, result.personId, email);
+            postCreateHook_(transaction, personId, email);
         } catch (const std::exception&) {
         }
     }
@@ -118,8 +175,6 @@ QuickAccountResult QuickAccountHelper::EnsureAccountWithWelcome(
         message.SetBodyHtml(htmlBody);
         try { mailHelper_->SendMail(message); } catch (...) {}
     }
-
-    return result;
 }
 
 }  // namespace Auth

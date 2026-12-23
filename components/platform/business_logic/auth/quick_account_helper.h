@@ -20,8 +20,20 @@ struct QuickAccountResult {
     std::string lastName;
 };
 
-// Optional callback invoked after a NEW quick account is created (never on the
-// reuse-existing path), inside the same transaction, before the welcome email
+// Outcome of GiveSignIn. Nothing changed unless `success`; otherwise at most
+// one of the others says why.
+struct GiveSignInResult {
+    bool success = false;
+    // Another account has the address.
+    bool addressTaken = false;
+    // Not an address we can mail, or a reserved one.
+    bool addressUnusable = false;
+    // No such person, or one who has a sign-in already.
+    bool notWithoutSignIn = false;
+};
+
+// Optional callback invoked after a NEW quick account is created, or a person
+// without a sign-in is given one (never on the reuse-existing path), inside the same transaction, before the welcome email
 // is sent. The app uses this seam to run app-specific post-creation side
 // effects — currently converting pending gift-permission invitations — so that
 // auth (framework) no longer has to include app modules like
@@ -58,14 +70,34 @@ public:
 
     // Reuse the account with this email, or create one (temporary password +
     // must_change_password + welcome email). Names must be non-empty for the
-    // create path; the caller validates.
+    // create path; the caller validates. Throws std::invalid_argument for a
+    // reserved address (TableHelpers::IsReservedEmailAddress), which would
+    // otherwise reuse a person without a sign-in, or take a future one's.
     QuickAccountResult EnsureAccountWithWelcome(
         Transaction& transaction,
         const std::string& firstName,
         const std::string& lastName,
         const std::string& email);
 
+    // Turns a person without a sign-in (TableHelpers::IsNoSignInEmail) into an
+    // account at `email`: a random temporary password they must change, the
+    // address verified, the post-create hook, and the same welcome email as a
+    // quick account. Everything recorded for the person stays theirs.
+    GiveSignInResult GiveSignIn(
+        Transaction& transaction,
+        int64_t personId,
+        const std::string& email);
+
 private:
+    // What a new sign-in needs once its password is set, in this order: the
+    // must-change flag, the post-create hook, the welcome email.
+    void FinishNewSignIn(
+        Transaction& transaction,
+        int64_t personId,
+        const std::string& firstName,
+        const std::string& email,
+        const std::string& temporaryPassword);
+
     DatabaseHelper databaseHelper_;
     Secrets::SecretsHelperPtr secretsHelper_;
     ::Mail::MailHelperPtr mailHelper_;
