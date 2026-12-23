@@ -67,6 +67,7 @@ target_sources(${HONUWARE_TESTS_TARGET}
 # moved out to components/services/ and components/square/. Only http (foundation)
 # remains under this root.
 add_subdirectory(http)
+add_subdirectory(aws)
 
 # Foundation owns the low-level Conan libs its public headers expose: Boost and
 # Crow (json_value.h wraps crow::json), date, and the image codecs used by

@@ -60,6 +60,9 @@ cmake_policy(SET CMP0057 NEW)
 #   Phase 26: honuware_paypal and honuware_authorize_net are the same kind of
 #   side branch (payments + foundation), and platform links them for their
 #   webhook endpoints.
+#   honuware_claude (Adding an AI Helpdesk, Phase 1) is the client for Claude, a
+#   side branch on foundation only. Platform links it: the web core refuses its
+#   stand-in in production, and the assistant's framework sends through it.
 #   honuware_scheduler is likewise a foundation-only side branch (the generic
 #   scheduled-jobs engine): platform does not link it; only honuware_tests (its
 #   engine tests) and a consuming app's helper executable do.
@@ -71,10 +74,11 @@ set(HONUWARE_ALLOW_honuware_square      honuware_payments honuware_foundation)
 set(HONUWARE_ALLOW_honuware_stripe      honuware_payments honuware_foundation)
 set(HONUWARE_ALLOW_honuware_paypal      honuware_payments honuware_foundation)
 set(HONUWARE_ALLOW_honuware_authorize_net honuware_payments honuware_foundation)
+set(HONUWARE_ALLOW_honuware_claude      honuware_foundation)
 set(HONUWARE_ALLOW_honuware_scheduler   honuware_foundation)
-set(HONUWARE_ALLOW_honuware_platform    honuware_stripe honuware_paypal honuware_authorize_net honuware_payments honuware_services honuware_data honuware_foundation)
-set(HONUWARE_ALLOW_honuware_testing     honuware_platform honuware_services honuware_data honuware_square honuware_stripe honuware_paypal honuware_authorize_net honuware_payments honuware_foundation)
-set(HONUWARE_ALLOW_honuware_tests       honuware_testing honuware_platform honuware_services honuware_data honuware_square honuware_stripe honuware_paypal honuware_authorize_net honuware_payments honuware_scheduler honuware_foundation)
+set(HONUWARE_ALLOW_honuware_platform    honuware_claude honuware_stripe honuware_paypal honuware_authorize_net honuware_payments honuware_services honuware_data honuware_foundation)
+set(HONUWARE_ALLOW_honuware_testing     honuware_platform honuware_services honuware_data honuware_claude honuware_square honuware_stripe honuware_paypal honuware_authorize_net honuware_payments honuware_foundation)
+set(HONUWARE_ALLOW_honuware_tests       honuware_testing honuware_platform honuware_services honuware_data honuware_claude honuware_square honuware_stripe honuware_paypal honuware_authorize_net honuware_payments honuware_scheduler honuware_foundation)
 
 # The complete set of DAG-governed targets. Anything NOT in this list (Conan
 # imported targets, leaf executables) is ignored by the checks.
@@ -87,6 +91,7 @@ set(HONUWARE_COMPONENTS
     honuware_stripe
     honuware_paypal
     honuware_authorize_net
+    honuware_claude
     honuware_scheduler
     honuware_platform
     honuware_testing

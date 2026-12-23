@@ -63,5 +63,18 @@ TEST(GetEnvWithFallbackTest, NullWhenNeitherSet) {
     EXPECT_EQ(GetEnvWithFallback(kPrimary, kFallback), nullptr);
 }
 
+TEST(GetEnvWithFallbackTest, ProcessEnvironmentReadsASetVariable) {
+    EnvScope scope;
+    SetEnv(kPrimary, "value");
+    EXPECT_EQ(ProcessEnvironment()(kPrimary), "value");
+}
+
+TEST(GetEnvWithFallbackTest, ProcessEnvironmentTreatsUnsetAndEmptyAlike) {
+    EnvScope scope;
+    EXPECT_EQ(ProcessEnvironment()(kPrimary), std::nullopt);
+    SetEnv(kPrimary, "");
+    EXPECT_EQ(ProcessEnvironment()(kPrimary), std::nullopt);
+}
+
 }  // namespace
 }  // namespace Util

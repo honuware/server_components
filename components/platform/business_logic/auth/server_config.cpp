@@ -9,6 +9,7 @@
 #include "endpoints/web_app.h"  // full WebApp definition (GetApp())
 #include "business_logic/auth/proxy_trust.h"
 #include "business_logic/auth/stand_in_identity_provider.h"
+#include "util/claude/claude_config.h"
 #include "util/secrets/secrets_at_rest.h"
 #include "util/clock.h"
 #include "util/env.h"
@@ -161,6 +162,10 @@ void ServerConfig::ValidateProdEnvironment(
             "production mode. The stand-in sign-in provider signs anyone in as "
             "anyone; unset it and restart.");
     }
+
+    // Adding an AI Helpdesk, Phase 1: the stand-in model makes its answers up,
+    // for walkthroughs. Members must never get them.
+    Claude::RefuseStandInInProduction(true);
 
     std::vector<std::string> missing;
 

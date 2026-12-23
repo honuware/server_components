@@ -21,6 +21,9 @@ Dockerfile  text eol=lf
 *.cmd       text eol=crlf
 *.bat       text eol=crlf
 
+# AWS's published signing test suite: compared byte for byte, so never touch it.
+components/foundation/util/aws/aws_sig_v4_test_suite/** -text
+
 # Binary: never touch.
 *.pem       -text
 *.png       binary

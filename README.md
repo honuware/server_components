@@ -31,7 +31,9 @@ honuware_foundation   util core (types, json_value, logging, thread_pool,
 
 `honuware_square` (a generic Square API client) is a **side branch** on
 `honuware_foundation` only — the platform layer deliberately may not link it;
-only a consuming app's payment logic does.
+only a consuming app's payment logic does. `honuware_claude` (the client for
+Claude, Anthropic's model) is a side branch on `honuware_foundation` too, and the
+platform layer links it.
 
 ## What is NOT here
 
@@ -413,6 +415,7 @@ need none of these — the defaults already resolve to the shared docker Postgre
 | `HONUWARE_CONTROL_DB_NAME` | Control mode only |
 | `HONUWARE_LOG_DEST` | where the `LogXxx()` streams write |
 | `HONUWARE_TRUST_PROXY`, `HONUWARE_ORIGIN_SECRET`, `HONUWARE_DEV_CORS_ORIGIN` | auth and CORS |
+| `HONUWARE_ASSISTANT_*` | the model an assistant talks to; off by default. `CLAUDE.md` (*Environment variables*) has a row for each |
 | `HONUWARE_APP_NAME` | theme-bundle export metadata only; empty when unset |
 | `CURL_CA_BUNDLE` | overrides the working-directory-relative `certs/cacert.pem` |
 
