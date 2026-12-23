@@ -169,6 +169,7 @@ TEST(PayPalClientTest, ARefusedTokenDoesNotDropTheNewerOneAnotherRequestGot) {
     // too, gets T2 and finishes. The first must then use T2, not buy a T3.
     auto http = Http::Test::MakeTestHttpClient();
     int tokens = 0;
+    bool refuseFirstToken = false;
     bool interleaved = false;
     PayPalExtrasPtr extras;
     http->SetResponseHandler([&](const Http::HttpRequest& request) {
@@ -178,7 +179,7 @@ TEST(PayPalClientTest, ARefusedTokenDoesNotDropTheNewerOneAnotherRequestGot) {
             response.body = R"({"access_token": "T)" + std::to_string(++tokens) + R"(", "expires_in": 32400})";
             return response;
         }
-        if (request.headers.at("Authorization") == "Bearer T1") {
+        if (refuseFirstToken && request.headers.at("Authorization") == "Bearer T1") {
             if (!interleaved) {
                 interleaved = true;
                 extras->CreateOrder(100, "USD", "second", "");
@@ -192,6 +193,10 @@ TEST(PayPalClientTest, ARefusedTokenDoesNotDropTheNewerOneAnotherRequestGot) {
     });
     extras = AsPayPalExtras(MakePayPalClient(http, "CLIENTID", "CLIENTSECRET", Payments::Mode::Test));
 
+    // Puts T1 in the cache; from then on PayPal refuses it.
+    extras->CreateOrder(100, "USD", "earlier", "");
+    ASSERT_EQ(tokens, 1);
+    refuseFirstToken = true;
     extras->CreateOrder(100, "USD", "first", "");
     EXPECT_TRUE(interleaved);
     EXPECT_EQ(tokens, 2);
