@@ -1,8 +1,11 @@
 #include "has_photo.h"
 
 #include "endpoints/endpoint_auth_helper.h"
+#include "endpoints/photo_access.h"
+#include "endpoints/public_photo_tables.h"
 #include "business_logic/auth/session.h"
 #include "business_logic/images/image_helper.h"
+#include "db_schema/people.h"
 #include "util/error_response.h"
 #include "util/json_value.h"
 
@@ -66,6 +69,26 @@ Json::Value GetHasPhoto(
 
     Json::Value result;
     tp->RunInTransaction([&](Transaction& transaction) {
+        // Whether a person has a photo is as private as the photo, so a row of
+        // `people` answers only somebody who could read it. Refused before
+        // anything is looked up, in get_photo's words.
+        if (tableName == DbSchema::kPeopleTable) {
+            auto publicPhotoTables =
+                endpointAuthHelper.GetService<PublicPhotoTables>();
+            const bool isPublicRow = publicPhotoTables &&
+                publicPhotoTables->IsRowPublic(
+                    endpointAuthHelper.GetDatabaseHelper(), transaction,
+                    tableName, tableItemId);
+            if (!isPublicRow &&
+                !MayReadPhoto(endpointAuthHelper, transaction, tableName, tableItemId)) {
+                resp = ErrorResponse::ValidationError(
+                    "Table(" + std::string(tableName) + ") is not an allowed table.");
+                return;
+            }
+            // Kept by a shared cache, it would tell the next person who asks.
+            resp.set_header("Cache-Control", "private, no-cache");
+        }
+
         Images::ImageHelper imageHelper(endpointAuthHelper.GetDatabaseHelper());
         // One query answers both "is there one" and "how big is it" — the pair
         // a management list actually asks. Reads no image bytes (Phase 6B).

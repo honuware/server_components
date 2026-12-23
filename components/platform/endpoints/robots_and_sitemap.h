@@ -17,7 +17,14 @@ namespace Endpoints {
 //
 // The site's address is the origin of site_info's website_url, as the page
 // route's og:url is.
-std::string GetRobotsTxt(WebApp& webApp, EndpointAuthHelper& endpointAuthHelper);
+//
+// robots.txt answers with the private paths whatever fails behind it: a crawler
+// that gets no robots.txt takes it that everything is open. If the crawler
+// rules or the site's address couldn't be read, they are left out, `complete`
+// (when given) is set to false, and the route sends `no-store` so the next
+// crawler asks again.
+std::string GetRobotsTxt(
+    WebApp& webApp, EndpointAuthHelper& endpointAuthHelper, bool* complete = nullptr);
 std::string GetSitemapXml(WebApp& webApp, EndpointAuthHelper& endpointAuthHelper);
 
 }  // namespace Endpoints

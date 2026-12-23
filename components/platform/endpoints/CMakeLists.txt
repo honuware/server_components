@@ -123,6 +123,8 @@ target_sources(honuware_platform
     upload_user_photo.cpp
     delete_photo.h
     delete_photo.cpp
+    photo_access.h
+    photo_access.cpp
     get_photo.h
     get_photo.cpp
     # CommunityFinder CM3 Phase 2 §13.1: the image upload limit.
@@ -226,6 +228,7 @@ target_sources(${HONUWARE_TESTS_TARGET}
     set_user_info_test.cpp
     update_user_password_test.cpp
     forgot_password_test.cpp
+    register_answer_test.cpp
     register_test.cpp
     external_sign_in_test.cpp
     external_logins_test.cpp

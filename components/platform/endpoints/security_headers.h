@@ -53,9 +53,18 @@ std::string AddToVary(std::string_view existing, std::string_view token);
 // with nothing in it, lets our own pages frame it, and each https origin listed
 // (`https://partner.example`). An entry that isn't written exactly as
 // Util::NormalizeHttpsOrigin writes an origin is left out.
+//
+// `frameSources` are the app's own additions to frame-src (SetFrameSources,
+// which has already checked them); a processor's frames come after them.
 std::string BuildContentSecurityPolicy(
     const std::optional<Payments::CspSources>& payment,
-    const std::optional<std::vector<std::string>>& frameAncestors = std::nullopt);
+    const std::optional<std::vector<std::string>>& frameAncestors = std::nullopt,
+    const std::vector<std::string>& frameSources = {});
+
+// True for a plain https origin: "https://", a host name and maybe a port, and
+// nothing after it. A wildcard, a path (a lone "/" too), a space, a semicolon,
+// a quote or a line break makes it something else.
+bool IsPlainHttpsOrigin(std::string_view origin);
 
 class SecurityHeaders {
 public:
@@ -103,9 +112,19 @@ public:
     void SetFrameAncestorsProvider(FrameAncestorsProvider provider) {
         frameAncestorsProvider_ = std::move(provider);
     }
+    // The origins this app's pages may show in a frame (a video player's), on
+    // top of the framework's own. Called once, at startup, before the server
+    // takes requests:
+    //   webApp.GetApp().get_middleware<SecurityHeaders>().SetFrameSources(
+    //       {"https://www.youtube-nocookie.com", "https://player.vimeo.com"});
+    // Throws std::invalid_argument, and changes nothing, if any of them isn't
+    // IsPlainHttpsOrigin. Not a studio setting: a wrong one weakens the policy
+    // for everybody.
+    void SetFrameSources(std::vector<std::string> origins);
 
 private:
     bool enabled_ = true;
+    std::vector<std::string> frameSources_;
     std::string serverBanner_;
     PaymentSourcesProvider paymentSourcesProvider_;
     FrameAncestorsProvider frameAncestorsProvider_;

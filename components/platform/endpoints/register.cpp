@@ -28,9 +28,9 @@ void HandlePost(WebApp* webApp, const crow::request& req, crow::response& resp) 
         endpointAuthHelper.Initialize();
         if (req.body.empty()) {
             resp = ErrorResponse::BadRequest("Request body required");
-            return;
+        } else {
+            Register(endpointAuthHelper, req, resp, Json::Value::FromText(req.body));
         }
-        Register(endpointAuthHelper, req, resp, Json::Value::FromText(req.body));
     }
     catch (std::exception& e) {
         resp = ErrorResponse::ValidationError(e.what());
@@ -49,6 +49,39 @@ public:
     }
 } g_setupRouting;
 
+// True when this request is within the limits, and then counts it. In a
+// transaction of its own, committed before the account is made: a request that
+// goes on to fail must count too, or somebody could go on sending those.
+bool CountTowardsTheLimit(
+    EndpointAuthHelper& endpointAuthHelper,
+    const crow::request& req,
+    const Json::Value& message) {
+    const Json::Value* emailValue = nullptr;
+    // As the account's address is stored, so spaces around it don't make it a
+    // different one here. Empty when there is none: only the IP counts then.
+    const std::string email =
+        message.HasChild("email", &emailValue) && emailValue->Is<std::string>()
+            ? TableHelpers::NormalizePersonEmail(emailValue->Get<std::string>())
+            : std::string();
+    const std::string clientIp = Auth::ResolveClientIp(req);
+
+    bool allowed = false;
+    endpointAuthHelper.GetTransactionProvider()->RunInTransaction(
+        [&](Transaction& transaction) {
+            Auth::LoginGate gate(endpointAuthHelper.GetDatabaseHelper());
+            allowed = gate.CheckBeforeRegister(
+                transaction, endpointAuthHelper.GetSecretsHelper(),
+                email, clientIp) == Auth::LoginGateResult::Allow;
+            if (allowed) {
+                TableHelpers::LoginAttempts attempts(endpointAuthHelper.GetDatabaseHelper());
+                attempts.RecordAttempt(
+                    transaction, email, clientIp,
+                    DbSchema::kLoginAttemptsKindRegister, /*success=*/true);
+            }
+        });
+    return allowed;
+}
+
 }  // namespace
 
 void Register(
@@ -56,6 +89,10 @@ void Register(
     const crow::request& req,
     crow::response& resp,
     const Json::Value& message) {
+    if (!CountTowardsTheLimit(endpointAuthHelper, req, message)) {
+        resp = ErrorResponse::TooManyAttempts();
+        return;
+    }
     if (!message.HasChildren()) {
         resp = ErrorResponse::ValidationError("Request body required");
         return;
@@ -99,50 +136,27 @@ void Register(
     std::string email = emailValue->Get<std::string>();
     std::string password = passwordValue->Get<std::string>();
 
-    // A registration mails whatever address was typed, so requests are capped
-    // per address and per IP. The request is counted here, in a transaction of
-    // its own: one that goes on to fail still counts, and a burst can't get
-    // ahead of its own count while the password is being hashed.
-    const std::string clientIp = Auth::ResolveClientIp(req);
-    bool allowed = false;
-    endpointAuthHelper.GetTransactionProvider()->RunInTransaction(
-        [&](Transaction& transaction) {
-            const std::string countedEmail = TableHelpers::NormalizePersonEmail(email);
-            Auth::LoginGate gate(endpointAuthHelper.GetDatabaseHelper());
-            allowed = gate.CheckBeforeRegister(
-                transaction, endpointAuthHelper.GetSecretsHelper(),
-                countedEmail, clientIp) == Auth::LoginGateResult::Allow;
-            if (allowed) {
-                TableHelpers::LoginAttempts attempts(
-                    endpointAuthHelper.GetDatabaseHelper());
-                attempts.RecordAttempt(transaction, countedEmail, clientIp,
-                    DbSchema::kLoginAttemptsKindRegister, /*success=*/true);
-            }
-        });
-    if (!allowed) {
-        resp = ErrorResponse::TooManyAttempts();
-        return;
-    }
-
     endpointAuthHelper.GetTransactionProvider()->RunInTransaction(
         [&](Transaction& transaction) {
             Auth::PersonHelper personHelper(
                 endpointAuthHelper.GetDatabaseHelper());
             Auth::PersonInfo info{ email, firstName, lastName };
-            personHelper.PreliminaryRegisterPerson(
+            // An address that has an account gets the same answer as a new
+            // one, or anybody could ask here who has an account. Its owner
+            // gets an email that says so.
+            const bool isNew = personHelper.RegisterPersonOrTellTheOwner(
                 transaction,
                 endpointAuthHelper.GetSecretsHelper(),
                 endpointAuthHelper.GetMailHelper(),
                 info,
-                password,
-                true);
+                password);
 
             // Best-effort app-supplied post-registration hook (e.g. converting
             // pending gift-permission invitations). Registered by the app via
             // WebApp::SetService<Endpoints::PostRegisterHook>; absent for consumers
             // with no post-register step. This must NEVER block registration.
             if (auto hook = endpointAuthHelper.GetService<PostRegisterHook>();
-                hook && hook->onRegistered) {
+                isNew && hook && hook->onRegistered) {
                 try {
                     TableHelpers::People people(endpointAuthHelper.GetDatabaseHelper());
                     KeyValueTable personKv = people.LookupPersonByEmail(transaction, email);

@@ -20,8 +20,11 @@
 #include "business_logic/auth/server_config.h"
 #include "business_logic/images/image_helper.h"
 #include "db_schema/people.h"
+#include "db_schema/roles.h"
 #include "sql_util/table_helpers/people.h"
 #include "sql_util/table_helpers/photo_support_tables.h"
+#include "sql_util/table_helpers/role_assignments.h"
+#include "sql_util/table_helpers/roles.h"
 #include "test/src/util/database_test_helper.h"
 #include "util/error_codes.h"
 #include "util/json_value.h"
@@ -232,6 +235,129 @@ TEST(GetScaledPhotoTest, UnlistedTableNeverReachesTheRule) {
 
         EXPECT_EQ(GetPersonPhoto(endpointHelper, 1).code, 401);
         EXPECT_EQ(calls, 0);
+    });
+    Auth::ServerConfig::Shutdown();
+}
+
+// ---- the caller's own photo ----
+
+int64_t PersonIdOf(Transaction& transaction, TestDatabaseUtil& testDb, const std::string& email) {
+    return std::stoll(TableHelpers::People(testDb.GetDatabaseHelper())
+        .LookupPersonByEmail(transaction, email).at(std::string(DbSchema::kPeopleId)));
+}
+
+void AddPhoto(Transaction& transaction, TestDatabaseUtil& testDb, int64_t personId) {
+    TableHelpers::PhotoSupportTables photoSupportTables(testDb.GetDatabaseHelper());
+    if (!photoSupportTables.IsPhotoSupportedForTable(transaction, DbSchema::kPeopleTable)) {
+        photoSupportTables.AddPhotoSupportTable(transaction, std::string(DbSchema::kPeopleTable));
+    }
+    Images::ImageHelper(testDb.GetDatabaseHelper()).UploadAndAssociatePhoto(
+        transaction, std::string(DbSchema::kPeopleTable), personId, MakeTestJpeg(64, 48), "jpeg");
+}
+
+TEST(GetScaledPhotoTest, ASignedInPersonReadsTheirOwnPhoto) {
+    Auth::ServerConfig::Shutdown();
+    Auth::ServerConfig::InitializeTestMode();
+    TestDatabaseUtil testDb;
+    testDb.RunInTransaction("OwnScaledPhoto", [&](Transaction& transaction) {
+        EndpointTestHelper endpointHelper(transaction, testDb);
+        SignIn(transaction, testDb, endpointHelper);
+        const int64_t ownId = PersonIdOf(transaction, testDb, "reader@example.com");
+
+        // None yet: what an admin gets for a row with no photo.
+        crow::response none = GetPersonPhoto(endpointHelper, ownId);
+        EXPECT_EQ(none.code, 404);
+        // Kept by a shared cache, it would tell the next person who asks.
+        EXPECT_EQ(none.get_header_value("Cache-Control"), "private, no-cache");
+
+        AddPhoto(transaction, testDb, ownId);
+        crow::response resp = GetPersonPhoto(endpointHelper, ownId);
+        EXPECT_EQ(resp.code, 200) << resp.body;
+        EXPECT_EQ(resp.get_header_value("Content-Type"), "image/jpeg");
+        EXPECT_FALSE(resp.body.empty());
+        // Never for a shared cache to keep.
+        EXPECT_EQ(resp.get_header_value("Cache-Control"), "private, no-cache");
+    });
+    Auth::ServerConfig::Shutdown();
+}
+
+TEST(GetScaledPhotoTest, SomeoneElsesPhotoIsRefusedTheSameWayWithAndWithoutOne) {
+    Auth::ServerConfig::Shutdown();
+    Auth::ServerConfig::InitializeTestMode();
+    TestDatabaseUtil testDb;
+    testDb.RunInTransaction("OthersScaledPhoto", [&](Transaction& transaction) {
+        EndpointTestHelper endpointHelper(transaction, testDb);
+        SignIn(transaction, testDb, endpointHelper);
+        const int64_t withPhoto = AddPersonWithPhoto(transaction, testDb, "one@example.com");
+        const int64_t withoutPhoto = TableHelpers::People(testDb.GetDatabaseHelper())
+            .AddPerson(transaction, "two@example.com", "No", "Photo", "hash");
+
+        crow::response has = GetPersonPhoto(endpointHelper, withPhoto);
+        crow::response hasNot = GetPersonPhoto(endpointHelper, withoutPhoto);
+        crow::response nobody = GetPersonPhoto(endpointHelper, withoutPhoto + 1000);
+        EXPECT_EQ(has.code, 400);
+        EXPECT_EQ(Json::Value::FromText(has.body)["type"].Get<std::string>(),
+                  ErrorCodes::kValidationError);
+        EXPECT_EQ(hasNot.code, has.code);
+        EXPECT_EQ(hasNot.body, has.body);
+        EXPECT_EQ(nobody.code, has.code);
+        EXPECT_EQ(nobody.body, has.body);
+    });
+    Auth::ServerConfig::Shutdown();
+}
+
+TEST(GetScaledPhotoTest, SignedOutStillNeedsALogin) {
+    Auth::ServerConfig::Shutdown();
+    Auth::ServerConfig::InitializeTestMode();
+    TestDatabaseUtil testDb;
+    testDb.RunInTransaction("SignedOutScaledPhoto", [&](Transaction& transaction) {
+        EndpointTestHelper endpointHelper(transaction, testDb);
+        const int64_t personId = AddPersonWithPhoto(transaction, testDb, "one@example.com");
+        EXPECT_EQ(GetPersonPhoto(endpointHelper, personId).code, 401);
+        // A signed-out session's own person id.
+        EXPECT_NE(GetPersonPhoto(endpointHelper, -1).code, 200);
+    });
+    Auth::ServerConfig::Shutdown();
+}
+
+TEST(GetScaledPhotoTest, AReaderOfTheTableStillReadsAnyonesPhoto) {
+    Auth::ServerConfig::Shutdown();
+    Auth::ServerConfig::InitializeTestMode();
+    TestDatabaseUtil testDb;
+    testDb.RunInTransaction("AdminScaledPhoto", [&](Transaction& transaction) {
+        EndpointTestHelper endpointHelper(transaction, testDb);
+        const int64_t personId = AddPersonWithPhoto(transaction, testDb, "one@example.com");
+        SignIn(transaction, testDb, endpointHelper);
+        TableHelpers::RoleAssignments(testDb.GetDatabaseHelper()).AddRoleAssignment(
+            transaction, PersonIdOf(transaction, testDb, "reader@example.com"),
+            TableHelpers::Roles(testDb.GetDatabaseHelper()).AddRole(
+                transaction, std::string(DbSchema::kRoleNameAdmin), "Administrator"));
+        endpointHelper.AddAdminTopLevelTable(transaction, DbSchema::kPeopleTable);
+
+        crow::response resp = GetPersonPhoto(endpointHelper, personId);
+        EXPECT_EQ(resp.code, 200) << resp.body;
+        EXPECT_EQ(resp.get_header_value("Cache-Control"), "private, no-cache");
+    });
+    Auth::ServerConfig::Shutdown();
+}
+
+TEST(GetScaledPhotoTest, ARowIdThatIsNotAPersonsIsRefused) {
+    Auth::ServerConfig::Shutdown();
+    Auth::ServerConfig::InitializeTestMode();
+    TestDatabaseUtil testDb;
+    testDb.RunInTransaction("BadScaledPhotoId", [&](Transaction& transaction) {
+        EndpointTestHelper endpointHelper(transaction, testDb);
+        SignIn(transaction, testDb, endpointHelper);
+        for (const char* id : {"abc", "-1", "0", "9223372036854775807", "99999999999999999999",
+                               "-99999999999999999999", "1;2", "1e3", "%00"}) {
+            crow::request req;
+            req.method = crow::HTTPMethod::Get;
+            req.url = std::string("/api/get_scaled_photo/people/") + id + "/32/24";
+            crow::response resp;
+            EXPECT_NO_THROW(endpointHelper.GetWebApp().GetApp().handle_full(req, resp)) << id;
+            // Refused by the rule, or no such address; never the 500 of an exception.
+            EXPECT_TRUE(resp.code == 400 || resp.code == 404) << id << " " << resp.code;
+        }
     });
     Auth::ServerConfig::Shutdown();
 }

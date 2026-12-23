@@ -1,6 +1,7 @@
 #include "get_photo.h"
 
 #include "endpoints/endpoint_auth_helper.h"
+#include "endpoints/photo_access.h"
 #include "business_logic/auth/session.h"
 #include "business_logic/images/image_helper.h"
 #include "util/error_response.h"
@@ -53,7 +54,8 @@ void GetPhoto(
     // standard generic-CRUD allow-list — admins see all admin tables,
     // permission holders see their permission's tables, anonymous
     // users see nothing through this endpoint (use home_page_photos
-    // for the public path).
+    // for the public path). Their own `people` photo is the one
+    // exception: MayReadPhoto.
     Auth::Session& session = endpointAuthHelper.GetSession();
     if (!session.IsLoggedIn()) {
         resp = ErrorResponse::NotAuthenticated("Login required");
@@ -67,7 +69,7 @@ void GetPhoto(
     }
 
     tp->RunInTransaction([&](Transaction& transaction) {
-        if (!endpointAuthHelper.IsTableAllowed(transaction, tableName)) {
+        if (!MayReadPhoto(endpointAuthHelper, transaction, tableName, tableItemId)) {
             resp = ErrorResponse::ValidationError(
                 "Table(" + std::string(tableName) + ") is not an allowed table.");
             return;
@@ -79,6 +81,9 @@ void GetPhoto(
 
         if (!photoData.has_value()) {
             resp = ErrorResponse::NotFound("No photo found for this item");
+            // Whether there is a photo is as private as the photo, and a shared
+            // cache may keep a 404 that doesn't say otherwise.
+            resp.set_header("Cache-Control", "private, no-cache");
             return;
         }
 
@@ -103,7 +108,7 @@ void GetPhoto(
         resp.set_header("X-Content-Type-Options", "nosniff");
         // `private, no-cache`, matching the AUTHENTICATED branch of
         // get_scaled_photo — and note this endpoint is authenticated for
-        // EVERY table it serves (see the login + IsTableAllowed checks
+        // EVERY table it serves (see the login + MayReadPhoto checks
         // above).
         //
         // It used to send `public, max-age=86400`. Both halves were wrong:

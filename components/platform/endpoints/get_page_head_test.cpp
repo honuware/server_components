@@ -183,6 +183,63 @@ TEST(GetPageHeadTest, SaysWhatTheServedPageSays) {
     Auth::ServerConfig::Shutdown();
 }
 
+TEST(GetPageHeadTest, CarriesWhatThePageAsksForAndNothingElse) {
+    Auth::ServerConfig::Shutdown();
+    Auth::ServerConfig::InitializeTestMode();
+    TestDatabaseUtil testDb;
+    testDb.RunInTransaction("PageHeadNewFields", [&](Transaction& transaction) {
+        EndpointTestHelper endpointHelper(transaction, testDb);
+        endpointHelper.UseDatabaseSecrets(transaction);
+        SetStudio(transaction, testDb);
+        ScopedPageTags tags([](Transaction&, DatabaseHelper, std::string_view path)
+                                -> std::optional<Branding::PageTags> {
+            Branding::PageTags pageTags;
+            if (path == "/events/1") {
+                pageTags.imageUrl = "/api/photo/1.jpg";
+                pageTags.imageAlt = "A hoop";
+                pageTags.imageWidth = 1200;
+                pageTags.imageHeight = 630;
+                pageTags.structuredData = Json::Value(
+                    Json::JsonObject{{"name", Json::Value("<b>")}});
+            } else if (path == "/events/9") {
+                pageTags.notFound = true;
+            }
+            return pageTags;
+        });
+        const bool savedCanonical = Branding::CanonicalLinksRegistered();
+
+        Branding::RegisterCanonicalLinks(false);
+        Json::Value plain =
+            Json::Value::FromText(AskPageHead(endpointHelper, "?path=/classes").body);
+        for (const char* field : {"canonical_url", "no_index", "not_found", "structured_data",
+                                  "image_alt", "image_width", "image_height"}) {
+            EXPECT_FALSE(plain.HasChild(field)) << field;
+        }
+
+        Branding::RegisterCanonicalLinks(true);
+        Json::Value event =
+            Json::Value::FromText(AskPageHead(endpointHelper, "?path=/events/1").body);
+        const crow::response missingResp = AskPageHead(endpointHelper, "?path=/events/9");
+        Branding::RegisterCanonicalLinks(savedCanonical);
+
+        EXPECT_EQ(event["canonical_url"].Get<std::string>(), "https://studio.test/events/1");
+        EXPECT_EQ(event["structured_data"].Get<std::string>(), "{\"name\":\"\\u003cb>\"}");
+        EXPECT_EQ(event["image_alt"].Get<std::string>(), "A hoop");
+        ASSERT_TRUE(event["image_width"].Is<std::string>());
+        EXPECT_EQ(event["image_width"].Get<std::string>(), "1200");
+        EXPECT_EQ(event["image_height"].Get<std::string>(), "630");
+        EXPECT_FALSE(event.HasChild("no_index"));
+
+        // The head was found, even though the page wasn't.
+        EXPECT_EQ(missingResp.code, 200);
+        Json::Value missing = Json::Value::FromText(missingResp.body);
+        EXPECT_EQ(missing["not_found"].Get<std::string>(), "true");
+        EXPECT_EQ(missing["no_index"].Get<std::string>(), "true");
+        EXPECT_FALSE(missing.HasChild("canonical_url"));
+    });
+    Auth::ServerConfig::Shutdown();
+}
+
 TEST(GetPageHeadTest, IsPublicReadsNoSessionAndRevalidates) {
     Auth::ServerConfig::Shutdown();
     Auth::ServerConfig::InitializeTestMode();

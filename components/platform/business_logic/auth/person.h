@@ -45,8 +45,29 @@ public:
         Secrets::SecretsHelperPtr secrets,
         ::Mail::MailHelperPtr mailHelper,
         const PersonInfo& personInfo, 
-        std::string_view password, 
+        std::string_view password,
         bool sendEmail = true);
+    // PreliminaryRegisterPerson for a caller who mustn't learn whether the
+    // address already has an account. When it has one, nothing is made or
+    // changed: the owner gets an email saying so, at the stored address, and
+    // this returns false. True when a new account was made.
+    //
+    // Every other failure throws the same thing for both kinds of address, an
+    // email that can't be written, a mail server that can't be reached and one
+    // that refuses the address or the sender included, and both do the same slow
+    // work.
+    //
+    // A new account is kept only when its email went out, so registering again
+    // always works. When the mail server had the email and then refused it, or
+    // stopped answering, that is logged and this returns false: what it refuses
+    // can depend on the name in a new account's email, so throwing would tell
+    // the caller which kind of address it was.
+    bool RegisterPersonOrTellTheOwner(
+        Transaction& transaction,
+        Secrets::SecretsHelperPtr secrets,
+        Mail::MailHelperPtr mailHelper,
+        const PersonInfo& personInfo,
+        std::string_view password);
     // Follows the activation link: verifies the address, and takes away every
     // Google and Microsoft link and every session made before that, because
     // whoever made the account may not own the address. The password stays.

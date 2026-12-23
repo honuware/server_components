@@ -84,10 +84,12 @@ public:
         std::string_view email,
         std::string_view ip);
 
-    // Pre-flight check for /api/register. Caps REQUESTS per email and per IP,
-    // as forgot password does and in the same order: a registration mails an
-    // activation link to whatever address was typed, so without a cap anyone
-    // could have the studio mail strangers at will.
+    // Pre-flight check for /api/register, which emails whatever address it is
+    // given. Caps requests per email and per IP, as
+    // CheckBeforeForgotPassword does, over a window of its own: every one
+    // counts, whether or not it made an account, by email first and then by
+    // IP. The gate never looks the account up. A setting that is missing, or
+    // isn't a whole number above zero, reads as its default.
     LoginGateResult CheckBeforeRegister(
         Transaction& transaction,
         Secrets::SecretsHelperPtr secrets,
@@ -132,6 +134,15 @@ private:
     // gate is conservative — when a secret is missing or unparseable,
     // it falls back to the default rather than failing open.
     int64_t LookupInt64Secret(
+        Transaction& transaction,
+        Secrets::SecretsHelperPtr secrets,
+        std::string_view key,
+        int64_t fallback);
+
+    // As above, but the whole value must be a number above zero, or the
+    // fallback is used: a cap of -1 would refuse everybody, and a window of 0
+    // would refuse nobody.
+    int64_t LookupPositiveInt64Secret(
         Transaction& transaction,
         Secrets::SecretsHelperPtr secrets,
         std::string_view key,

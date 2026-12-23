@@ -1,5 +1,7 @@
 #pragma once
 
+#include <exception>
+#include <stdexcept>
 #include <vector>
 
 #include "mail_helper.h"
@@ -28,9 +30,19 @@ public:
 
     void SendMail(const MailMessage& message) override;
     const MailMessageList& GetMessages() const;
+    // From now on SendMail throws this and keeps no message. Null: it works again.
+    void FailWith(std::exception_ptr failure);
 
 private:
     MailMessageList mailMessageList_;
+    std::exception_ptr failure_;
+};
+
+// Stands for what the real helper throws when the server refuses the sender or
+// the address, which is mailio's error rather than a std::runtime_error.
+class RefusedBeforeMessage : public std::runtime_error, public FailedBeforeMessage {
+public:
+    using std::runtime_error::runtime_error;
 };
 
 using TestMailHelperPtr = std::shared_ptr<TestMailHelper>;
