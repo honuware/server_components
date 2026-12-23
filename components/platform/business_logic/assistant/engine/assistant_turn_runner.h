@@ -1,0 +1,153 @@
+#pragma once
+
+#include <chrono>
+#include <cstdint>
+#include <functional>
+#include <memory>
+#include <optional>
+#include <string>
+#include <vector>
+
+#include "business_logic/assistant/assistant_limits.h"
+#include "business_logic/assistant/engine/assistant_catalogs.h"
+#include "business_logic/assistant/engine/assistant_context.h"
+#include "business_logic/assistant/engine/assistant_page_tools.h"
+#include "business_logic/assistant/engine/assistant_prompt.h"
+#include "business_logic/assistant/engine/assistant_tool.h"
+#include "sql_util/database_access/transaction_provider.h"
+#include "util/claude/claude_client.h"
+#include "util/claude/claude_prices.h"
+
+namespace Assistant {
+
+// A turn's caps (2.6).
+inline constexpr int kMostModelCalls = 8;
+inline constexpr int kMostToolCalls = 12;
+inline constexpr std::chrono::seconds kLongestTurn{25};
+inline constexpr int64_t kLongestConversationTokens = 80'000;
+inline constexpr int64_t kCardLifeUs = 10LL * 60 * 1'000'000;
+
+// What the browser gets back.
+struct TurnReply {
+    enum class Outcome {
+        Answered,
+        Limited,         // `limit` says which one, and when it resets
+        NotFound,        // no such conversation or card, or someone else's
+        CardAnswered,    // the card was confirmed or cancelled already
+        CardExpired,
+    };
+    struct Card {
+        int64_t actionId = 0;
+        Json::Value card;
+        int64_t expiresUs = 0;
+    };
+
+    Outcome outcome = Outcome::Answered;
+    TurnDecision limit;
+    int64_t conversationId = 0;
+    // The message went into a new conversation, not the one it was sent to.
+    bool newConversation = false;
+    int64_t messageId = 0;  // the reply's, for feedback
+    std::string text;
+    std::vector<std::string> steps;
+    Json::JsonArray actions;  // for the browser, in order
+    std::optional<Card> card;
+    // What became of a card that was answered: done, failed or cancelled, and
+    // what the site said when it failed.
+    std::string cardStatus;
+    std::string cardMessage;
+    // The next message starts a new conversation.
+    bool conversationOver = false;
+    std::optional<int64_t> messagesLeft;
+};
+
+// Runs turns: the person's words or their answer to a card, the model's calls,
+// the tools it asks for, and the reply. Every message is stored as it is sent
+// and as it came back, so the next request begins with this one.
+//
+// It waits on the model, so it runs on an AssistantWorkerPool thread, and no
+// database transaction is ever open while it waits or while a tool runs.
+class TurnRunner {
+public:
+    using SteadyTime = std::chrono::steady_clock::time_point;
+
+    struct Parts {
+        TransactionProviderPtr transactions;
+        DatabaseHelper database;
+        Secrets::SecretsHelperPtr secrets;
+        Claude::ClaudeClientPtr claude;
+        Claude::PriceTable prices;
+        AssistantContextProviderPtr context;
+        // Every tool the site has for this person, page tools included, bound to
+        // `page`. ToolSet then drops the ones their permissions don't allow.
+        std::function<std::vector<AssistantTool>(
+            Transaction&, const AssistantPerson&, std::shared_ptr<PageState> page)> makeTools;
+        std::function<SteadyTime()> steadyNow = [] { return std::chrono::steady_clock::now(); };
+    };
+
+    // `deadline`: when the browser's request has to be answered.
+    TurnRunner(Parts parts, AssistantPerson person, SteadyTime deadline);
+
+    // An empty conversation, with the tools and system text it keeps. In the
+    // caller's transaction. Returns its id.
+    int64_t StartConversation(Transaction& transaction);
+
+    // `text` is what the person typed. A card still waiting is cancelled.
+    TurnReply SendMessage(int64_t conversationId, const std::string& text, const PageContext& page);
+
+    // Confirm runs the card's tool, once the person is found to still have it;
+    // either way the model is told and says what comes next.
+    TurnReply AnswerCard(int64_t actionId, bool confirm, const PageContext& page);
+
+private:
+    struct Turn {
+        int64_t conversationId = 0;
+        int64_t startedUs = 0;
+        int nextPosition = 0;
+        std::string toolsJson;
+        std::vector<Claude::SystemBlock> system;
+        std::vector<Claude::Message> messages;
+        ToolSet tools;
+        TurnReply reply;
+        std::string studioName;
+        std::string timeZone;
+        AssistantSettings settings;
+    };
+    struct ToolsRun {
+        std::vector<ToolResultText> results;
+        std::vector<std::pair<std::string, bool>> used;  // name, and whether refused
+        const Claude::ToolCall* cardCall = nullptr;
+        Json::Value card;
+    };
+
+    AssistantContextProvider::Studio Studio(Transaction& transaction) const;
+    AssistantLimits Limits(const Turn& turn) const;
+    ToolSet Tools(Transaction& transaction, std::shared_ptr<PageState> page) const;
+    void LoadStudio(Transaction& transaction, Turn& turn) const;
+    // Reads what the conversation has stored so far into the turn.
+    void LoadConversation(Transaction& transaction, Turn& turn) const;
+    std::vector<ToolResultText> SettleUnanswered(
+        Transaction& transaction, int64_t conversationId, const KeyValueTableArray& rows) const;
+
+    // Stores a message at the turn's next place, and adds it to the turn's own.
+    int64_t Add(Transaction& transaction, Turn& turn, std::string_view role,
+        const std::string& contentJson, const std::string& displayText,
+        const Claude::Response* response = nullptr);
+
+    // Runs `first` in a transaction, then the loop. Whatever goes wrong, the turn
+    // is marked as over.
+    TurnReply RunGuarded(Turn& turn, const std::function<void(Transaction&)>& first = {});
+    void Loop(Turn& turn);
+    ToolsRun RunTools(Turn& turn, const Claude::Response& response, int& toolCalls);
+    void RecordCall(Transaction& transaction, const Turn& turn, const Claude::Response& response,
+        int64_t costMicros);
+    // Ends the turn with words that aren't the model's.
+    void EndWith(Turn& turn, const std::string& text, const Claude::Response* response = nullptr);
+    void Finish(Transaction& transaction, Turn& turn);
+
+    Parts parts_;
+    AssistantPerson person_;
+    SteadyTime deadline_;
+};
+
+}  // namespace Assistant

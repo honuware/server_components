@@ -6,6 +6,7 @@
 // endpoints and therefore cannot live in the framework layer.
 #include "web_app.h"
 
+#include "business_logic/assistant/engine/assistant_worker_pool.h"
 #include "util/paypal/paypal_client_cache.h"
 #include "util/types.h"
 #include "sql_util/table_helpers/allowed_tables.h"
@@ -32,6 +33,11 @@ WebApp::WebApp(
 }
 
 WebApp::~WebApp() {
+    // A turn still running uses the tenants and the services, and answers through
+    // the server: all of them members, destroyed after this body.
+    if (auto pool = GetService<Assistant::AssistantWorkerPool>()) {
+        pool->Shutdown();
+    }
 }
 
 WebApp::AppType& WebApp::GetApp() {

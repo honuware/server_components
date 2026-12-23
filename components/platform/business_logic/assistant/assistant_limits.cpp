@@ -72,6 +72,10 @@ AssistantLimits::AssistantLimits(
       personUsageDaily_(databaseHelper) {
 }
 
+void AssistantLimits::LockStudio(Transaction& transaction) {
+    TakeLock(transaction);
+}
+
 AssistantLimits::Moment AssistantLimits::Now(Transaction& transaction) const {
     Moment moment;
     moment.nowUs = std::stoll(transaction.RunSqlStatementReturningOneValue("SELECT now_us()"));
@@ -87,6 +91,18 @@ AssistantLimits::Moment AssistantLimits::Now(Transaction& transaction) const {
 
 TurnDecision AssistantLimits::Check(Transaction& transaction, Tier tier, int64_t personId) const {
     return CheckAt(transaction, Now(transaction), tier, personId);
+}
+
+TurnDecision AssistantLimits::CheckMessage(
+    Transaction& transaction, Tier tier, int64_t personId) {
+    TurnDecision decision = Check(transaction, tier, personId);
+    if (!decision.Allowed()) {
+        TakeLock(transaction);
+        const Moment moment = Now(transaction);
+        AlertBudget(transaction, moment, tier);
+        AlertGroup(transaction, moment, tier);
+    }
+    return decision;
 }
 
 TurnDecision AssistantLimits::CheckAt(

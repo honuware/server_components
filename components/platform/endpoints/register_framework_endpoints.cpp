@@ -66,6 +66,8 @@
 #include "endpoints/admin_assistant_retention.h"
 #include "endpoints/admin_cleanup_idempotency_keys.h"
 #include "endpoints/admin_notify_admin_alerts.h"
+// Helpdesk Phase 3: the assistant.
+#include "endpoints/assistant.h"
 
 namespace Endpoints {
 
@@ -187,6 +189,10 @@ void RegisterFrameworkEndpoints() {
     anchor = reinterpret_cast<AnchorFunc>(&PostAdminCleanupIdempotencyKeys);
     anchor = reinterpret_cast<AnchorFunc>(&PostAdminNotifyAdminAlerts);
     anchor = reinterpret_cast<AnchorFunc>(&PostAdminAssistantRetention);
+
+    // Helpdesk Phase 3: every /api/assistant route is in assistant.cpp.
+    anchor = reinterpret_cast<AnchorFunc>(&GetAssistantStatus);
+    anchor = reinterpret_cast<AnchorFunc>(&PostAssistantMessage);
 }
 
 }  // namespace Endpoints

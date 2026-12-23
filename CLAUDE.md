@@ -41,7 +41,10 @@ Layer intent:
   downward edge, not a back-edge; do not "fix" it.
 - **platform** — framework `db_schema` + `table_helpers`, `business_logic`
   (auth / images / migration engine), and the web core (WebApp, middleware
-  guards, generic CRUD + admin-metadata endpoints).
+  guards, generic CRUD + admin-metadata endpoints). The helpdesk's engine is
+  `business_logic/assistant/engine` and its routes `endpoints/assistant.h`. It's
+  off until the app calls `InstallAssistant` (`endpoints/assistant_service.h`)
+  with its tools, its pages and what the model is told.
 - **claude** — `util/claude`, the client for Claude (Amazon Bedrock, Claude
   Platform on AWS or the Claude API), its prices, and the stand-in models that
   tests and walkthroughs use. It knows nothing of an assistant or a database.
@@ -104,6 +107,9 @@ ECS sets), then the EC2 instance's role: see `util/aws/aws_credentials.h`.
   transaction provider on the same libpqxx connection, which is not thread-safe.
   Call `Shutdown()` immediately after `handle_full()` returns, before the first
   DB-touching assertion.
+- **`AssistantWorkerPool::WaitUntilIdle()` before touching a helpdesk response.**
+  The messages, confirm and cancel routes answer from the helpdesk's own threads,
+  so the response and the test's transaction are theirs until it returns.
 - **Don't assume collection order.** Find items by a unique identifier, not by
   array index.
 

@@ -22,6 +22,8 @@ target_sources(${HONUWARE_TESTS_TARGET} PUBLIC
 
 # Helpdesk Phase 2: the assistant's settings, limits and retention.
 add_subdirectory(business_logic/assistant)
+# Helpdesk Phase 3: its conversation engine.
+add_subdirectory(business_logic/assistant/engine)
 add_subdirectory(business_logic/auth)
 # Tenant Theming and Branding (D11): the per-tenant content-slot registry +
 # value validation that GET /api/site_info and the Site Theme manage endpoints

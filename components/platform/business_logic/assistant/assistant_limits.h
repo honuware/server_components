@@ -62,9 +62,21 @@ public:
     AssistantLimits& operator=(const AssistantLimits&) = default;
     ~AssistantLimits() = default;
 
+    // Takes the studio's lock, held until the transaction ends. For one that
+    // looks at whether a turn is running, or changes the assistant's rows, before
+    // it calls anything here that takes it: call this first, so two of them wait
+    // in line rather than for each other's rows.
+    static void LockStudio(Transaction& transaction);
+
     // Whether the person could send a message now. Changes nothing, and
     // promises nothing: StartTurn decides.
     TurnDecision Check(Transaction& transaction, Tier tier, int64_t personId) const;
+
+    // Check, for a message that has been sent: a caller that turns it away
+    // without going on to StartTurn tells the admins here what StartTurn's
+    // refusal would have. Counts nothing and marks nothing. Commit the
+    // transaction either way.
+    TurnDecision CheckMessage(Transaction& transaction, Tier tier, int64_t personId);
 
     // Decides and, when it may go ahead, counts the message and marks the
     // conversation as being answered, before anything is answered. Tells the
@@ -88,7 +100,8 @@ public:
         Transaction& transaction, Tier tier, int64_t conversationId,
         const Claude::Usage& usage, int64_t costMicros, bool refused);
 
-    // Counts one call of a tool. `refused`: the site said no.
+    // Counts one call of a tool. `refused`: the site said no. A confirm tool is
+    // called to make its card, and again when the person confirms it.
     void RecordToolCall(Transaction& transaction, std::string_view toolName, bool refused);
 
 private:

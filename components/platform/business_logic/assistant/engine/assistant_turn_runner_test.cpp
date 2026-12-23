@@ -1,0 +1,719 @@
+#include "business_logic/assistant/engine/assistant_turn_runner.h"
+
+#include <algorithm>
+#include <functional>
+#include <future>
+#include <memory>
+#include <stdexcept>
+#include <string>
+#include <thread>
+#include <utility>
+
+#include <gmock/gmock.h>
+#include <gtest/gtest.h>
+
+#include "business_logic/assistant/engine/assistant_engine_test_util.h"
+#include "db_schema/assistant_tables.h"
+#include "sql_util/database_access/pooled_transaction_provider.h"
+#include "sql_util/table_helpers/admin_alerts.h"
+#include "sql_util/table_helpers/assistant_actions.h"
+#include "sql_util/table_helpers/assistant_conversations.h"
+#include "sql_util/table_helpers/assistant_messages.h"
+#include "test/src/util/database_test_helper.h"
+#include "test/src/util/global_database_test_support.h"
+#include "test/src/util/test_transaction_provider.h"
+#include "util/claude/claude_stand_in.h"
+#include "util/claude/raw_json.h"
+#include "util/secrets/secret_keys.h"
+#include "util/secrets/secrets_helper_test_util.h"
+
+namespace Assistant {
+namespace {
+
+using ::testing::Contains;
+using ::testing::ElementsAre;
+using ::testing::HasSubstr;
+using ::testing::IsEmpty;
+using ::testing::Not;
+using ::testing::StartsWith;
+using Assistant::Test::ResponseJson;
+using Assistant::Test::ToolUse;
+
+// The scripted model, checking that nobody holds the database while it's asked.
+class WatchedClaude : public Claude::ScriptedClaude {
+public:
+    Claude::SendResult Send(const Claude::MessagesRequest& request) override {
+        if (transactions) EXPECT_EQ(transactions->Open(), 0) << "a transaction is open across a model call";
+        if (onSend) onSend();
+        return ScriptedClaude::Send(request);
+    }
+    std::shared_ptr<Assistant::Test::OpenTransactions> transactions;
+    std::function<void()> onSend;
+};
+
+// One person, one conversation, and everything a turn needs.
+struct TurnBench {
+    explicit TurnBench(Transaction& transaction, TestDatabaseUtil& testDb)
+        : txn(transaction),
+          db(testDb),
+          transactions(std::make_shared<Assistant::Test::OpenTransactions>(MakeTestTransactionProvider(transaction))) {
+        claude->transactions = transactions;
+        person.id = testDb.AddPerson(transaction, "turn@example.com", "Ann", "Test", "h");
+        person.firstName = "Ann";
+        person.permissions = {"change_things"};
+        conversation = Runner().StartConversation(transaction);
+    }
+
+    TurnRunner Runner() {
+        TurnRunner::Parts parts{
+            .transactions = transactions,
+            .database = db.GetDatabaseHelper(),
+            .secrets = secrets,
+            .claude = claude,
+            .prices = Claude::kHaiku55Prices,
+            .context = context,
+        };
+        parts.makeTools = [this](Transaction&, const AssistantPerson& who, std::shared_ptr<PageState> page) {
+            std::vector<AssistantTool> tools =
+                MakePageTools(Assistant::Test::MakeCatalogs().For(who.permissions), std::move(page));
+            for (AssistantTool& tool : Assistant::Test::MakeSiteTools(log)) {
+                const auto run = tool.run;
+                tool.run = [this, run](const Json::Value& input) {
+                    EXPECT_EQ(transactions->Open(), 0) << "a transaction is open while a tool runs";
+                    if (onTool) onTool();
+                    return run(input);
+                };
+                tool.description += toolNote;
+                tools.push_back(std::move(tool));
+            }
+            return tools;
+        };
+        parts.steadyNow = [this] { return now; };
+        return TurnRunner(parts, person, now + kLongestTurn);
+    }
+
+    TurnReply Say(const std::string& text) {
+        TurnReply reply = Runner().SendMessage(conversation, text, page);
+        if (reply.conversationId != 0) conversation = reply.conversationId;
+        return reply;
+    }
+    TurnReply Answer(int64_t action, bool confirm) { return Runner().AnswerCard(action, confirm, page); }
+
+    // A card for `text`, waiting.
+    TurnReply Card(const std::string& text) {
+        claude->QueueToolUse("card_" + text, "thing_change", R"({"text":")" + text + R"("})");
+        TurnReply reply = Say("change " + text);
+        EXPECT_TRUE(reply.card);
+        return reply;
+    }
+
+    Claude::MessagesRequest LastRequest() { return claude->GetRequests().back(); }
+    // The tool's row for the month: "calls refusals".
+    std::string Uses(const std::string& tool) {
+        return txn.RunSqlStatementReturningOneValue(
+            "SELECT calls || ' ' || refusals FROM assistant_tool_usage_monthly WHERE tool_name = $1", tool);
+    }
+    std::string LastContent() { return LastRequest().messages.back().contentJson; }
+    std::string Status() { return Field(DbSchema::kAssistantConversationsStatus); }
+    std::string Field(std::string_view column) {
+        return TableHelpers::AssistantConversations(db.GetDatabaseHelper())
+            .GetConversation(txn, conversation).at(std::string(column));
+    }
+    std::string ActionStatus(int64_t id) {
+        return TableHelpers::AssistantActions(db.GetDatabaseHelper())
+            .GetAction(txn, id).at(std::string(DbSchema::kAssistantActionsStatus));
+    }
+
+    Transaction& txn;
+    TestDatabaseUtil& db;
+    std::shared_ptr<Assistant::Test::OpenTransactions> transactions;
+    std::shared_ptr<WatchedClaude> claude = std::make_shared<WatchedClaude>();
+    std::shared_ptr<Assistant::Test::SiteContext> context = std::make_shared<Assistant::Test::SiteContext>();
+    std::shared_ptr<Assistant::Test::ToolLog> log = std::make_shared<Assistant::Test::ToolLog>();
+    Secrets::Test::SecretsHelperTestPtr secrets = Secrets::Test::MakeTestSecretsHelper();
+    AssistantPerson person;
+    PageContext page;
+    int64_t conversation = 0;
+    std::chrono::steady_clock::time_point now = std::chrono::steady_clock::now();
+    std::function<void()> onTool;
+    std::string toolNote;
+};
+
+// Runs `test` with a bench, in a transaction that is undone afterwards.
+void WithBench(const char* name, const std::function<void(TurnBench&)>& test) {
+    TestDatabaseUtil testDb;
+    testDb.RunInTransaction(name, [&](Transaction& transaction) {
+        TurnBench bench(transaction, testDb);
+        test(bench);
+    });
+}
+
+// The request as it goes out, without what comes after its last message.
+std::string BodyStart(const Claude::MessagesRequest& request) {
+    std::string body = Claude::BuildRequestBody(request, "m");
+    return body.substr(0, body.size() - 2);
+}
+
+TEST(AssistantTurnRunnerTest, WordsGoOutAndTheReplyComesBack) {
+    WithBench("TurnWords", [](TurnBench& bench) {
+        bench.claude->QueueText("We open at 9.");
+        const TurnReply reply = bench.Say("When do you open?");
+        EXPECT_EQ(reply.outcome, TurnReply::Outcome::Answered);
+        EXPECT_EQ(reply.text, "We open at 9.");
+        EXPECT_FALSE(reply.newConversation);
+        EXPECT_GT(reply.messageId, 0);
+        EXPECT_FALSE(reply.card);
+
+        const Claude::MessagesRequest request = bench.LastRequest();
+        ASSERT_EQ(request.messages.size(), 2u);
+        EXPECT_EQ(request.messages[0].role, Claude::Role::User) << "the first message is the person's";
+        EXPECT_EQ(request.messages[0].contentJson, R"([{"type":"text","text":"When do you open?"}])");
+        EXPECT_EQ(request.messages[1].role, Claude::Role::System);
+        EXPECT_THAT(request.messages[1].contentJson, HasSubstr("About the person"));
+        EXPECT_THAT(request.messages[1].contentJson, HasSubstr("at the studio. Tomorrow is"));
+        ASSERT_EQ(request.system.size(), 2u);
+        EXPECT_THAT(request.system[0].text, HasSubstr("Test Studio"));
+        EXPECT_EQ(request.system[0].cache, Claude::CacheLifetime::None);
+        EXPECT_EQ(request.system[1].cache, Claude::CacheLifetime::OneHour);
+        EXPECT_TRUE(request.cacheConversation);
+        EXPECT_EQ(request.maxTokens, 2048);
+        EXPECT_THAT(request.toolsJson, HasSubstr("page_open"));
+        EXPECT_THAT(request.toolsJson, Not(HasSubstr("staff_find")));
+        EXPECT_NE(bench.Field(DbSchema::kAssistantConversationsCostMicros), "0");
+
+        // The second turn gets a notice, and not the person again.
+        bench.claude->QueueText("You're welcome.");
+        bench.Say("Thanks");
+        EXPECT_THAT(bench.LastContent(), Not(HasSubstr("About the person")));
+    });
+}
+
+TEST(AssistantTurnRunnerTest, EachRequestBeginsWithTheOneBefore) {
+    WithBench("TurnPrefix", [](TurnBench& bench) {
+        // Spacing and key order nothing here would write.
+        bench.claude->QueueResponse(ResponseJson(
+            R"([ {"signature":"s==", "thinking":"hm\u00e9", "type":"thinking"},)"
+                + ToolUse("t1", "things_find", R"({ "text" : "mat" })") + "]",
+            "tool_use"));
+        bench.claude->QueueText("One mat.");
+        bench.Say("Any mats?");
+        bench.Card("mat");
+        bench.claude->QueueText("Never mind then.");
+        bench.Say("No, forget it");
+        bench.claude->QueueText("Bye.");
+        bench.Say("Bye");
+        const std::vector<Claude::MessagesRequest> requests = bench.claude->GetRequests();
+        ASSERT_EQ(requests.size(), 5u);
+        for (size_t i = 1; i < requests.size(); ++i) {
+            // A message may still grow: a card's result joins the results before it.
+            EXPECT_THAT(BodyStart(requests[i]), StartsWith(BodyStart(requests[i - 1]))) << i;
+        }
+        EXPECT_THAT(BodyStart(requests[1]), HasSubstr(R"( {"signature":"s==", "thinking":"hm\u00e9")"));
+    });
+}
+
+TEST(AssistantTurnRunnerTest, ToolsRunAndTheirResultsGoBack) {
+    WithBench("TurnTools", [](TurnBench& bench) {
+        bench.claude->QueueResponse(ResponseJson("[" + ToolUse("t1", "things_find", R"({"text":"a"})") + ","
+            + ToolUse("t2", "things_find", R"({"text":"b"})") + "]", "tool_use"));
+        bench.claude->QueueToolUse("t3", "cart_add", R"({"text":"a"})");
+        bench.claude->QueueText("It's in your cart.");
+        const TurnReply reply = bench.Say("Book a");
+        EXPECT_THAT(bench.log->calls, ElementsAre("things_find a", "things_find b", "cart_add a"));
+        EXPECT_THAT(reply.steps, ElementsAre("Looked up things", "Looked up things", "Added it to your cart"));
+        ASSERT_EQ(reply.actions.size(), 1u);
+        EXPECT_EQ(reply.actions[0].ToString(), R"({"line":"a","type":"add_to_cart"})");
+        const std::vector<Claude::MessagesRequest> requests = bench.claude->GetRequests();
+        EXPECT_EQ(requests[1].messages.back().contentJson,
+            UserContent({{"t1", R"({"found":"a"})", false}, {"t2", R"({"found":"b"})", false}}, ""));
+        EXPECT_EQ(bench.txn.RunSqlStatementReturningOneValue(
+                      "SELECT calls FROM assistant_tool_usage_monthly WHERE tool_name = 'things_find'"),
+            "2");
+    });
+}
+
+TEST(AssistantTurnRunnerTest, AToolThatCantRunTellsTheModelAndTheTurnGoesOn) {
+    WithBench("TurnToolErrors", [](TurnBench& bench) {
+        bench.claude->QueueResponse(ResponseJson("[" + ToolUse("t1", "staff_find", R"({"text":"a"})") + ","
+            + ToolUse("t2", "things_find", R"({"text":"a","all":true})") + ","
+            + ToolUse("t3", "things_find", R"({"text":"boom"})") + "]", "tool_use"));
+        bench.claude->QueueText("I couldn't find it.");
+        const TurnReply reply = bench.Say("Look");
+        EXPECT_EQ(reply.text, "I couldn't find it.");
+        EXPECT_THAT(reply.steps, IsEmpty());
+        EXPECT_THAT(bench.log->calls, ElementsAre("things_find boom")) << "bad input never runs";
+        const std::string results = bench.LastContent();
+        EXPECT_THAT(results, HasSubstr("not_allowed"));
+        EXPECT_THAT(results, HasSubstr("bad_input"));
+        EXPECT_THAT(results, HasSubstr("Something went wrong"));
+        EXPECT_THAT(results, Not(HasSubstr("the database said no")));
+    });
+}
+
+TEST(AssistantTurnRunnerTest, NothingRunsAfterACardAndNothingChangesUntilConfirm) {
+    WithBench("TurnConfirm", [](TurnBench& bench) {
+        bench.claude->QueueResponse(ResponseJson(R"([{"type":"text","text":"Shall I?"},)"
+            + ToolUse("t1", "things_find", R"({"text":"a"})") + ","
+            + ToolUse("t2", "thing_change", R"({"text":"a"})") + ","
+            + ToolUse("t3", "cart_add", R"({"text":"a"})") + "]", "tool_use"));
+        const TurnReply asked = bench.Say("Change a");
+        ASSERT_TRUE(asked.card);
+        EXPECT_EQ(asked.text, "Shall I?");
+        EXPECT_EQ(asked.card->card.ToString(), R"({"title":"Change a"})");
+        EXPECT_THAT(bench.log->calls, ElementsAre("things_find a", "card a"));
+        EXPECT_EQ(bench.claude->GetRequests().size(), 1u);
+
+        bench.claude->QueueText("Done, it's changed.");
+        const TurnReply done = bench.Answer(asked.card->actionId, true);
+        EXPECT_EQ(done.outcome, TurnReply::Outcome::Answered);
+        EXPECT_EQ(done.text, "Done, it's changed.");
+        EXPECT_EQ(done.cardStatus, "done");
+        EXPECT_THAT(done.steps, ElementsAre("Changed it"));
+        EXPECT_THAT(bench.log->calls, Contains("thing_change a").Times(1));
+        EXPECT_EQ(bench.ActionStatus(asked.card->actionId), "done");
+        EXPECT_EQ(bench.Uses("thing_change"), "2 0") << "its card, then the change";
+        // Every call has its result, in one message.
+        const std::string results = bench.LastContent();
+        for (const char* id : {"t1", "t2", "t3"}) {
+            EXPECT_THAT(results, HasSubstr(std::string("\"tool_use_id\":\"") + id));
+        }
+        EXPECT_THAT(results, HasSubstr("A card is waiting"));
+
+        // Pressed twice: once is all it runs.
+        EXPECT_EQ(bench.Answer(asked.card->actionId, true).outcome, TurnReply::Outcome::CardAnswered);
+        EXPECT_EQ(bench.Answer(asked.card->actionId, false).outcome, TurnReply::Outcome::CardAnswered);
+        EXPECT_THAT(bench.log->calls, Contains("thing_change a").Times(1));
+    });
+}
+
+TEST(AssistantTurnRunnerTest, ACancelledCardChangesNothingAndTheTurnGoesOn) {
+    WithBench("TurnCancel", [](TurnBench& bench) {
+        const TurnReply asked = bench.Card("a");
+        bench.claude->QueueText("No problem.");
+        const TurnReply reply = bench.Answer(asked.card->actionId, false);
+        EXPECT_EQ(reply.text, "No problem.");
+        EXPECT_EQ(reply.cardStatus, "cancelled");
+        EXPECT_THAT(bench.log->calls, Not(Contains("thing_change a")));
+        EXPECT_THAT(bench.LastContent(), HasSubstr("pressed Cancel"));
+        EXPECT_EQ(bench.Uses("thing_change"), "1 0") << "only its card";
+    });
+}
+
+TEST(AssistantTurnRunnerTest, TypingInsteadCancelsTheCard) {
+    WithBench("TurnTypedOver", [](TurnBench& bench) {
+        const TurnReply asked = bench.Card("a");
+        bench.claude->QueueText("Then I won't.");
+        EXPECT_EQ(bench.Say("Actually, what time is it?").text, "Then I won't.");
+        EXPECT_EQ(bench.ActionStatus(asked.card->actionId), "cancelled");
+        const Claude::MessagesRequest request = bench.LastRequest();
+        const auto blocks = Claude::RawElements(request.messages[request.messages.size() - 2].contentJson);
+        ASSERT_TRUE(blocks);
+        ASSERT_EQ(blocks->size(), 2u);
+        EXPECT_THAT(std::string((*blocks)[0]), HasSubstr("wrote something else"));
+        EXPECT_THAT(std::string((*blocks)[0]), Not(HasSubstr("what time")))
+            << "a result never holds the person's words";
+        EXPECT_EQ((*blocks)[1], R"({"type":"text","text":"Actually, what time is it?"})");
+        EXPECT_EQ(request.messages.back().role, Claude::Role::System);
+        EXPECT_EQ(bench.Answer(asked.card->actionId, true).outcome, TurnReply::Outcome::CardAnswered);
+        EXPECT_THAT(bench.log->calls, Not(Contains("thing_change a")));
+    });
+}
+
+TEST(AssistantTurnRunnerTest, ACardExpiresAfterTenMinutes) {
+    WithBench("TurnExpired", [](TurnBench& bench) {
+        const TurnReply asked = bench.Card("a");
+        bench.txn.RunSqlStatement("UPDATE assistant_actions SET created_us = created_us - $1::bigint",
+            StringFromInt(kCardLifeUs));
+        EXPECT_EQ(bench.Answer(asked.card->actionId, true).outcome, TurnReply::Outcome::CardExpired);
+        EXPECT_EQ(bench.ActionStatus(asked.card->actionId), "expired");
+        EXPECT_THAT(bench.log->calls, Not(Contains("thing_change a")));
+        bench.claude->QueueText("It expired.");
+        bench.Say("Did it work?");
+        const Claude::MessagesRequest request = bench.LastRequest();
+        EXPECT_THAT(request.messages[request.messages.size() - 2].contentJson, HasSubstr("card expired"));
+    });
+}
+
+TEST(AssistantTurnRunnerTest, APermissionTakenAwayBeforeConfirmStopsIt) {
+    WithBench("TurnPermission", [](TurnBench& bench) {
+        const TurnReply asked = bench.Card("a");
+        bench.person.permissions.clear();
+        bench.claude->QueueText("You can't do that any more.");
+        const TurnReply reply = bench.Answer(asked.card->actionId, true);
+        EXPECT_EQ(reply.cardStatus, "failed");
+        EXPECT_FALSE(reply.cardMessage.empty());
+        EXPECT_THAT(bench.log->calls, Not(Contains("thing_change a")));
+        EXPECT_EQ(bench.ActionStatus(asked.card->actionId), "failed");
+        EXPECT_EQ(bench.Uses("thing_change"), "2 1");
+    });
+}
+
+TEST(AssistantTurnRunnerTest, ARefusedConfirmSaysWhy) {
+    WithBench("TurnRefusedConfirm", [](TurnBench& bench) {
+        const TurnReply asked = bench.Card("refuse");
+        bench.claude->QueueText("It has closed.");
+        const TurnReply reply = bench.Answer(asked.card->actionId, true);
+        EXPECT_EQ(reply.cardStatus, "failed");
+        EXPECT_EQ(reply.cardMessage, "It closed.");
+        EXPECT_EQ(bench.Uses("thing_change"), "2 1");
+    });
+}
+
+TEST(AssistantTurnRunnerTest, AConfirmToolWithNothingToConfirmAnswersAtOnce) {
+    WithBench("TurnNoCard", [](TurnBench& bench) {
+        bench.claude->QueueToolUse("t1", "thing_change", R"({"text":"nothing"})");
+        bench.claude->QueueText("It already is.");
+        const TurnReply reply = bench.Say("Change nothing");
+        EXPECT_FALSE(reply.card);
+        EXPECT_THAT(bench.LastContent(), HasSubstr("already"));
+    });
+}
+
+TEST(AssistantTurnRunnerTest, SomeoneElsesConversationAndCardArentThere) {
+    WithBench("TurnOthers", [](TurnBench& bench) {
+        const TurnReply asked = bench.Card("a");
+        bench.person.id = bench.db.AddPerson(bench.txn, "other@example.com", "Bo", "Test", "h");
+        EXPECT_EQ(bench.Runner().SendMessage(bench.conversation, "hi", {}).outcome,
+            TurnReply::Outcome::NotFound);
+        EXPECT_EQ(bench.Answer(asked.card->actionId, true).outcome, TurnReply::Outcome::NotFound);
+        EXPECT_EQ(bench.ActionStatus(asked.card->actionId), "pending");
+        EXPECT_EQ(bench.claude->GetRequests().size(), 1u);
+    });
+}
+
+TEST(AssistantTurnRunnerTest, TheEighthCallHasToAnswer) {
+    WithBench("TurnCalls", [](TurnBench& bench) {
+        for (int i = 1; i <= 8; ++i) {
+            bench.claude->QueueToolUse("t" + std::to_string(i), "things_find", R"({"text":"a"})");
+        }
+        const TurnReply reply = bench.Say("Look again and again");
+        const std::vector<Claude::MessagesRequest> requests = bench.claude->GetRequests();
+        ASSERT_EQ(requests.size(), 8u);
+        EXPECT_EQ(requests[6].toolChoice, Claude::ToolChoice::Auto);
+        EXPECT_EQ(requests[7].toolChoice, Claude::ToolChoice::None);
+        EXPECT_THAT(reply.text, HasSubstr("more steps"));
+        EXPECT_EQ(bench.log->calls.size(), 7u);
+        // The conversation can still go on.
+        bench.claude->QueueText("Yes?");
+        EXPECT_EQ(bench.Say("Hello").text, "Yes?");
+    });
+}
+
+TEST(AssistantTurnRunnerTest, TheThirteenthToolCallIsntRun) {
+    WithBench("TurnToolCap", [](TurnBench& bench) {
+        std::string calls = "[";
+        for (int i = 1; i <= 13; ++i) {
+            calls += (i > 1 ? "," : "") + ToolUse("t" + std::to_string(i), "things_find", R"({"text":"a"})");
+        }
+        bench.claude->QueueResponse(ResponseJson(calls + "]", "tool_use"));
+        bench.claude->QueueText("Here's what I have.");
+        EXPECT_EQ(bench.Say("Everything").text, "Here's what I have.");
+        EXPECT_EQ(bench.log->calls.size(), 12u);
+        EXPECT_THAT(bench.LastContent(), HasSubstr("Too many tool calls"));
+        EXPECT_EQ(bench.LastRequest().toolChoice, Claude::ToolChoice::None);
+    });
+}
+
+TEST(AssistantTurnRunnerTest, ATurnStopsBeforeItsTwentyFiveSeconds) {
+    WithBench("TurnDeadline", [](TurnBench& bench) {
+        const auto deadline = bench.now + std::chrono::seconds(25);
+        bench.onTool = [&] { bench.now += std::chrono::seconds(24); };
+        bench.claude->QueueResponse(ResponseJson("[" + ToolUse("t1", "things_find", R"({"text":"a"})") + ","
+            + ToolUse("t2", "things_find", R"({"text":"b"})") + "]", "tool_use"));
+        EXPECT_THAT(bench.Say("Slow").text, HasSubstr("took too long"));
+        EXPECT_THAT(bench.log->calls, ElementsAre("things_find a"));
+        ASSERT_EQ(bench.claude->GetRequests().size(), 1u);
+        EXPECT_EQ(bench.claude->GetRequests()[0].deadline, deadline);
+
+        bench.claude->QueueFailure(Claude::Failure::DeadlinePassed);
+        EXPECT_THAT(bench.Say("Slower").text, HasSubstr("took too long"));
+    });
+}
+
+TEST(AssistantTurnRunnerTest, ARefusalEndsTheConversationAndItsWordsAreLeftBehind) {
+    WithBench("TurnRefusal", [](TurnBench& bench) {
+        bench.claude->QueueResponse(ResponseJson("[]", "refusal"));
+        const int64_t first = bench.conversation;
+        const TurnReply refused = bench.Say("something awful");
+        EXPECT_EQ(refused.text, "I can only help with Test Studio and this website.");
+        EXPECT_TRUE(refused.conversationOver);
+        EXPECT_EQ(bench.Status(), "ended");
+        EXPECT_EQ(bench.txn.RunSqlStatementReturningOneValue(
+                      "SELECT refusals FROM assistant_usage_monthly WHERE tier = 'member'"), "1");
+
+        bench.claude->QueueText("Hello.");
+        const TurnReply next = bench.Say("Hello");
+        EXPECT_TRUE(next.newConversation);
+        EXPECT_NE(next.conversationId, first);
+        EXPECT_THAT(BodyStart(bench.LastRequest()), Not(HasSubstr("awful")));
+    });
+}
+
+TEST(AssistantTurnRunnerTest, AnAnswerCutShortSaysSoAndItsToolIsntRun) {
+    WithBench("TurnMaxTokens", [](TurnBench& bench) {
+        bench.claude->QueueResponse(ResponseJson(R"([{"type":"text","text":"First,"},)"
+            + ToolUse("t1", "cart_add", R"({"text":"a"})") + "]", "max_tokens"));
+        EXPECT_THAT(bench.Say("Everything").text, HasSubstr("First,\n\nI ran out of room, ask me again"));
+        EXPECT_THAT(bench.log->calls, IsEmpty());
+        bench.claude->QueueText("OK.");
+        EXPECT_EQ(bench.Say("Less").text, "OK.");
+        EXPECT_THAT(BodyStart(bench.LastRequest()), Not(HasSubstr("tool_use\",\"id\":\"t1")));
+    });
+}
+
+TEST(AssistantTurnRunnerTest, PastEightyThousandTokensTheNextMessageStartsAgain) {
+    WithBench("TurnLong", [](TurnBench& bench) {
+        bench.claude->QueueResponse(
+            ResponseJson(R"([{"type":"text","text":"Fine."}])", "end_turn", 80'000));
+        EXPECT_FALSE(bench.Say("At the limit").conversationOver);
+        bench.claude->QueueResponse(ResponseJson(
+            "[" + ToolUse("t1", "things_find", R"({"text":"a"})") + "]", "tool_use", 80'001));
+        bench.claude->QueueText("Found it.");
+        const TurnReply reply = bench.Say("Past it");
+        EXPECT_EQ(reply.text, "Found it.") << "the turn itself is finished";
+        EXPECT_EQ(bench.LastRequest().toolChoice, Claude::ToolChoice::None);
+        EXPECT_TRUE(reply.conversationOver);
+        EXPECT_EQ(bench.Status(), "capped");
+        bench.claude->QueueText("Hello again.");
+        EXPECT_TRUE(bench.Say("Hello").newConversation);
+        EXPECT_EQ(bench.LastRequest().messages.size(), 2u) << "nothing is carried over";
+    });
+}
+
+TEST(AssistantTurnRunnerTest, AChangedToolListStartsANewConversationAndAChangedStudioDoesnt) {
+    WithBench("TurnTools", [](TurnBench& bench) {
+        bench.context->knowledge = "The studio opens at 10.";
+        bench.claude->QueueText("At 9.");
+        EXPECT_FALSE(bench.Say("When?").newConversation);
+        EXPECT_THAT(bench.LastRequest().system[1].text, HasSubstr("at 9")) << "frozen when it started";
+
+        const TurnReply asked = bench.Card("a");
+        const int64_t old = bench.conversation;
+        bench.toolNote = " New wording.";
+        bench.claude->QueueText("At 10.");
+        const TurnReply reply = bench.Say("When now?");
+        EXPECT_TRUE(reply.newConversation);
+        EXPECT_NE(reply.conversationId, old);
+        EXPECT_THAT(bench.LastRequest().toolsJson, HasSubstr("New wording."));
+        EXPECT_THAT(bench.LastRequest().system[1].text, HasSubstr("at 10"));
+        EXPECT_EQ(bench.ActionStatus(asked.card->actionId), "cancelled");
+    });
+}
+
+TEST(AssistantTurnRunnerTest, AMessagePastALimitReachesNoModel) {
+    WithBench("TurnLimits", [](TurnBench& bench) {
+        bench.secrets->AddSecret(bench.txn, Secrets::kAssistantDailyMessagesMember, "1");
+        bench.claude->QueueText("Hi.");
+        EXPECT_EQ(bench.Say("Hi").messagesLeft, 0);
+        const TurnReply reply = bench.Say("Hi again");
+        EXPECT_EQ(reply.outcome, TurnReply::Outcome::Limited);
+        EXPECT_EQ(reply.limit.limit, Limit::PersonDay);
+        EXPECT_GT(reply.limit.resetsUs, 0);
+        EXPECT_EQ(bench.claude->GetRequests().size(), 1u);
+    });
+}
+
+TEST(AssistantTurnRunnerTest, AMessagePastALoweredTotalTellsTheAdmins) {
+    WithBench("TurnLoweredTotal", [](TurnBench& bench) {
+        bench.claude->QueueText("Hi.");
+        bench.claude->QueueText("Hello.");
+        bench.Say("Hi");
+        bench.Say("Hi again");
+        bench.secrets->AddSecret(bench.txn, Secrets::kAssistantGroupMonthlyMessagesMember, "1");
+        TableHelpers::AdminAlerts alerts(bench.db.GetDatabaseHelper());
+        ASSERT_THAT(alerts.GetAdminAlertsSince(bench.txn, 0), IsEmpty());
+
+        EXPECT_EQ(bench.Say("And now?").limit.limit, Limit::GroupMonth);
+        EXPECT_EQ(alerts.GetAdminAlertsSince(bench.txn, 0).size(), 1u);
+    });
+}
+
+TEST(AssistantTurnRunnerTest, OneTurnAtATime) {
+    WithBench("TurnOneAtATime", [](TurnBench& bench) {
+        const TurnReply asked = bench.Card("a");
+        bool tried = false;
+        bench.claude->onSend = [&] {
+            if (tried) return;
+            tried = true;
+            const TurnReply second = bench.Runner().SendMessage(bench.conversation, "And?", {});
+            EXPECT_EQ(second.limit.limit, Limit::StillAnswering);
+            // The card was cancelled by the message being answered.
+            EXPECT_EQ(bench.Answer(asked.card->actionId, true).outcome, TurnReply::Outcome::CardAnswered);
+        };
+        bench.claude->QueueText("One.");
+        EXPECT_EQ(bench.Say("Hi").text, "One.");
+        EXPECT_TRUE(tried);
+    });
+}
+
+// A card waiting for an answer, and a message and a Confirm that arrive together,
+// each on its own connection to a scratch database: a test's one transaction
+// can't wait for itself, and rows it hasn't committed can't be seen by another.
+struct Race {
+    using Turn = std::function<TurnReply(TurnRunner&)>;
+
+    Race() {
+        // What an earlier test committed stays, so each has a person of its own.
+        static int people = 0;
+        const std::string email = "race" + std::to_string(++people) + "@example.com";
+        person.permissions = {"change_things"};
+        connections->RunInTransaction([&](Transaction& transaction) {
+            person.id = TestDatabaseUtil().AddPerson(transaction, email, "Ann", "Test", "h");
+            conversation = Runner().StartConversation(transaction);
+        });
+        claude->QueueToolUse("t1", "thing_change", R"({"text":"a"})");
+        action = Runner().SendMessage(conversation, "Change a", {}).card.value().actionId;
+    }
+
+    // `inFirst` runs in the turn's first transaction, as its tools are made.
+    TurnRunner Runner(std::function<void()> inFirst = {}) {
+        TurnRunner::Parts parts{
+            .transactions = connections,
+            .database = database,
+            .secrets = secrets,
+            .claude = claude,
+            .prices = Claude::kHaiku55Prices,
+            .context = std::make_shared<Assistant::Test::SiteContext>(),
+        };
+        parts.makeTools = [this, inFirst](Transaction&, const AssistantPerson&, std::shared_ptr<PageState>) {
+            if (inFirst) inFirst();
+            return Assistant::Test::MakeSiteTools(log);
+        };
+        return TurnRunner(parts, person, std::chrono::steady_clock::now() + kLongestTurn);
+    }
+
+    // Whether another connection comes to wait for a lock within ten seconds.
+    bool SomeoneWaits() {
+        for (int i = 0; i < 1000; ++i) {
+            std::string waiting;
+            connections->RunInTransaction([&](Transaction& transaction) {
+                waiting = transaction.RunSqlStatementReturningOneValue(
+                    "SELECT count(*) FROM pg_stat_activity "
+                    "WHERE datname = current_database() AND wait_event_type = 'Lock'");
+            });
+            if (waiting != "0") return true;
+            std::this_thread::sleep_for(std::chrono::milliseconds(10));
+        }
+        return false;
+    }
+
+    // Starts `first`, and `second` while the first's first transaction is open.
+    // That one goes on once the second waits for it, and its model answers only
+    // when the second is over. Either throws what its turn threw.
+    std::pair<TurnReply, TurnReply> Run(const Turn& first, const Turn& second) {
+        std::promise<void> inside;
+        std::promise<void> secondOver;
+        const std::shared_future<void> over = secondOver.get_future().share();
+        claude->onSend = [over] { over.wait_for(std::chrono::seconds(15)); };
+        std::future<TurnReply> one = std::async(std::launch::async, [&] {
+            TurnRunner runner = Runner([&] {
+                inside.set_value();
+                EXPECT_TRUE(SomeoneWaits());
+            });
+            return first(runner);
+        });
+        inside.get_future().wait_for(std::chrono::seconds(10));
+        std::future<TurnReply> two = std::async(std::launch::async, [&] {
+            TurnRunner runner = Runner();
+            return second(runner);
+        });
+        two.wait();
+        secondOver.set_value();
+        one.wait();
+        return {one.get(), two.get()};
+    }
+
+    int Changes() const {
+        return static_cast<int>(std::count(log->calls.begin(), log->calls.end(), "thing_change a"));
+    }
+
+    DatabaseHelper database = GlobalDatabaseTestSupport::GetInstance().EnsureNamedDatabase(
+        "test_honuware_assistant_race", GlobalDatabaseTestSupport::GetInstance().GetDatabaseInfo());
+    std::shared_ptr<PooledTransactionProvider> connections =
+        std::make_shared<PooledTransactionProvider>(database.GetDatabaseName(), /*maxConnections=*/3);
+    std::shared_ptr<WatchedClaude> claude = std::make_shared<WatchedClaude>();
+    std::shared_ptr<Assistant::Test::ToolLog> log = std::make_shared<Assistant::Test::ToolLog>();
+    Secrets::Test::SecretsHelperTestPtr secrets = Secrets::Test::MakeTestSecretsHelper();
+    AssistantPerson person;
+    int64_t conversation = 0;
+    int64_t action = 0;
+};
+
+TEST(AssistantTurnRunnerTest, AMessageSentWhileACardIsConfirmedHearsStillAnswering) {
+    Race race;
+    race.claude->QueueText("Changed.");
+    const auto [confirmed, sent] = race.Run(
+        [&](TurnRunner& runner) { return runner.AnswerCard(race.action, true, {}); },
+        [&](TurnRunner& runner) { return runner.SendMessage(race.conversation, "Wait", {}); });
+    EXPECT_EQ(confirmed.outcome, TurnReply::Outcome::Answered);
+    EXPECT_EQ(confirmed.cardStatus, "done");
+    EXPECT_EQ(confirmed.text, "Changed.");
+    EXPECT_EQ(sent.outcome, TurnReply::Outcome::Limited);
+    EXPECT_EQ(sent.limit.limit, Limit::StillAnswering);
+    EXPECT_EQ(race.Changes(), 1);
+}
+
+TEST(AssistantTurnRunnerTest, AConfirmPressedWhileAMessageIsSentFindsTheCardCancelled) {
+    Race race;
+    race.claude->QueueText("Then I won't.");
+    const auto [sent, confirmed] = race.Run(
+        [&](TurnRunner& runner) { return runner.SendMessage(race.conversation, "Wait", {}); },
+        [&](TurnRunner& runner) { return runner.AnswerCard(race.action, true, {}); });
+    EXPECT_EQ(sent.outcome, TurnReply::Outcome::Answered);
+    EXPECT_EQ(sent.text, "Then I won't.");
+    EXPECT_EQ(confirmed.outcome, TurnReply::Outcome::CardAnswered);
+    EXPECT_EQ(race.Changes(), 0);
+}
+
+TEST(AssistantTurnRunnerTest, AModelThatCantBeReachedLeavesAConversationThatWorks) {
+    WithBench("TurnFailure", [](TurnBench& bench) {
+        bench.claude->QueueFailure(Claude::Failure::Overloaded, 529);
+        EXPECT_THAT(bench.Say("Hi").text, HasSubstr("can't answer right now"));
+        bench.claude->QueueText("Hello.");
+        EXPECT_EQ(bench.Say("Hi?").text, "Hello.");
+        const std::vector<Claude::Message> messages = bench.LastRequest().messages;
+        ASSERT_EQ(messages.size(), 5u);
+        EXPECT_EQ(messages[2].role, Claude::Role::Assistant);
+    });
+}
+
+TEST(AssistantTurnRunnerTest, ATurnThatDiedIsClosedByTheNextMessage) {
+    WithBench("TurnDied", [](TurnBench& bench) {
+        bench.claude->onSend = [] { throw std::runtime_error("the server stopped"); };
+        EXPECT_THROW(bench.Say("Hi"), std::runtime_error);
+        bench.claude->onSend = nullptr;
+        bench.claude->QueueText("Hello.");
+        // Not "Still answering": whatever happens, the turn is over.
+        EXPECT_EQ(bench.Say("Anyone?").text, "Hello.");
+        const std::vector<Claude::Message> messages = bench.LastRequest().messages;
+        ASSERT_EQ(messages.size(), 5u);
+        EXPECT_EQ(messages[2].role, Claude::Role::Assistant)
+            << "the API takes no user message straight after a system one";
+        EXPECT_THAT(messages[2].contentJson, HasSubstr("didn't get to finish"));
+    });
+}
+
+TEST(AssistantTurnRunnerTest, AnEmptyAnswerIsNeverStoredAsOne) {
+    WithBench("TurnEmpty", [](TurnBench& bench) {
+        bench.claude->QueueResponse(ResponseJson("[]", "end_turn"));
+        EXPECT_FALSE(bench.Say("Hi").text.empty());
+        bench.claude->QueueToolUse("t1", "cart_add", R"({"text":"a"})");
+        bench.claude->QueueResponse(ResponseJson("[]", "end_turn"));
+        EXPECT_EQ(bench.Say("Book a").text, "Done.");
+        bench.claude->QueueText("Yes.");
+        bench.Say("Really?");
+        EXPECT_THAT(BodyStart(bench.LastRequest()), Not(HasSubstr(R"("content":[])")));
+    });
+}
+
+TEST(AssistantTurnRunnerTest, APausedTurnGoesOn) {
+    WithBench("TurnPaused", [](TurnBench& bench) {
+        bench.claude->QueueResponse(ResponseJson(R"([{"type":"text","text":"Searching"}])", "pause_turn"));
+        bench.claude->QueueText("Found.");
+        EXPECT_EQ(bench.Say("Hi").text, "Found.");
+        EXPECT_EQ(bench.LastRequest().messages.back().role, Claude::Role::Assistant);
+    });
+}
+
+}  // namespace
+}  // namespace Assistant
