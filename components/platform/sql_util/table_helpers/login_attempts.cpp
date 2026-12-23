@@ -49,6 +49,12 @@ void LoginAttempts::MarkSucceeded(Transaction& transaction, int64_t attemptId) {
         std::to_string(attemptId));
 }
 
+void LoginAttempts::RemoveAttempt(Transaction& transaction, int64_t attemptId) {
+    transaction.RunSqlStatement(
+        "DELETE FROM login_attempts WHERE id = $1::bigint",
+        std::to_string(attemptId));
+}
+
 int64_t LoginAttempts::RecentFailureCountForEmail(
     Transaction& transaction,
     std::string_view emailLower,

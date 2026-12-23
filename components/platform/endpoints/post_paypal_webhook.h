@@ -23,7 +23,9 @@ namespace Endpoints {
 // call to PayPal: all five headers must be there, the certificate address must
 // be PayPal's, and the body must be an event. Those are easily forged, so an
 // address whose events PayPal didn't vouch for too often lately (LoginGate) is
-// answered 429 without asking PayPal; PayPal sends a genuine event again.
+// answered 429 without asking PayPal; PayPal sends a genuine event again. When
+// PayPal can't be asked (it is down, or too busy) the answer is 500, so it sends
+// the event again, and the event doesn't count against its address.
 //
 // No database transaction is open while PayPal is asked: a studio's requests
 // share one connection, so they would all wait for PayPal's answer. The studio's

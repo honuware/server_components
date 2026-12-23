@@ -160,7 +160,29 @@ Json::Value PostPayPalWebhook(
         return {};
     }
 
-    if (!PayPalVouchesFor(webApp, endpointAuthHelper, apps, headers, req.body)) {
+    // PayPal being down, slow or too busy says nothing about the event, so it
+    // isn't held against the address, which may be PayPal's own. Anything else
+    // PayPal answers, such as calling forged headers malformed, still is.
+    const auto dropAttempt = [&] {
+        if (!attemptId.has_value()) return;
+        endpointAuthHelper.GetTransactionProvider()->RunInTransaction([&](Transaction& transaction) {
+            attempts.RemoveAttempt(transaction, *attemptId);
+        });
+    };
+    bool vouchedFor = false;
+    try {
+        vouchedFor = PayPalVouchesFor(webApp, endpointAuthHelper, apps, headers, req.body);
+    } catch (const Payments::NetworkException&) {
+        dropAttempt();
+        throw;
+    } catch (const Payments::ServerException&) {
+        dropAttempt();
+        throw;
+    } catch (const Payments::RateLimitException&) {
+        dropAttempt();
+        throw;
+    }
+    if (!vouchedFor) {
         LogWarning() << "event=paypal_webhook_refused reason=not_verified\n";
         resp = ErrorResponse::BadRequest("The webhook signature could not be verified.");
         return {};

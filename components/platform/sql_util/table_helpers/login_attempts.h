@@ -42,13 +42,15 @@ public:
     // For an attempt whose outcome takes a while to learn (PayPal has to be
     // asked): inserts it as a FAILED one now and returns its id, so attempts
     // still under way count against the cap too. MarkSucceeded takes it out of
-    // the failure count once it turns out to be genuine.
+    // the failure count once it turns out to be genuine; RemoveAttempt drops it
+    // when nothing could be learnt, so it counts neither way.
     int64_t RecordPendingAttempt(
         Transaction& transaction,
         std::string_view emailLower,
         std::string_view ip,
         std::string_view kind);
     void MarkSucceeded(Transaction& transaction, int64_t attemptId);
+    void RemoveAttempt(Transaction& transaction, int64_t attemptId);
 
     // Counts FAILED attempts for `(email, kind)` within the last
     // `windowMicros` microseconds. The gate compares this against

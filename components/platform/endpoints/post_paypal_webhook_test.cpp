@@ -95,6 +95,9 @@ struct FakePayPal {
     FakePayPal() {
         http->SetResponseHandler([this](const Http::HttpRequest& request) {
             if (onRequest) onRequest();
+            if (outage) {
+                if (std::optional<Http::HttpResponse> failure = outage(request)) return *failure;
+            }
             Http::HttpResponse response;
             response.statusCode = 200;
             if (Contains(request.url, "/v1/oauth2/token")) {
@@ -118,6 +121,9 @@ struct FakePayPal {
     bool refuseLive = false;
     // Runs as each request reaches PayPal.
     std::function<void()> onRequest;
+    // While set, what PayPal answers instead (nothing: its usual answer). It
+    // throws for a request that never reaches PayPal.
+    std::function<std::optional<Http::HttpResponse>(const Http::HttpRequest&)> outage;
 };
 
 template <typename Body>
@@ -456,6 +462,88 @@ TEST(PostPayPalWebhookTest, EventsPayPalVouchesForAreNeverLimited) {
             EXPECT_EQ(PostWebhook(endpointHelper, kBody, Headers{}, "10.0.0.1").code, 200) << i;
         }
         EXPECT_EQ(handler.events.size(), 5u);
+    });
+}
+
+Http::HttpResponse Answer(int statusCode, const std::string& body) {
+    Http::HttpResponse response;
+    response.statusCode = statusCode;
+    response.body = body;
+    return response;
+}
+
+// With a limit of one event: a genuine event arrives while PayPal is failing as
+// `outage` says, then PayPal recovers and sends it again from the same address.
+void ExpectAnOutageDoesNotCount(
+    const char* name,
+    std::function<std::optional<Http::HttpResponse>(const Http::HttpRequest&)> outage) {
+    WithWebhook(name, [&](Transaction& transaction, TestDatabaseUtil& testDb,
+                          EndpointTestHelper& endpointHelper, RecordingHandler& handler,
+                          FakePayPal& paypal) {
+        SavePayPalKeys(transaction, testDb, Payments::Mode::Test, "TEST");
+        paypal.genuine = {"WEBHOOKIDTEST"};
+        Secrets::MakeSecretsHelper(testDb.GetDatabaseHelper())
+            ->AddSecret(transaction, Secrets::kPayPalWebhookMaxFailuresPerIpPerWindow, "1");
+
+        paypal.outage = outage;
+        // Not a 400: PayPal sends an event again until it is answered 2xx.
+        EXPECT_EQ(PostWebhook(endpointHelper, kBody, Headers{}, "10.0.0.1").code, 500);
+        EXPECT_GT(paypal.http->GetRequestCount(), 0u);
+        EXPECT_TRUE(handler.events.empty());
+
+        paypal.outage = nullptr;
+        crow::response resp = PostWebhook(endpointHelper, kBody, Headers{}, "10.0.0.1");
+        EXPECT_EQ(resp.code, 200) << resp.body;
+        EXPECT_EQ(handler.events.size(), 1u);
+    });
+}
+
+// One test per way of failing, as each waits out the PayPal client's retries.
+TEST(PostPayPalWebhookTest, AnEventPayPalFailsToCheckIsNotCounted) {
+    ExpectAnOutageDoesNotCount("PayPalWebhookVerify503", [](const Http::HttpRequest& request) {
+        return Contains(request.url, "verify-webhook-signature")
+            ? std::optional(Answer(503, R"({"name":"SERVICE_UNAVAILABLE","message":"Try later."})"))
+            : std::nullopt;
+    });
+}
+
+TEST(PostPayPalWebhookTest, AnEventPayPalIsTooBusyToCheckIsNotCounted) {
+    ExpectAnOutageDoesNotCount("PayPalWebhookVerify429", [](const Http::HttpRequest& request) {
+        return Contains(request.url, "verify-webhook-signature")
+            ? std::optional(Answer(429, R"({"name":"RATE_LIMIT_REACHED","message":"Too many requests."})"))
+            : std::nullopt;
+    });
+}
+
+TEST(PostPayPalWebhookTest, AnEventIsNotCountedWhenPayPalCannotBeReachedForAToken) {
+    ExpectAnOutageDoesNotCount(
+        "PayPalWebhookTokenTimeout",
+        [](const Http::HttpRequest& request) -> std::optional<Http::HttpResponse> {
+            if (Contains(request.url, "/v1/oauth2/token")) throw std::runtime_error("timed out");
+            return std::nullopt;
+        });
+}
+
+// Forged headers PayPal calls malformed are an answer about the event, so they
+// can't be used to get round the limit.
+TEST(PostPayPalWebhookTest, AnEventPayPalRejectsAsMalformedIsCounted) {
+    WithWebhook("PayPalWebhookMalformed", [](Transaction& transaction, TestDatabaseUtil& testDb,
+                                             EndpointTestHelper& endpointHelper, RecordingHandler& handler,
+                                             FakePayPal& paypal) {
+        SavePayPalKeys(transaction, testDb, Payments::Mode::Test, "TEST");
+        Secrets::MakeSecretsHelper(testDb.GetDatabaseHelper())
+            ->AddSecret(transaction, Secrets::kPayPalWebhookMaxFailuresPerIpPerWindow, "1");
+        paypal.outage = [](const Http::HttpRequest& request) {
+            return Contains(request.url, "verify-webhook-signature")
+                ? std::optional(Answer(400, R"({"name":"VALIDATION_ERROR","message":"Invalid data."})"))
+                : std::nullopt;
+        };
+
+        EXPECT_NE(PostWebhook(endpointHelper, kBody, Headers{}, "10.0.0.1").code, 200);
+        const size_t callsBefore = paypal.http->GetRequestCount();
+        EXPECT_EQ(PostWebhook(endpointHelper, kBody, Headers{}, "10.0.0.1").code, 429);
+        EXPECT_EQ(paypal.http->GetRequestCount(), callsBefore);
+        EXPECT_TRUE(handler.events.empty());
     });
 }
 
