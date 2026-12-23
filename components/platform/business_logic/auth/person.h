@@ -45,8 +45,21 @@ public:
         Secrets::SecretsHelperPtr secrets,
         Mail::MailHelperPtr mailHelper,
         const PersonInfo& personInfo, 
-        std::string_view password, 
+        std::string_view password,
         bool sendEmail = true);
+    // PreliminaryRegisterPerson for a caller who mustn't learn whether the
+    // address already has an account. When it has one, nothing is made or
+    // changed: the owner gets an email saying so, at the stored address, and
+    // this returns false. True when a new account was made.
+    //
+    // Every other failure throws the same thing for both kinds of address, and
+    // both do the same slow work (one password hash, one email sent).
+    bool RegisterPersonOrTellTheOwner(
+        Transaction& transaction,
+        Secrets::SecretsHelperPtr secrets,
+        Mail::MailHelperPtr mailHelper,
+        const PersonInfo& personInfo,
+        std::string_view password);
     void VerifyPersonEmail(
         Transaction& transaction,
         Secrets::SecretsHelperPtr secrets,

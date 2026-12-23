@@ -51,8 +51,7 @@ public:
 
 // True when this request is within the limits, and then counts it. In a
 // transaction of its own, committed before the account is made: a request that
-// goes on to fail (the address already has an account, say) must count too, or
-// the limit itself would tell the two kinds of address apart.
+// goes on to fail must count too, or somebody could go on sending those.
 bool CountTowardsTheLimit(
     EndpointAuthHelper& endpointAuthHelper,
     const crow::request& req,
@@ -142,20 +141,22 @@ void Register(
             Auth::PersonHelper personHelper(
                 endpointAuthHelper.GetDatabaseHelper());
             Auth::PersonInfo info{ email, firstName, lastName };
-            personHelper.PreliminaryRegisterPerson(
+            // An address that has an account gets the same answer as a new
+            // one, or anybody could ask here who has an account. Its owner
+            // gets an email that says so.
+            const bool isNew = personHelper.RegisterPersonOrTellTheOwner(
                 transaction,
                 endpointAuthHelper.GetSecretsHelper(),
                 endpointAuthHelper.GetMailHelper(),
                 info,
-                password,
-                true);
+                password);
 
             // Best-effort app-supplied post-registration hook (e.g. converting
             // pending gift-permission invitations). Registered by the app via
             // WebApp::SetService<Endpoints::PostRegisterHook>; absent for consumers
             // with no post-register step. This must NEVER block registration.
             if (auto hook = endpointAuthHelper.GetService<PostRegisterHook>();
-                hook && hook->onRegistered) {
+                isNew && hook && hook->onRegistered) {
                 try {
                     TableHelpers::People people(endpointAuthHelper.GetDatabaseHelper());
                     KeyValueTable personKv = people.LookupPersonByEmail(transaction, email);

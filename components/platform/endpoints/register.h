@@ -16,6 +16,11 @@ namespace Endpoints {
 // (LoginGate::CheckBeforeRegister), whether or not it makes an account. Over
 // it, the answer is /api/forgot_password's 429, the same whether or not the
 // address has an account, and nothing is created or sent.
+//
+// Under the limit, an address that already has an account gets the 200 a new
+// one gets, and its owner an email saying they already have an account. So no
+// answer here says who has one, and a page that shows "check your email" after
+// a 200 is right for both.
 void Register(
     EndpointAuthHelper& endpointAuthHelper,
     const crow::request& req,

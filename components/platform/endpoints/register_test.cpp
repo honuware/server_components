@@ -2,11 +2,17 @@
 
 #include <gtest/gtest.h>
 
+#include <cstdint>
+#include <memory>
 #include <string>
+#include <string_view>
+#include <vector>
 
 #include "business_logic/auth/person.h"
 #include "db_schema/login_attempts.h"
+#include "db_schema/people.h"
 #include "endpoints/endpoint_test_helper.h"
+#include "endpoints/registration_hooks.h"
 #include "endpoints/web_app.h"
 #include "sql_util/table_helpers/login_attempts.h"
 #include "sql_util/table_helpers/people.h"
@@ -81,6 +87,67 @@ TEST(RegisterTest, ANewPersonGetsAnAccountAndOneEmail) {
     });
 }
 
+// C12: nothing in the answer says whether an address has an account.
+TEST(RegisterTest, AnAddressWithAnAccountGetsTheAnswerANewOneGets) {
+    TestDatabaseUtil testDb;
+    testDb.RunInTransaction("RegisterKnownAddress", [&](Transaction& transaction) {
+        EndpointTestHelper endpointHelper(transaction, testDb);
+        std::vector<std::string> hooked;
+        auto hook = std::make_shared<PostRegisterHook>();
+        hook->onRegistered = [&hooked](EndpointAuthHelper&, Transaction&, std::int64_t,
+                                       std::string_view email) { hooked.emplace_back(email); };
+        endpointHelper.GetWebApp().SetService<PostRegisterHook>(hook);
+        Auth::PersonHelper(testDb.GetDatabaseHelper()).CreateFullyValidatedUser(
+            transaction, Auth::PersonInfo{"known@example.com", "Known", "Person"}, "pw");
+        TableHelpers::People people(testDb.GetDatabaseHelper());
+        const KeyValueTable before = people.LookupPersonByEmail(transaction, "known@example.com");
+        const size_t peopleBefore = people.GetPeople(transaction).size();
+
+        // Capitals and spaces don't make it another address, or another answer.
+        crow::response known = PostRegister(endpointHelper, AccountBody(" Known@Example.com "));
+        EXPECT_EQ(people.GetPeople(transaction).size(), peopleBefore);
+        crow::response unknown = PostRegister(endpointHelper, AccountBody("unknown@example.com"));
+
+        EXPECT_EQ(known.code, 200) << known.body;
+        EXPECT_EQ(known.code, unknown.code);
+        EXPECT_EQ(known.body, unknown.body);
+        ASSERT_EQ(known.headers.size(), unknown.headers.size());
+        for (const auto& [name, value] : known.headers) {
+            EXPECT_EQ(unknown.get_header_value(name), value) << name;
+        }
+
+        // The account is untouched, its password above all.
+        EXPECT_EQ(people.LookupPersonByEmail(transaction, "known@example.com"), before);
+        // Each address got one email; only the owner's says there is an account.
+        const auto& messages = endpointHelper.GetMailHelper()->GetMessages();
+        ASSERT_EQ(messages.size(), 2u);
+        EXPECT_EQ(messages[0].GetTo()[0].address, "known@example.com");
+        EXPECT_NE(messages[0].GetSubject().find("You already have"), std::string::npos);
+        EXPECT_EQ(messages[1].GetTo()[0].address, "unknown@example.com");
+        EXPECT_EQ(messages[1].GetSubject().find("You already have"), std::string::npos);
+        // The app's hook is for new accounts.
+        EXPECT_EQ(hooked, std::vector<std::string>{"unknown@example.com"});
+    });
+}
+
+// Registering twice, the first email never opened.
+TEST(RegisterTest, AnAccountNotYetVerifiedGetsTheSameAnswerToo) {
+    TestDatabaseUtil testDb;
+    testDb.RunInTransaction("RegisterTwice", [&](Transaction& transaction) {
+        EndpointTestHelper endpointHelper(transaction, testDb);
+
+        crow::response first = PostRegister(endpointHelper, AccountBody("alice@example.com"));
+        crow::response second = PostRegister(endpointHelper, AccountBody("alice@example.com"));
+
+        EXPECT_EQ(first.code, 200) << first.body;
+        EXPECT_EQ(second.code, first.code) << second.body;
+        EXPECT_EQ(second.body, first.body);
+        const auto& messages = endpointHelper.GetMailHelper()->GetMessages();
+        ASSERT_EQ(messages.size(), 2u);
+        EXPECT_NE(messages[1].GetSubject().find("You already have"), std::string::npos);
+    });
+}
+
 TEST(RegisterTest, OneRequestUnderTheLimitWorksAndTheNextIsRefused) {
     TestDatabaseUtil testDb;
     testDb.RunInTransaction("RegisterAtLimit", [&](Transaction& transaction) {
@@ -149,8 +216,8 @@ TEST(RegisterTest, TheRefusalIsTheSameForAKnownAddressAndAnUnknownOne) {
     });
 }
 
-// The request for an address that has an account fails in the database, and
-// that failure takes its transaction with it. It must have been counted by then.
+// A failure takes its transaction with it, so the request must have been counted
+// by then.
 TEST(RegisterTest, ARequestThatFailsCountsTowardsTheLimit) {
     TestDatabaseUtil testDb;
     testDb.RunInTransaction("RegisterCountsFailures", [&](Transaction& transaction) {

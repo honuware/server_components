@@ -79,6 +79,82 @@ TEST(PersonHelperTest, PreliminaryRegisterPersonBasic) {
         });
 }
 
+TEST(PersonHelperTest, RegisterPersonOrTellTheOwnerMakesANewAccount) {
+    TestDatabaseUtil testDb;
+    testDb.RunInTransaction("RegisterOrTellNew", [&](Transaction& transaction) {
+        TestMailHelperPtr mailHelper = MakeTestMailHelper();
+        auto secrets = Secrets::Test::MakeTestSecretsHelper();
+        PersonHelper helper = MakePersonHelper(transaction, testDb.GetDatabaseHelper());
+
+        EXPECT_TRUE(helper.RegisterPersonOrTellTheOwner(
+            transaction, secrets, mailHelper,
+            PersonInfo{ "user1@example.com", "First", "Last" }, "Password123!"));
+
+        TableHelpers::People people(testDb.GetDatabaseHelper());
+        EXPECT_FALSE(people.LookupPersonByEmail(transaction, "user1@example.com").empty());
+        ASSERT_EQ(mailHelper->GetMessages().size(), 1u);
+        EXPECT_EQ(mailHelper->GetMessages()[0].GetSubject(),
+                  secrets->LookupSecretTest(Secrets::kMailActivationEmailSubject));
+    });
+}
+
+TEST(PersonHelperTest, RegisterPersonOrTellTheOwnerEmailsTheOwnerOfATakenAddress) {
+    TestDatabaseUtil testDb;
+    testDb.RunInTransaction("RegisterOrTellTaken", [&](Transaction& transaction) {
+        TestMailHelperPtr mailHelper = MakeTestMailHelper();
+        auto secrets = Secrets::Test::MakeTestSecretsHelper();
+        PersonHelper helper = MakePersonHelper(transaction, testDb.GetDatabaseHelper());
+        helper.CreateFullyValidatedUser(
+            transaction, PersonInfo{ "owner@example.com", "Olive", "Owner" }, "Password123!");
+        TableHelpers::People people(testDb.GetDatabaseHelper());
+        const KeyValueTable before = people.LookupPersonByEmail(transaction, "owner@example.com");
+
+        EXPECT_FALSE(helper.RegisterPersonOrTellTheOwner(
+            transaction, secrets, mailHelper,
+            PersonInfo{ "OWNER@example.com", "Mallory", "Somebody" }, "Other456!"));
+
+        EXPECT_EQ(people.LookupPersonByEmail(transaction, "owner@example.com"), before);
+        ASSERT_EQ(mailHelper->GetMessages().size(), 1u);
+        const auto& message = mailHelper->GetMessages()[0];
+        ASSERT_EQ(message.GetTo().size(), 1u);
+        EXPECT_EQ(message.GetTo()[0].address, "owner@example.com");
+        EXPECT_THAT(message.GetBodyHtml(), HasSubstr(
+            "href=\"" + secrets->LookupSecretTest(Secrets::kWebsiteAddressLogin) +
+            secrets->LookupSecretTest(Secrets::kWebsiteLoginLink) + "\""));
+        // Nothing the request chose reaches the owner.
+        EXPECT_THAT(message.GetBodyHtml(), ::testing::Not(HasSubstr("Mallory")));
+        // And it is a message that can be sent, with no name for the address.
+        EXPECT_THAT(::Mail::MailMessageText(message), HasSubstr("owner@example.com"));
+    });
+}
+
+// What can't be stored fails for a taken address as it does for a free one.
+TEST(PersonHelperTest, RegisterPersonOrTellTheOwnerFailsAlikeForBothKindsOfAddress) {
+    TestDatabaseUtil testDb;
+    std::vector<std::string> errors;
+    for (const char* email : { "owner@example.com", "nobody@example.com" }) {
+        testDb.RunInTransaction("RegisterOrTellFails", [&](Transaction& transaction) {
+            TestMailHelperPtr mailHelper = MakeTestMailHelper();
+            auto secrets = Secrets::Test::MakeTestSecretsHelper();
+            PersonHelper helper = MakePersonHelper(transaction, testDb.GetDatabaseHelper());
+            helper.CreateFullyValidatedUser(
+                transaction, PersonInfo{ "owner@example.com", "Olive", "Owner" }, "Password123!");
+            try {
+                helper.RegisterPersonOrTellTheOwner(
+                    transaction, secrets, mailHelper,
+                    PersonInfo{ email, "not UTF-8: \xff", "Last" }, "Password123!");
+                ADD_FAILURE() << "stored for " << email;
+            }
+            catch (const std::exception& e) {
+                errors.push_back(e.what());
+            }
+            EXPECT_TRUE(mailHelper->GetMessages().empty());
+        });
+    }
+    ASSERT_EQ(errors.size(), 2u);
+    EXPECT_EQ(errors[0], errors[1]);
+}
+
 TEST(PersonHelperTest, PreliminaryRegisterPersonNoEmail) {
     TestDatabaseUtil testDb;
     testDb.RunInTransaction("PreliminaryRegisterPersonNoEmail", [&](Transaction& transaction) {

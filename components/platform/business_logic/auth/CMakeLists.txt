@@ -21,6 +21,8 @@ target_sources(honuware_platform
     id_token_verifier.cpp
     stand_in_identity_provider.h
     stand_in_identity_provider.cpp
+    account_exists_mail.h
+    account_exists_mail.cpp
     login_gate.h
     login_gate.cpp
     password_reset_helper.h
@@ -78,6 +80,7 @@ target_sources(${HONUWARE_TESTS_TARGET}
     form_encoding_test.cpp
     id_token_verifier_test.cpp
     stand_in_identity_provider_test.cpp
+    account_exists_mail_test.cpp
     login_gate_test.cpp
     password_reset_helper_test.cpp
     password_reset_mail_test.cpp

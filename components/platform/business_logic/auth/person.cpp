@@ -1,5 +1,6 @@
 #include "person.h"
 
+#include <pqxx/except>
 #include <sodium.h>
 #include <stdexcept>
 #include <string>
@@ -13,6 +14,7 @@
 #include "sql_util/database_common.h" // StringFromInt etc.
 #include "util/mail/mail_helper.h"
 #include "sql_util/table_helpers/email_verifications.h"
+#include "account_exists_mail.h"
 #include "person_verify_mail.h"
 #include "sql_util/table_helpers/device_tokens.h"
 #include "sql_util/table_helpers/sessions.h"
@@ -164,6 +166,47 @@ void PersonHelper::PreliminaryRegisterPerson(
         message.SetBodyHtml(mailBody);
         mailHelper->SendMail(message);
     }
+}
+
+bool PersonHelper::RegisterPersonOrTellTheOwner(
+    Transaction& transaction,
+    Secrets::SecretsHelperPtr secrets,
+    ::Mail::MailHelperPtr mailHelper,
+    const PersonInfo& personInfo,
+    std::string_view password) {
+    // Let the insert say whether the address is taken. Looking first would let
+    // a request that can't be stored (a name that isn't UTF-8, say) succeed for
+    // a taken address and fail for a free one.
+    transaction.RunSqlStatement("SAVEPOINT register_person");
+    try {
+        PreliminaryRegisterPerson(
+            transaction, secrets, mailHelper, personInfo, password, /*sendEmail=*/true);
+        transaction.RunSqlStatement("RELEASE SAVEPOINT register_person");
+        return true;
+    }
+    catch (const pqxx::unique_violation&) {
+        transaction.RunSqlStatement("ROLLBACK TO SAVEPOINT register_person");
+        transaction.RunSqlStatement("RELEASE SAVEPOINT register_person");
+    }
+
+    const KeyValueTable person = people_.LookupPersonByEmail(transaction, personInfo.email);
+    if (person.empty()) {
+        // Two requests with a new address at once, and the other one's account
+        // is already gone again.
+        throw std::runtime_error(
+            "PersonHelper::RegisterPersonOrTellTheOwner - please try again");
+    }
+    const ::Mail::TenantBranding branding =
+        ::Mail::LoadTenantBranding(*secrets, transaction);
+    // No name with the address: see account_exists_mail.h.
+    ::Mail::MailMessage message(
+        ::Mail::LoadSenderAddress(*secrets, transaction),
+        ::Mail::MailAddress{ "", person.at(std::string(DbSchema::kPeopleEmail)) });
+    message.SetSubject(Mail::GenerateAccountExistsMailSubject(branding));
+    message.SetBodyHtml(Mail::GenerateAccountExistsMailBody(
+        branding, secrets->LookupSecret(transaction, Secrets::kWebsiteLoginLink)));
+    mailHelper->SendMail(message);
+    return false;
 }
 
 void PersonHelper::VerifyPersonEmail(
