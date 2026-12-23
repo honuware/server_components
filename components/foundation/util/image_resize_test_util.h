@@ -11,5 +11,9 @@ namespace Test {
 // that an image is measured, and refused, without being decoded.
 std::vector<char> MakePngWithoutPixels(uint32_t width, uint32_t height);
 
+// The same for a JPEG: a valid header saying `width` x `height`, in colour
+// and without chroma subsampling, up to where the pixels would start.
+std::vector<char> MakeJpegWithoutPixels(uint16_t width, uint16_t height);
+
 }  // namespace Test
 }  // namespace ImageResize

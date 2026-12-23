@@ -143,6 +143,40 @@ TEST(UploadUserPhotoTest, UploadUserPhotoOfTooManyPixelsIsRefused) {
     Auth::ServerConfig::Shutdown();
 }
 
+TEST(UploadUserPhotoTest, UploadUserPhotoOfAJpegOverLibjpegsLargestSideIsRefused) {
+    Auth::ServerConfig::Shutdown();
+    Auth::ServerConfig::InitializeTestMode();
+
+    TestDatabaseUtil testDb;
+    testDb.RunInTransaction("UploadUserPhotoJpegSide", [&](Transaction& transaction) {
+        EndpointTestHelper endpointHelper(transaction, testDb);
+
+        int64_t personId = 0;
+        SetupLoggedInUser(transaction, testDb, endpointHelper, personId);
+
+        TableHelpers::PhotoSupportTables pst(testDb.GetDatabaseHelper());
+        pst.AddPhotoSupportTable(transaction, "people");
+
+        const auto jpeg = ImageResize::Test::MakeJpegWithoutPixels(65535, 65535);
+
+        crow::request req;
+        req.method = crow::HTTPMethod::Post;
+        req.url = "/api/upload_user_photo/jpeg";
+        req.body.assign(jpeg.begin(), jpeg.end());
+        crow::response resp;
+        endpointHelper.GetWebApp().GetApp().handle_full(req, resp);
+
+        EXPECT_EQ(resp.code, 400);
+        EXPECT_NE(resp.body.find("This image is too large: 65535 by 65535 pixels."),
+                  std::string::npos)
+            << resp.body;
+        Images::ImageHelper imageHelper(testDb.GetDatabaseHelper());
+        EXPECT_FALSE(imageHelper.HasPhoto(transaction, "people", personId));
+    });
+
+    Auth::ServerConfig::Shutdown();
+}
+
 TEST(UploadUserPhotoTest, UploadUserPhotoNotLoggedIn) {
     Auth::ServerConfig::Shutdown();
     Auth::ServerConfig::InitializeTestMode();

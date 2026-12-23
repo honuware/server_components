@@ -12,6 +12,9 @@ namespace ImageResize {
     // (see util/CMakeLists.txt), which had to land first.
     enum ImageType { IMAGE_TYPE_BMP, IMAGE_TYPE_JPEG, IMAGE_TYPE_PNG };
 
+    // The longest side libjpeg decodes. A JPEG can declare up to 65535.
+    inline constexpr int kMaxJpegSide = 65500;
+
     struct ImageDimensions {
         int width = 0;
         int height = 0;
@@ -26,7 +29,8 @@ namespace ImageResize {
     // The image's size, read from the file's header alone: no pixel is decoded
     // and nothing is allocated for one. A file of a few KB can declare a size
     // that would take gigabytes to decode, so an upload is measured with this
-    // before anything decodes it. Throws std::runtime_error (or the decoder's
+    // before anything decodes it. It is the declared size even when that is more
+    // than the decoder takes (see kMaxJpegSide). Throws std::runtime_error (or the decoder's
     // own std::exception) when the header can't be read. A good header says
     // nothing about the pixels after it: see RequireDecodableImage.
     ImageDimensions GetImageDimensions(const std::vector<char>& srcImage, ImageType imageType);

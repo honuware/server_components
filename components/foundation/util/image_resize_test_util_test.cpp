@@ -1,3 +1,4 @@
+#include "image_resize.h"
 #include "image_resize_test_util.h"
 
 #include <cstring>
@@ -23,6 +24,15 @@ TEST(ImageResizeTestUtilTest, MakePngWithoutPixelsHasAHeaderLibpngReads) {
     EXPECT_EQ(png.width, 20000u);
     EXPECT_EQ(png.height, 300u);
     png_image_free(&png);
+}
+
+// GetImageDimensions asks libjpeg, so this too is more than this repo's word.
+TEST(ImageResizeTestUtilTest, MakeJpegWithoutPixelsHasAHeaderLibjpegReads) {
+    const std::vector<char> bytes = ImageResize::Test::MakeJpegWithoutPixels(20000, 300);
+    EXPECT_LT(bytes.size(), 100u);
+    const ImageDimensions dimensions = GetImageDimensions(bytes, IMAGE_TYPE_JPEG);
+    EXPECT_EQ(dimensions.width, 20000);
+    EXPECT_EQ(dimensions.height, 300);
 }
 
 }  // namespace

@@ -7,6 +7,8 @@
 #include <boost/iostreams/device/back_inserter.hpp>
 #include <boost/iostreams/stream.hpp>
 
+#include <utility>
+
 #include "util/image_resize_test_util.h"
 #include "util/secrets/secret_keys.h"
 #include "util/secrets/secrets_helper_test_util.h"
@@ -161,6 +163,31 @@ TEST(ImageHelperTest, UploadRefusesAnImageOfTooManyPixelsAndStoresNothing) {
             EXPECT_EQ(result.errorMessage,
                       "This image is too large: 2147483647 by 2147483647 pixels. "
                       "Please upload a smaller copy of it.");
+        }
+    });
+}
+
+// libjpeg refuses a side over 65500 itself, with an error that isn't about size.
+TEST(ImageHelperTest, UploadRefusesAJpegWithASideOverWhatLibjpegDecodes) {
+    TestDatabaseUtil testDb;
+    testDb.RunInTransaction("JpegSide", [&](Transaction& transaction) {
+        DatabaseHelper databaseHelper = testDb.GetDatabaseHelper();
+        TableHelpers::PhotoSupportTables photoSupportTables(databaseHelper);
+        photoSupportTables.AddPhotoSupportTable(transaction, "people");
+        ImageHelper imageHelper(databaseHelper, Secrets::Test::MakeTestSecretsHelper());
+
+        // The last is only 6.5 million pixels, under the pixel limit.
+        for (const auto& [width, height] : std::vector<std::pair<int, int>>{
+                 {65501, 65501}, {65535, 65535}, {65501, 100}}) {
+            const UploadResult result = imageHelper.UploadAndAssociatePhoto(
+                transaction, "people", 1,
+                ImageResize::Test::MakeJpegWithoutPixels(width, height), "jpeg");
+            EXPECT_FALSE(result.success);
+            EXPECT_EQ(result.errorMessage,
+                      "This image is too large: " + std::to_string(width) + " by "
+                          + std::to_string(height)
+                          + " pixels. Please upload a smaller copy of it.");
+            EXPECT_FALSE(imageHelper.HasPhoto(transaction, "people", 1));
         }
     });
 }

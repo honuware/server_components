@@ -172,6 +172,22 @@ namespace ImageResize {
             EXPECT_EQ(dims.height, 50000);
         }
 
+        // A JPEG's sides are two bytes each, and libjpeg reads none over 65500.
+        TEST(ImageResizeTest, GetImageDimensionsReadsAJpegsSizeOverWhatLibjpegDecodes)
+        {
+            for (int side : { kMaxJpegSide, kMaxJpegSide + 1, 65535 }) {
+                auto dims = GetImageDimensions(
+                    ImageResize::Test::MakeJpegWithoutPixels(side, side), IMAGE_TYPE_JPEG);
+                EXPECT_EQ(dims.width, side);
+                EXPECT_EQ(dims.height, side);
+
+                dims = GetImageDimensions(
+                    ImageResize::Test::MakeJpegWithoutPixels(side, 100), IMAGE_TYPE_JPEG);
+                EXPECT_EQ(dims.width, side);
+                EXPECT_EQ(dims.height, 100);
+            }
+        }
+
         TEST(ImageResizeTest, GetImageDimensionsReadsABmpsHeaderWithoutItsPixels)
         {
             boost::gil::rgb8_image_t img(12, 7);
@@ -219,6 +235,10 @@ namespace ImageResize {
             std::vector<char> cutOff = ImageResize::Test::MakePngWithoutPixels(64, 64);
             cutOff.resize(22);
             EXPECT_THROW(GetImageDimensions(cutOff, IMAGE_TYPE_PNG), std::exception);
+            cutOff = ImageResize::Test::MakeJpegWithoutPixels(64, 64);
+            cutOff.resize(8);
+            EXPECT_THROW(GetImageDimensions(cutOff, IMAGE_TYPE_JPEG), std::exception);
+            EXPECT_THROW(GetImageDimensions({}, IMAGE_TYPE_JPEG), std::exception);
 
             // Sizes the PNG format doesn't allow.
             EXPECT_THROW(

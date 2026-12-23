@@ -39,5 +39,19 @@ std::vector<char> MakePngWithoutPixels(uint32_t width, uint32_t height) {
     return std::vector<char>(png.begin(), png.end());
 }
 
+std::vector<char> MakeJpegWithoutPixels(uint16_t width, uint16_t height) {
+    const std::string size = BigEndian((static_cast<uint32_t>(height) << 16) | width);
+    // Each part is its marker, its length (2 bytes), then its data.
+    const std::string jpeg = std::string("\xff\xd8")
+        // The frame: 8 bits a sample, the size, and three colours, each its
+        // number, its sampling (1 x 1) and its quantization table.
+        + std::string("\xff\xc0\x00\x11\x08", 5) + size
+        + std::string("\x03\x01\x11\x00\x02\x11\x00\x03\x11\x00", 10)
+        // The scan: the same three colours, each with its Huffman tables, then
+        // which coefficients it holds (0 to 63).
+        + std::string("\xff\xda\x00\x0c\x03\x01\x00\x02\x00\x03\x00\x00\x3f\x00", 14);
+    return std::vector<char>(jpeg.begin(), jpeg.end());
+}
+
 }  // namespace Test
 }  // namespace ImageResize

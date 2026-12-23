@@ -14,11 +14,17 @@
 
 #include <algorithm>
 #include <cmath>
+#include <csetjmp>
 #include <cstdint>
+#include <cstdio>
 #include <cstring>
 #include <limits>
 #include <stdexcept>
 #include <string>
+
+// After <cstdio>, whose types they use without including it.
+#include <jerror.h>
+#include <jpeglib.h>
 
 namespace ImageResize {
 
@@ -146,18 +152,78 @@ namespace ImageResize {
             return { readSide(kWidthOffset), readSide(kHeightOffset) };
         }
 
-        // The size a JPEG or BMP declares. read_image_info stops at the header.
-        template <typename FormatTag>
-        ImageDimensions ReadHeaderDimensions(
-            const std::vector<char>& srcImage, const FormatTag& formatTag) {
+        static_assert(kMaxJpegSide == JPEG_MAX_DIMENSION);
+
+        // libjpeg reports an error by calling error_exit, which must not return.
+        // A C++ exception can't be thrown through its C code, so this jumps back
+        // to the caller, as libjpeg's own example does.
+        struct JpegErrors {
+            jpeg_error_mgr base;   // first, as libjpeg only knows of this part
+            std::jmp_buf jump;
+            char message[JMSG_LENGTH_MAX];
+        };
+
+        void JumpOnJpegError(j_common_ptr jpeg) {
+            auto* errors = reinterpret_cast<JpegErrors*>(jpeg->err);
+            jpeg->err->format_message(jpeg, errors->message);
+            std::longjmp(errors->jump, 1);
+        }
+
+        void IgnoreJpegWarning(j_common_ptr) {}
+
+        // The size a JPEG declares. jpeg_read_header stops where the pixels start.
+        //
+        // Not asked of GIL's read_image_info: libjpeg refuses a side over
+        // kMaxJpegSide with an error, and GIL passes on only that there was one.
+        // libjpeg has read the size by then, and the caller has to know it, to
+        // tell a person their image is too large. The size is libjpeg's own
+        // reading of the file, so it is always the one the decoder would use.
+        ImageDimensions ReadJpegDimensions(const std::vector<char>& srcImage) {
+            // Nothing with a destructor may be made between setjmp and the last
+            // libjpeg call: the jump would skip it.
+            jpeg_decompress_struct jpeg;
+            std::memset(&jpeg, 0, sizeof(jpeg));
+            JpegErrors errors;
+            jpeg.err = jpeg_std_error(&errors.base);
+            errors.base.error_exit = JumpOnJpegError;
+            errors.base.output_message = IgnoreJpegWarning;
+            if (setjmp(errors.jump)) {
+                const ImageDimensions declared{
+                    static_cast<int>(jpeg.image_width), static_cast<int>(jpeg.image_height) };
+                jpeg_destroy_decompress(&jpeg);
+                if (errors.base.msg_code == JERR_IMAGE_TOO_BIG) {
+                    return declared;
+                }
+                throw std::runtime_error(std::string("Not a readable JPEG: ") + errors.message);
+            }
+            jpeg_create_decompress(&jpeg);
+            jpeg_mem_src(
+                &jpeg, reinterpret_cast<const unsigned char*>(srcImage.data()), srcImage.size());
+            jpeg_read_header(&jpeg, TRUE);
+            const ImageDimensions dimensions{
+                static_cast<int>(jpeg.image_width), static_cast<int>(jpeg.image_height) };
+            jpeg_destroy_decompress(&jpeg);
+            return dimensions;
+        }
+
+        // The size a BMP declares. read_image_info stops at the header.
+        ImageDimensions ReadBmpDimensions(const std::vector<char>& srcImage) {
+            // GIL's reader checks neither of these: it takes bytes that aren't
+            // a BMP, and reads on past the end of a short file. The width and
+            // height end at byte 26.
+            constexpr size_t kSizeEnd = 26;
+            if (srcImage.size() < kSizeEnd || srcImage[0] != 'B' || srcImage[1] != 'M') {
+                throw std::runtime_error("Not a readable BMP: it has no BMP header");
+            }
             ArraySource source(srcImage.data(), srcImage.size());
             ArrayStream inputStream(source);
-            const auto header = boost::gil::read_image_info(inputStream, formatTag);
+            const auto header =
+                boost::gil::read_image_info(inputStream, boost::gil::bmp_tag());
             const ImageDimensions dimensions{
                 static_cast<int>(header._info._width),
                 static_cast<int>(header._info._height) };
             if (dimensions.width < 1 || dimensions.height < 1) {
-                throw std::runtime_error("Not a readable image: its size is not valid");
+                throw std::runtime_error("Not a readable BMP: its size is not valid");
             }
             return dimensions;
         }
@@ -182,18 +248,10 @@ namespace ImageResize {
     ImageDimensions GetImageDimensions(
         const std::vector<char>& srcImage, ImageType imageType) {
         switch (imageType) {
-        case IMAGE_TYPE_BMP: {
-            // GIL's reader checks neither of these: it takes bytes that aren't
-            // a BMP, and reads on past the end of a short file. The width and
-            // height end at byte 26.
-            constexpr size_t kSizeEnd = 26;
-            if (srcImage.size() < kSizeEnd || srcImage[0] != 'B' || srcImage[1] != 'M') {
-                throw std::runtime_error("Not a readable BMP: it has no BMP header");
-            }
-            return ReadHeaderDimensions(srcImage, boost::gil::bmp_tag());
-        }
+        case IMAGE_TYPE_BMP:
+            return ReadBmpDimensions(srcImage);
         case IMAGE_TYPE_JPEG:
-            return ReadHeaderDimensions(srcImage, boost::gil::jpeg_tag());
+            return ReadJpegDimensions(srcImage);
         case IMAGE_TYPE_PNG:
             return ReadPngDimensions(srcImage);
         }

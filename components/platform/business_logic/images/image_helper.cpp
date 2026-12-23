@@ -1,5 +1,6 @@
 #include "image_helper.h"
 
+#include <algorithm>
 #include <cstdint>
 #include <iomanip>
 #include <sstream>
@@ -157,8 +158,11 @@ std::optional<PhotoData> ImageHelper::EnforceMaxDimensions(
 
     // Before anything below decodes the file. The upload's size in bytes is no
     // guide: 110 KB of PNG can declare 30000 x 30000 blank pixels, 2.7 GB once
-    // decoded.
-    if (static_cast<int64_t>(dims.width) * dims.height > maxPixels) {
+    // decoded. A JPEG with a side the decoder doesn't take is too large however
+    // few pixels it has.
+    const bool overJpegSide = imageTypeEnum == ImageResize::IMAGE_TYPE_JPEG
+        && std::max(dims.width, dims.height) > ImageResize::kMaxJpegSide;
+    if (overJpegSide || static_cast<int64_t>(dims.width) * dims.height > maxPixels) {
         errorMessage = FormatString(kTooManyPixelsMessage, {
             {"width", std::to_string(dims.width)},
             {"height", std::to_string(dims.height)}});
