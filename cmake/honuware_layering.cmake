@@ -71,6 +71,9 @@ cmake_policy(SET CMP0057 NEW)
 #   honuware_tests may link it, so an app that doesn't use video gets no video
 #   table, migration, route or test. honuware_video_tests is its own test bag,
 #   for the same reason.
+#   honuware_live (W8 of the same plan) is live sessions, one layer above
+#   honuware_video and opt-in the same way, with its own bag, honuware_live_tests.
+#   Nothing in honuware_video may link it: an app can use video without it.
 set(HONUWARE_ALLOW_honuware_foundation  "")
 set(HONUWARE_ALLOW_honuware_data        honuware_foundation)
 set(HONUWARE_ALLOW_honuware_services    honuware_data honuware_foundation)
@@ -86,6 +89,8 @@ set(HONUWARE_ALLOW_honuware_testing     honuware_platform honuware_services honu
 set(HONUWARE_ALLOW_honuware_tests       honuware_testing honuware_platform honuware_services honuware_data honuware_claude honuware_square honuware_stripe honuware_paypal honuware_authorize_net honuware_payments honuware_scheduler honuware_foundation)
 set(HONUWARE_ALLOW_honuware_video       honuware_platform honuware_claude honuware_stripe honuware_paypal honuware_authorize_net honuware_payments honuware_services honuware_data honuware_foundation)
 set(HONUWARE_ALLOW_honuware_video_tests honuware_video honuware_testing honuware_platform honuware_services honuware_data honuware_claude honuware_square honuware_stripe honuware_paypal honuware_authorize_net honuware_payments honuware_foundation)
+set(HONUWARE_ALLOW_honuware_live        honuware_video honuware_platform honuware_claude honuware_stripe honuware_paypal honuware_authorize_net honuware_payments honuware_services honuware_data honuware_foundation)
+set(HONUWARE_ALLOW_honuware_live_tests  honuware_live honuware_video honuware_testing honuware_platform honuware_services honuware_data honuware_claude honuware_square honuware_stripe honuware_paypal honuware_authorize_net honuware_payments honuware_foundation)
 
 # The complete set of DAG-governed targets. Anything NOT in this list (Conan
 # imported targets, leaf executables) is ignored by the checks.
@@ -104,7 +109,9 @@ set(HONUWARE_COMPONENTS
     honuware_testing
     honuware_tests
     honuware_video
-    honuware_video_tests)
+    honuware_video_tests
+    honuware_live
+    honuware_live_tests)
 
 # --- Internal: check a target's declared/resolved deps against its allow-list --
 function(_honuware_check_component_deps name deps)
