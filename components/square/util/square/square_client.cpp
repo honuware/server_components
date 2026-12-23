@@ -439,13 +439,20 @@ private:
                 Http::HttpRequest request;
                 request.url = baseUrl_ + endpoint;
                 request.method = "GET";
+                request.timeoutMilliseconds = kRequestTimeoutMilliseconds;
+                request.connectTimeoutMilliseconds = kConnectTimeoutMilliseconds;
                 request.headers = {
                     {"Authorization", "Bearer " + accessToken_},
                     {"Accept", "application/json"},
                     {"Square-Version", std::string(kApiVersion)}
                 };
 
-                auto response = httpClient_->Execute(request);
+                Http::HttpResponse response;
+                try {
+                    response = httpClient_->Execute(request);
+                } catch (const std::exception& e) {
+                    throw NetworkException(e.what());
+                }
                 auto json = Json::Value::FromText(response.body);
 
                 if (response.statusCode >= 400) {

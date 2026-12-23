@@ -589,6 +589,31 @@ TEST(SquareClientTest, ListCardsEmpty) {
     EXPECT_TRUE(cards.empty());
 }
 
+// A GET whose connection is lost
+
+TEST(SquareClientTest, AGetThatLosesItsConnectionIsTriedAgain) {
+    RetriedPayment customer;
+    customer.http->QueueError("connection reset");
+    customer.http->QueueResponse(200, R"({"customer": {"id": "cust_1"}})");
+    EXPECT_EQ(customer.square->GetCustomer("cust_1").customerId, "cust_1");
+    EXPECT_EQ(customer.http->GetRequestCount(), 2);
+
+    RetriedPayment cards;
+    cards.http->QueueError("connection reset");
+    cards.http->QueueResponse(200, R"({"cards": [{"id": "card_1"}]})");
+    EXPECT_EQ(cards.square->ListCards("cust_1").size(), 1);
+    EXPECT_EQ(cards.http->GetRequestCount(), 2);
+}
+
+TEST(SquareClientTest, AGetHasATimeLimit) {
+    RetriedPayment f;
+    f.http->QueueResponse(200, R"({"customer": {"id": "cust_1"}})");
+    f.square->GetCustomer("cust_1");
+    ASSERT_EQ(f.http->GetRequestCount(), 1);
+    EXPECT_GT(f.http->GetRequests()[0].timeoutMilliseconds, 0);
+    EXPECT_GT(f.http->GetRequests()[0].connectTimeoutMilliseconds, 0);
+}
+
 // DisableCard tests
 
 TEST(SquareClientTest, DisableCardSuccess) {
