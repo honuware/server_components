@@ -12,6 +12,7 @@
 #include "business_logic/video/share_link_service.h"
 #include "business_logic/video/video_access_policy.h"
 #include "business_logic/video/video_service.h"
+#include "endpoints/chapters.h"
 #include "endpoints/csrf_guard.h"
 #include "endpoints/video_endpoint_helper.h"
 #include "endpoints/web_app.h"
@@ -65,6 +66,7 @@ Json::Value WatchJson(
         { "url", TextOrNull(playback.url) },
         { "mime_type", TextOrNull(playback.mimeType) },
     });
+    body["chapters"] = ChaptersJson(transaction, helper.GetDatabaseHelper(), video.id);
     return Json::Value(std::move(body));
 }
 

@@ -82,7 +82,8 @@ TEST(VideoSchemaTest, CreationOrderMatchesMakeVideoTables) {
 
     EXPECT_EQ(added, created);
     EXPECT_EQ(added, (std::set<std::string>{
-        "videos", "video_sources", "video_access_permissions", "video_share_links" }));
+        "videos", "video_sources", "video_access_permissions", "video_share_links",
+        "video_templates", "chapter_kinds", "video_chapters" }));
 }
 
 // An app that calls none of the video functions gets no video table.
@@ -98,7 +99,7 @@ TEST(VideoSchemaTest, EveryChildTableReferencesVideos) {
     TestDatabaseUtil testDb;
     testDb.RunInTransaction("VideoSchemaChildren", [&](Transaction& transaction) {
         EXPECT_THAT(DbMeta::ListChildTables(transaction, kVideosTable), UnorderedElementsAre(
-            "video_sources", "video_access_permissions", "video_share_links"));
+            "video_sources", "video_access_permissions", "video_share_links", "video_chapters"));
     });
 }
 
@@ -179,6 +180,34 @@ TEST(VideoSchemaTest, UnknownWordsAndNegativeLengthsAreRefused) {
         EXPECT_TRUE(IsRefused(transaction,
             "INSERT INTO video_sources (video_id, provider, external_ref) VALUES ("
             + video + ", 'vimeo', '123')"));
+    });
+}
+
+TEST(VideoSchemaTest, OneDefaultTemplatePerKindIsEnforcedByTheDatabase) {
+    TestDatabaseUtil testDb;
+    testDb.RunInTransaction("VideoSchemaTemplateDefault", [&](Transaction& transaction) {
+        CreateVideoTables(transaction, ComposedInfo());
+        const std::string insert =
+            "INSERT INTO video_templates (name, kind, design, is_default) VALUES ";
+        transaction.RunSqlStatement(insert + "('A', 'intro', '{}', true)");
+        EXPECT_TRUE(IsRefused(transaction, insert + "('B', 'intro', '{}', true)"));
+        EXPECT_FALSE(IsRefused(transaction, insert + "('B', 'intro', '{}', false), ('C', 'outro', '{}', true)"));
+        EXPECT_TRUE(IsRefused(transaction, insert + "('D', 'poster', '{}', false)"));
+    });
+}
+
+TEST(VideoSchemaTest, ChaptersOfAVideoStartAtDifferentTimes) {
+    TestDatabaseUtil testDb;
+    testDb.RunInTransaction("VideoSchemaChapters", [&](Transaction& transaction) {
+        const std::string video = AddVideo(transaction, testDb);
+        const std::string insert =
+            "INSERT INTO video_chapters (video_id, title, start_ms) VALUES (" + video + ", 'A', ";
+        transaction.RunSqlStatement(insert + "0)");
+        EXPECT_TRUE(IsRefused(transaction, insert + "0)"));
+        EXPECT_TRUE(IsRefused(transaction, insert + "-1)"));
+        EXPECT_FALSE(IsRefused(transaction, insert + "1)"));
+        transaction.RunSqlStatement("INSERT INTO chapter_kinds (name) VALUES ('Demo')");
+        EXPECT_TRUE(IsRefused(transaction, "INSERT INTO chapter_kinds (name) VALUES ('demo')"));
     });
 }
 

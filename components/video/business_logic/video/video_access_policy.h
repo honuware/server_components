@@ -31,8 +31,8 @@ VideoViewer MakeSignedInViewer(
     int64_t personId,
     bool isAdmin);
 
-// Who may watch which video. The one place that says so: the routes ask it, and
-// TableHelpers::VideosFilter::ForViewer says the same in SQL for lists (a test
+// Who may watch which video, by the rule live sessions share (MayWatch in
+// access_rule.h). The routes ask it, and TableHelpers::VideosFilter::ForViewer says the same in SQL for lists (a test
 // holds the two together).
 class VideoAccessPolicy {
 public:

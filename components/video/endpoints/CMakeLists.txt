@@ -1,18 +1,27 @@
 target_sources(honuware_video
     PRIVATE
+    chapters.h
+    chapters.cpp
     manage_videos.h
     manage_videos.cpp
+    request_fields.h
+    request_fields.cpp
     register_video_endpoints.h
     register_video_endpoints.cpp
     video_endpoint_helper.h
     video_endpoint_helper.cpp
+    video_templates.h
+    video_templates.cpp
     watch_videos.h
     watch_videos.cpp
 )
 
 target_sources(${HONUWARE_VIDEO_TESTS_TARGET}
     PUBLIC
+    chapters_test.cpp
     manage_videos_test.cpp
+    request_fields_test.cpp
+    video_templates_test.cpp
     video_route_census_rows_test.cpp
     watch_videos_test.cpp
     video_endpoint_test_support.h

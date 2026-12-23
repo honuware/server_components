@@ -14,7 +14,9 @@ namespace Endpoints {
 //   GET /api/video/{id}
 //     The same fields and "playback": {kind, youtube_id, url, mime_type}, where
 //     kind is "youtube", "file" or "none" (nothing this server can play) and
-//     what a kind doesn't use is null. 404 for a video the caller may not see,
+//     what a kind doesn't use is null; and "chapters": [{start_ms, title,
+//     kind_id, kind, icon}], first to last, where the last three are null for a
+//     chapter of no kind. 404 for a video the caller may not see,
 //     the same as for one that doesn't exist.
 //
 //   POST /api/video_by_share {"token": "..."}

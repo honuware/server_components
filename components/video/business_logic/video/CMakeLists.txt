@@ -1,5 +1,9 @@
 target_sources(honuware_video
     PRIVATE
+    access_rule.h
+    access_rule.cpp
+    chapter_service.h
+    chapter_service.cpp
     effective_permissions_provider.h
     effective_permissions_provider.cpp
     playback_resolver.h
@@ -8,21 +12,32 @@ target_sources(honuware_video
     share_link_gate.cpp
     share_link_service.h
     share_link_service.cpp
+    template_design.h
+    template_design.cpp
+    text_rules.h
+    text_rules.cpp
     video_access_policy.h
     video_access_policy.cpp
     video_key_value_table.h
     video_key_value_table.cpp
     video_service.h
     video_service.cpp
+    video_template_service.h
+    video_template_service.cpp
 )
 
 target_sources(${HONUWARE_VIDEO_TESTS_TARGET}
     PUBLIC
+    access_rule_test.cpp
+    chapter_service_test.cpp
     effective_permissions_provider_test.cpp
     playback_resolver_test.cpp
     share_link_gate_test.cpp
     share_link_service_test.cpp
+    template_design_test.cpp
+    text_rules_test.cpp
     video_access_policy_test.cpp
     video_key_value_table_test.cpp
     video_service_test.cpp
+    video_template_service_test.cpp
 )
