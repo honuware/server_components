@@ -494,6 +494,123 @@ TEST(LoginGateTest, FrameworkSecretDefaultsMatchThePlan) {
                   Secrets::kAuthPasswordResetRequestWindowInMicros), "3600000000");
 }
 
+// ---------- CheckBeforeRegister ----------
+
+void SeedRegisterSecrets(
+    Transaction& tx,
+    Secrets::Test::SecretsHelperTestPtr secrets,
+    int64_t emailThreshold,
+    int64_t ipThreshold) {
+    secrets->AddSecret(tx,
+        Secrets::kAuthRegisterMaxRequestsPerEmailPerWindow,
+        std::to_string(emailThreshold));
+    secrets->AddSecret(tx,
+        Secrets::kAuthRegisterMaxRequestsPerIpPerWindow,
+        std::to_string(ipThreshold));
+    secrets->AddSecret(tx,
+        Secrets::kAuthRegisterRequestWindowInMicros,
+        std::to_string(60LL * 1000000LL));
+}
+
+// Recorded as successes, so these rows prove the gate counts volume.
+void InsertRegistrations(
+    Transaction& tx, DatabaseHelper db, int n,
+    std::string_view email, std::string_view ip) {
+    LoginAttempts attempts(db);
+    for (int i = 0; i < n; ++i) {
+        attempts.RecordAttempt(tx, email, ip,
+            DbSchema::kLoginAttemptsKindRegister, /*success=*/true);
+    }
+}
+
+TEST(LoginGateTest, RegisterCapsRequestsPerEmail) {
+    TestDatabaseUtil testDb;
+    testDb.RunInTransaction("RegisterPerEmail", [&](Transaction& tx) {
+        auto secrets = Secrets::Test::MakeTestSecretsHelper();
+        SeedRegisterSecrets(tx, secrets, /*emailThreshold=*/3, /*ipThreshold=*/100);
+        LoginGate gate(testDb.GetDatabaseHelper());
+
+        InsertRegistrations(tx, testDb.GetDatabaseHelper(), 2, "victim@example.com", "10.0.0.1");
+        EXPECT_EQ(gate.CheckBeforeRegister(tx, secrets, "victim@example.com", "203.0.113.7"),
+                  LoginGateResult::Allow);
+        InsertRegistrations(tx, testDb.GetDatabaseHelper(), 1, "victim@example.com", "10.0.0.2");
+        EXPECT_EQ(gate.CheckBeforeRegister(tx, secrets, "Victim@Example.com", "203.0.113.7"),
+                  LoginGateResult::RateLimitedEmail);
+        EXPECT_EQ(gate.CheckBeforeRegister(tx, secrets, "other@example.com", "203.0.113.7"),
+                  LoginGateResult::Allow);
+    });
+}
+
+TEST(LoginGateTest, RegisterCapsRequestsPerIp) {
+    TestDatabaseUtil testDb;
+    testDb.RunInTransaction("RegisterPerIp", [&](Transaction& tx) {
+        auto secrets = Secrets::Test::MakeTestSecretsHelper();
+        SeedRegisterSecrets(tx, secrets, /*emailThreshold=*/100, /*ipThreshold=*/3);
+        for (int i = 0; i < 3; ++i) {
+            InsertRegistrations(tx, testDb.GetDatabaseHelper(), 1,
+                "spray" + std::to_string(i) + "@example.com", "10.0.0.1");
+        }
+
+        LoginGate gate(testDb.GetDatabaseHelper());
+        EXPECT_EQ(gate.CheckBeforeRegister(tx, secrets, "fresh@example.com", "10.0.0.1"),
+                  LoginGateResult::RateLimitedIp);
+        EXPECT_EQ(gate.CheckBeforeRegister(tx, secrets, "fresh@example.com", "10.0.0.2"),
+                  LoginGateResult::Allow);
+        // An empty IP (no proxy plumbing) skips the per-IP bucket.
+        EXPECT_EQ(gate.CheckBeforeRegister(tx, secrets, "fresh@example.com", ""),
+                  LoginGateResult::Allow);
+    });
+}
+
+TEST(LoginGateTest, RegisterAndForgotPasswordCountSeparately) {
+    TestDatabaseUtil testDb;
+    testDb.RunInTransaction("RegisterOwnKind", [&](Transaction& tx) {
+        auto secrets = Secrets::Test::MakeTestSecretsHelper();
+        SeedRegisterSecrets(tx, secrets, 2, 2);
+        SeedForgotPasswordSecrets(tx, secrets, 2, 2);
+        LoginGate gate(testDb.GetDatabaseHelper());
+
+        InsertRequests(tx, testDb.GetDatabaseHelper(), 5, "a@example.com", "10.0.0.1");
+        EXPECT_EQ(gate.CheckBeforeRegister(tx, secrets, "a@example.com", "10.0.0.1"),
+                  LoginGateResult::Allow);
+        InsertRegistrations(tx, testDb.GetDatabaseHelper(), 5, "b@example.com", "10.0.0.2");
+        EXPECT_EQ(gate.CheckBeforeForgotPassword(tx, secrets, "b@example.com", "10.0.0.2"),
+                  LoginGateResult::Allow);
+    });
+}
+
+TEST(LoginGateTest, RegisterDefaultsAreFivePerEmailAndTwentyPerIpAnHour) {
+    TestDatabaseUtil testDb;
+    testDb.RunInTransaction("RegisterDefaults", [&](Transaction& tx) {
+        auto secrets = Secrets::Test::MakeTestSecretsHelper();
+        // The seeded values, then the code's own for a database with no rows.
+        EXPECT_EQ(secrets->LookupSecretTest(
+                      Secrets::kAuthRegisterMaxRequestsPerEmailPerWindow), "5");
+        EXPECT_EQ(secrets->LookupSecretTest(
+                      Secrets::kAuthRegisterMaxRequestsPerIpPerWindow), "20");
+        EXPECT_EQ(secrets->LookupSecretTest(
+                      Secrets::kAuthRegisterRequestWindowInMicros), "3600000000");
+        secrets->AddSecret(tx, Secrets::kAuthRegisterMaxRequestsPerEmailPerWindow, "");
+        secrets->AddSecret(tx, Secrets::kAuthRegisterMaxRequestsPerIpPerWindow, "");
+        secrets->AddSecret(tx, Secrets::kAuthRegisterRequestWindowInMicros, "");
+        LoginGate gate(testDb.GetDatabaseHelper());
+
+        InsertRegistrations(tx, testDb.GetDatabaseHelper(), 4, "u@example.com", "10.9.9.9");
+        EXPECT_EQ(gate.CheckBeforeRegister(tx, secrets, "u@example.com", ""),
+                  LoginGateResult::Allow);
+        InsertRegistrations(tx, testDb.GetDatabaseHelper(), 1, "u@example.com", "10.9.9.9");
+        EXPECT_EQ(gate.CheckBeforeRegister(tx, secrets, "u@example.com", ""),
+                  LoginGateResult::RateLimitedEmail);
+
+        InsertRegistrations(tx, testDb.GetDatabaseHelper(), 14, "v@example.com", "10.9.9.9");
+        EXPECT_EQ(gate.CheckBeforeRegister(tx, secrets, "new@example.com", "10.9.9.9"),
+                  LoginGateResult::Allow);
+        InsertRegistrations(tx, testDb.GetDatabaseHelper(), 1, "v@example.com", "10.9.9.9");
+        EXPECT_EQ(gate.CheckBeforeRegister(tx, secrets, "new@example.com", "10.9.9.9"),
+                  LoginGateResult::RateLimitedIp);
+    });
+}
+
 // ---------- CheckBeforeResetPassword ----------
 
 TEST(LoginGateTest, ResetPasswordRateLimitedPerIpOnFailures) {

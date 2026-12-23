@@ -29,7 +29,7 @@ namespace DbSchema {
 	// people.created_at, sessions.created_at, etc.).
 	inline constexpr std::string_view kLoginAttemptsAttemptedAt = "attempted_at";
 	inline constexpr std::string_view kLoginAttemptsSuccess = "success";
-	// One of "login", "verify", "remember" — see Phase 5.6.
+	// One of the kLoginAttemptsKind* values below.
 	inline constexpr std::string_view kLoginAttemptsKind = "kind";
 
 	// Kind values used by the gate / recorder. Keeping these as
@@ -49,6 +49,9 @@ namespace DbSchema {
 	// failure from the moment it arrives until PayPal has vouched for it. Its row
 	// is removed when PayPal couldn't be asked.
 	inline constexpr std::string_view kLoginAttemptsKindPayPalWebhook = "paypal_webhook";
+	// Registering: every request counts, per email and per IP, as for a
+	// password reset request, because each one that works sends a mail.
+	inline constexpr std::string_view kLoginAttemptsKindRegister = "register";
 
 	void MakeLoginAttemptsTable(DatabaseInfo databaseInfo);
 

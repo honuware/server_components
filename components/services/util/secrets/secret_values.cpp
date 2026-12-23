@@ -153,6 +153,12 @@ inline constexpr std::string_view kAuthPasswordResetFailureWindowInMicrosValue =
 // Events from one address PayPal did not vouch for: 20 in 15 minutes.
 inline constexpr std::string_view kPayPalWebhookMaxFailuresPerIpPerWindowValue = "20";
 inline constexpr std::string_view kPayPalWebhookFailureWindowInMicrosValue = "900000000";
+// Registering: the same caps as asking for a reset link, 5 per address and 20
+// per IP in any hour. A studio signing up a full class on its own wifi can
+// raise the second.
+inline constexpr std::string_view kAuthRegisterMaxRequestsPerEmailPerWindowValue = "5";
+inline constexpr std::string_view kAuthRegisterMaxRequestsPerIpPerWindowValue = "20";
+inline constexpr std::string_view kAuthRegisterRequestWindowInMicrosValue = "3600000000";
 
 // Phase 9.2 of the security review: digest delivery for admin_alerts.
 // Recipient is empty by default — operators MUST set this in
@@ -280,6 +286,9 @@ void FillInSecretsStringView(std::function<void(std::string_view, std::string_vi
     addSecret(kAuthPasswordResetFailureWindowInMicros, kAuthPasswordResetFailureWindowInMicrosValue);
     addSecret(kPayPalWebhookMaxFailuresPerIpPerWindow, kPayPalWebhookMaxFailuresPerIpPerWindowValue);
     addSecret(kPayPalWebhookFailureWindowInMicros, kPayPalWebhookFailureWindowInMicrosValue);
+    addSecret(kAuthRegisterMaxRequestsPerEmailPerWindow, kAuthRegisterMaxRequestsPerEmailPerWindowValue);
+    addSecret(kAuthRegisterMaxRequestsPerIpPerWindow, kAuthRegisterMaxRequestsPerIpPerWindowValue);
+    addSecret(kAuthRegisterRequestWindowInMicros, kAuthRegisterRequestWindowInMicrosValue);
     addSecret(kAdminAlertsRecipient, kAdminAlertsRecipientValue);
     addSecret(kAdminAlertsLastNotifiedUs, kAdminAlertsLastNotifiedUsValue);
     addSecret(kServerProductionMode, kServerProductionModeValue);

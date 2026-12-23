@@ -82,6 +82,16 @@ public:
         std::string_view email,
         std::string_view ip);
 
+    // Pre-flight check for /api/register. Caps REQUESTS per email and per IP,
+    // as forgot password does and in the same order: a registration mails an
+    // activation link to whatever address was typed, so without a cap anyone
+    // could have the studio mail strangers at will.
+    LoginGateResult CheckBeforeRegister(
+        Transaction& transaction,
+        Secrets::SecretsHelperPtr secrets,
+        std::string_view email,
+        std::string_view ip);
+
     // Pre-flight check for /api/reset_password (a reset link being used).
     // Failures per IP only, like verify: the caller has no confirmed email.
     LoginGateResult CheckBeforeResetPassword(

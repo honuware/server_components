@@ -177,6 +177,13 @@ inline constexpr std::string_view kAuthPasswordResetFailureWindowInMicros = "aut
 inline constexpr std::string_view kPayPalWebhookMaxFailuresPerIpPerWindow = "paypal_webhook_max_failures_per_ip";
 inline constexpr std::string_view kPayPalWebhookFailureWindowInMicros = "paypal_webhook_failure_window_in_micros";
 
+// Registering (/api/register): requests per address and per IP in a window.
+// Every request counts, as for "send me a link": each one that works mails an
+// activation link to whatever address was typed.
+inline constexpr std::string_view kAuthRegisterMaxRequestsPerEmailPerWindow = "auth_register_max_requests_per_email";
+inline constexpr std::string_view kAuthRegisterMaxRequestsPerIpPerWindow = "auth_register_max_requests_per_ip";
+inline constexpr std::string_view kAuthRegisterRequestWindowInMicros = "auth_register_request_window_in_micros";
+
 // Phase 9.2 of the security review: digest delivery for admin_alerts.
 // The scheduler hits /api/admin/notify_admin_alerts every N minutes;
 // the endpoint reads admin_alerts inserted since `last_notified_us`,
