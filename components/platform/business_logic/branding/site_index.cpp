@@ -32,10 +32,7 @@ constexpr std::string_view kSitemapDatedUrlTemplate =
 // Fit to be the value of a robots.txt line: something, and all on that line.
 bool IsRobotsValue(std::string_view value) {
     return value.find_first_not_of(' ') != std::string_view::npos &&
-        std::none_of(value.begin(), value.end(), [](char c) {
-            const auto code = static_cast<unsigned char>(c);
-            return code < 0x20 || code == 0x7f;
-        });
+        !HasControlCharacter(value);
 }
 
 void AddDisallowLines(std::string& robots, const std::vector<std::string>& paths) {
@@ -155,8 +152,11 @@ std::string RenderRobotsTxt(
     for (const CrawlerRule& rule : crawlerRules) {
         AddCrawlerGroup(robots, rule, privatePaths);
     }
-    if (!sitemapUrl.empty()) {
+    if (IsRobotsValue(sitemapUrl)) {
         robots += "\nSitemap: " + std::string(sitemapUrl) + "\n";
+    } else if (!sitemapUrl.empty()) {
+        LogWarning() << "robots.txt: left out the sitemap, whose address is blank or has a "
+                        "control character\n";
     }
     return robots;
 }

@@ -44,7 +44,8 @@ void HandleGet(WebApp* webApp, const crow::request& req, crow::response& resp,
     resp.end();
 }
 
-// "https://studio.test", or empty when the site has no address yet.
+// "https://studio.test", or empty when the site has no address yet or has one
+// that can't be used.
 std::string SiteOrigin(WebApp& webApp, EndpointAuthHelper& endpointAuthHelper) {
     Branding::CachedAnswer siteInfo =
         GetCachedSiteInfo(webApp, endpointAuthHelper, /*fresh=*/false);
@@ -53,7 +54,14 @@ std::string SiteOrigin(WebApp& webApp, EndpointAuthHelper& endpointAuthHelper) {
     if (!info.HasChild("website_url", &websiteUrl) || !websiteUrl->Is<std::string>()) {
         return std::string();
     }
-    return Branding::OriginOf(websiteUrl->Get<std::string>());
+    const std::string address = websiteUrl->Get<std::string>();
+    const std::string origin = Branding::OriginOf(address);
+    if (origin.empty() && !address.empty()) {
+        // Not quoted: it could put a line of its own in the log.
+        LogWarning() << "robots.txt and sitemap.xml: the site's address has no host, or has a "
+                        "space or a control character in it\n";
+    }
+    return origin;
 }
 
 class SetupRouting : public RoutingBase {

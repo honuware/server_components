@@ -293,6 +293,32 @@ TEST(RobotsAndSitemapTest, WithNothingRegisteredEverythingIsAllowedAndTheListIsE
     Auth::ServerConfig::Shutdown();
 }
 
+TEST(RobotsAndSitemapTest, AHostileSiteAddressAddsNothing) {
+    Auth::ServerConfig::Shutdown();
+    Auth::ServerConfig::InitializeTestMode();
+    TestDatabaseUtil testDb;
+    testDb.RunInTransaction("RobotsHostileAddress", [&](Transaction& transaction) {
+        EndpointTestHelper endpointHelper(transaction, testDb);
+        endpointHelper.UseDatabaseSecrets(transaction);
+        Secrets::SecretsHelperPtr secrets = Secrets::MakeSecretsHelper(testDb.GetDatabaseHelper());
+        secrets->AddSecret(transaction, Secrets::kWebsiteAddressLogin,
+                           "https://studio.test\nUser-agent: X\nDisallow: ");
+        ScopedSiteIndex index(StudioIndex());
+
+        crow::response robots = Get(endpointHelper, "/robots.txt");
+        ASSERT_EQ(robots.code, 200) << robots.body;
+        EXPECT_EQ(robots.body,
+                  "User-agent: *\n"
+                  "Disallow: /my/\n"
+                  "Disallow: /manage\n");
+        crow::response sitemap = Get(endpointHelper, "/sitemap.xml");
+        ASSERT_EQ(sitemap.code, 200) << sitemap.body;
+        EXPECT_FALSE(Contains(sitemap.body, "<url>")) << sitemap.body;
+        EXPECT_FALSE(Contains(sitemap.body, "User-agent")) << sitemap.body;
+    });
+    Auth::ServerConfig::Shutdown();
+}
+
 TEST(RobotsAndSitemapTest, WithoutTheSitesAddressThereIsNoSitemapToName) {
     Auth::ServerConfig::Shutdown();
     Auth::ServerConfig::InitializeTestMode();

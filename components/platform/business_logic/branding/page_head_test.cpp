@@ -68,6 +68,32 @@ TEST(PageHeadTest, AnAddressesOriginIsItsSchemeAndHost) {
     EXPECT_EQ(OriginOf("https:///login"), "");
 }
 
+TEST(PageHeadTest, AnAddressWithASpaceOrAControlCharacterHasNoOrigin) {
+    for (const char* address : {
+             "https://studio.test\nUser-agent: X\nDisallow: ", "https://studio.test\r/login",
+             "https://studio.test\t", "https://studio.test\x7f/", "studio.test\nAllow:",
+             "java\nscript://studio.test", "https://studio test/login", " https://studio.test",
+             "https://studio.test\xc2\x85" "Allow:", "https://studio.test\xe2\x80\xa8" "Allow:"}) {
+        EXPECT_EQ(OriginOf(address), "") << address;
+    }
+    // Only the origin counts: what follows it is cut off anyway.
+    EXPECT_EQ(OriginOf("https://studio.test/log in\n"), "https://studio.test");
+    // A name in another alphabet is a host like any other.
+    EXPECT_EQ(OriginOf("https://caf\xc3\xa9.test/login"), "https://caf\xc3\xa9.test");
+}
+
+TEST(PageHeadTest, FindsControlCharactersAndLineSeparators) {
+    for (const char* text : {"a\nb", "\r", "a\t", "\x1f", "\x7f", "a\xc2\x80", "\xc2\x9f",
+                             "\xe2\x80\xa8", "a\xe2\x80\xa9" "b"}) {
+        EXPECT_TRUE(HasControlCharacter(text)) << text;
+    }
+    EXPECT_TRUE(HasControlCharacter(std::string_view("a\0b", 3)));
+    // A no-break space, a letter and a dash that share their first bytes with those.
+    for (const char* text : {"", "a b", "\xc2\xa0", "\xc3\x85", "\xe2\x80\x93"}) {
+        EXPECT_FALSE(HasControlCharacter(text)) << text;
+    }
+}
+
 TEST(PageHeadTest, RendersEveryTagWithItsValueEscaped) {
     PageHead head;
     head.siteName = "Studio \"Q\"";

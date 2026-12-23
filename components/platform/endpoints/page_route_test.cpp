@@ -494,6 +494,22 @@ TEST(PageRouteTest, ThereIsNoCanonicalLinkWithoutTheSitesAddress) {
     EXPECT_EQ(BuildPageHead(site, "/events", std::nullopt).canonicalUrl, "");
 }
 
+TEST(PageRouteTest, AHostileSiteAddressIsInNoneOfThePagesTags) {
+    const Json::Value site(Json::JsonObject{
+        {"display_name", Json::Value("Studio Q")},
+        {"website_url", Json::Value("https://studio.test\n\"><script>alert(1)</script>")},
+        {"logo_url", Json::Value("/logo.png")},
+    });
+    const Branding::PageHead head = BuildPageHead(site, "/events", std::nullopt, {}, true);
+    // As for a site with no address.
+    EXPECT_EQ(head.canonicalUrl, "");
+    EXPECT_EQ(head.pageUrl, "");
+    EXPECT_EQ(head.imageUrl, "/logo.png");
+    const std::string html = Branding::RenderPageHead(head);
+    EXPECT_FALSE(Contains(html, "studio.test")) << html;
+    EXPECT_FALSE(Contains(html, "script")) << html;
+}
+
 TEST(PageRouteTest, APicturesDescriptionIsNeverPutOnTheSitesLogo) {
     const Json::Value site = Json::Value::FromText(
         "{\"website_url\":\"https://studio.test\",\"logo_url\":\"/logo.png\"}");

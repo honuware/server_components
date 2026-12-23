@@ -58,7 +58,8 @@ TEST(SiteIndexTest, EachCrawlerRuleIsAGroupAfterTheOneForEveryone) {
 
 TEST(SiteIndexTest, AHostileCrawlerRuleAddsNoLines) {
     const std::string plain = RenderRobotsTxt({"/my/"}, "");
-    for (const char* agent : {"", "  ", "Bot\nAllow: /my/", "Bot\rAllow: /", "Bot\tx", "Bot\x7f"}) {
+    for (const char* agent : {"", "  ", "Bot\nAllow: /my/", "Bot\rAllow: /", "Bot\tx", "Bot\x7f",
+                              "Bot\xc2\x85" "Allow: /", "Bot\xe2\x80\xa8" "Allow: /"}) {
         EXPECT_EQ(RenderRobotsTxt({"/my/"}, "", {{agent, {"/"}}}), plain) << agent;
     }
     // A bad path goes, the good one stays.
@@ -66,6 +67,15 @@ TEST(SiteIndexTest, AHostileCrawlerRuleAddsNoLines) {
               plain + "\nUser-agent: Bot\nDisallow: /events\nDisallow: /my/\n");
     // With only bad paths the whole rule goes, rather than letting the crawler in.
     EXPECT_EQ(RenderRobotsTxt({}, "", {{"Bot", {"/x\nAllow: /"}}}), RenderRobotsTxt({}, ""));
+}
+
+TEST(SiteIndexTest, AHostileSitemapAddressAddsNoLines) {
+    const std::string plain = RenderRobotsTxt({"/my/"}, "", {{"Bot", {"/"}}});
+    for (const char* address : {"https://studio.test\nUser-agent: X\nDisallow: /sitemap.xml",
+                                "https://studio.test\rAllow: /", "\n", " ",
+                                "https://studio.test\xe2\x80\xa9" "Allow: /"}) {
+        EXPECT_EQ(RenderRobotsTxt({"/my/"}, address, {{"Bot", {"/"}}}), plain) << address;
+    }
 }
 
 // What the function gave before dates existed: an app that gives none keeps it.

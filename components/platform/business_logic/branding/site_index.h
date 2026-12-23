@@ -62,7 +62,8 @@ const SiteIndexSource& RegisteredSiteIndex();
 void ClearSiteIndexForTest();
 
 // robots.txt: every crawler, kept out of `privatePaths`, pointed at the
-// sitemap when its address is known (an empty `sitemapUrl` leaves the line out).
+// sitemap when its address is known (an empty `sitemapUrl` leaves the line out,
+// as does one with a line break or other control character, which is logged).
 //
 // Each crawler rule is a group of its own after the group for everyone. A
 // crawler with its own group reads only that one, so the private paths are

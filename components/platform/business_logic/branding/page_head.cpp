@@ -72,6 +72,23 @@ std::string EscapeHtml(std::string_view text) {
     return escaped;
 }
 
+bool HasControlCharacter(std::string_view text) {
+    for (std::size_t i = 0; i < text.size(); ++i) {
+        const auto byte = static_cast<unsigned char>(text[i]);
+        if (byte < 0x20 || byte == 0x7f) {
+            return true;
+        }
+        // U+0080 to U+009F, which is C2 80 to C2 9F.
+        if (byte == 0xc2 && i + 1 < text.size() &&
+            static_cast<unsigned char>(text[i + 1]) < 0xa0) {
+            return true;
+        }
+    }
+    // U+2028 and U+2029, the line and paragraph separators.
+    return text.find("\xe2\x80\xa8") != std::string_view::npos ||
+           text.find("\xe2\x80\xa9") != std::string_view::npos;
+}
+
 std::size_t CountSiteHeadBlocks(std::string_view shell) {
     std::size_t count = 0;
     std::size_t from = 0;
@@ -128,7 +145,11 @@ std::string OriginOf(std::string_view url) {
     if (host.empty()) {
         return std::string();
     }
-    return origin + std::string(host);
+    origin += host;
+    if (origin.find(' ') != std::string::npos || HasControlCharacter(origin)) {
+        return std::string();
+    }
+    return origin;
 }
 
 std::string AbsoluteUrl(std::string_view websiteUrl, std::string_view path) {

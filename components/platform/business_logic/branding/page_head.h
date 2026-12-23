@@ -36,6 +36,10 @@ inline constexpr std::string_view kSiteHeadEnd = "<!-- /site-head -->";
 // a class name is studio data, and studio data must never become markup.
 std::string EscapeHtml(std::string_view text);
 
+// Whether `text` (UTF-8) has a control character, or one of Unicode's two line
+// separators, which some readers also end a line at.
+bool HasControlCharacter(std::string_view text);
+
 // How many complete marked blocks `shell` holds. A usable shell has exactly one.
 std::size_t CountSiteHeadBlocks(std::string_view shell);
 
@@ -51,7 +55,9 @@ std::string AbsoluteUrl(std::string_view websiteUrl, std::string_view path);
 // The scheme and host of an address, without its path, query or fragment:
 // "https://studio.test/login" -> "https://studio.test". site_info's
 // website_url is the site's sign-in page, so the page route takes its origin.
-// An address with no scheme gets https://; no host at all gives "".
+// An address with no scheme gets https://; no host at all gives "", and so does
+// one with a space or a control character in it: the origin goes in the page, the
+// sitemap and robots.txt, where a line break would start a line of its own.
 std::string OriginOf(std::string_view url);
 
 // Everything one page's head says.
