@@ -34,10 +34,10 @@
 #include "util/secrets/secret_values.h"
 
 // H2 extraction: framework-only stand-up. The honuware harness pre-creates the
-// framework tables (MakeFrameworkTables), so this exercises PopulateFrameworkTables
-// — the framework baseline seed a consuming app (e.g. CommunityFinder) composes
-// with its own app seed. CreateFrameworkTables's DDL is exercised live by the
-// app's --recreate_database (the recompose gate).
+// framework tables (MakeFrameworkTables), so most of this exercises
+// PopulateFrameworkTables, the framework baseline seed a consuming app (e.g.
+// CommunityFinder) composes with its own app seed. ANewDatabaseGetsEveryTableAndIndex
+// runs CreateFrameworkTables itself, in the empty test database.
 namespace {
 
 // THE GUARD THIS FILE WAS MISSING.
@@ -386,6 +386,40 @@ TEST(CreateFrameworkTablesTest, PersonMergesIsBuiltAndKeptOutOfTheAdminLists) {
                     << listTable;
             }
         });
+}
+
+// What a new database is built with, run for real. The empty test database has
+// no tables of its own, so nothing here can come from the harness, and no other
+// test waits for the locks.
+TEST(CreateFrameworkTablesTest, ANewDatabaseGetsEveryTableAndIndex) {
+    TestDatabaseUtil testDb(TestDatabaseUtil::SchemaMode::Empty);
+    testDb.RunInTransaction("CreateFrameworkTables", [&](Transaction& transaction) {
+        DbSchema::DatabaseInfo info("framework_test");
+        DbSchema::MakeFrameworkTables(info);
+
+        CreateFrameworkTables(transaction, info);
+
+        for (std::string_view table : FrameworkTableCreationOrder()) {
+            EXPECT_EQ(transaction.RunSqlStatementReturningOneValue(
+                          "SELECT count(*) FROM pg_tables "
+                          "WHERE schemaname = current_schema() AND tablename = $1", table), "1")
+                << table;
+        }
+        for (std::string_view index : {
+                 "permission_implications_permission_id_idx",
+                 "login_attempts_email_kind_at_idx",
+                 "login_attempts_ip_kind_at_idx",
+                 "login_attempts_attempted_at_idx",
+                 "auth_events_person_when_idx",
+                 "auth_events_kind_when_idx",
+                 "assistant_conversations_person_last_message_idx",
+                 "assistant_conversations_last_message_idx",
+                 "assistant_actions_person_created_idx" }) {
+            EXPECT_EQ(transaction.RunSqlStatementReturningOneValue(
+                          "SELECT count(*) FROM pg_indexes WHERE indexname = $1", index), "1")
+                << index;
+        }
+    });
 }
 
 // Helpdesk Phase 2: the assistant's tables are built for every new database,
