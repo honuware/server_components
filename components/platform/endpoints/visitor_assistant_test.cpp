@@ -1,5 +1,6 @@
 #include "endpoints/visitor_assistant.h"
 
+#include <cstdlib>
 #include <functional>
 #include <memory>
 #include <semaphore>
@@ -119,6 +120,10 @@ struct Site {
         request.url = path;
         request.body = body;
         request.remote_ip_address = address;
+        if (!viewer.empty()) {
+            request.add_header("X-Forwarded-For",
+                "10.0.0." + std::to_string(++madeUpAddresses) + ", " + viewer);
+        }
         if (!contentType.empty()) request.add_header("Content-Type", contentType);
         crow::response response;
         helper.GetWebApp().GetApp().handle_full(request, response);
@@ -162,12 +167,33 @@ struct Site {
     std::shared_ptr<Claude::ScriptedClaude> claude = std::make_shared<Claude::ScriptedClaude>();
     EndpointTestHelper helper;
     std::string address = "203.0.113.9";
+    // Set, each request comes as CloudFront sends on one whose sender wrote an
+    // X-Forwarded-For of their own, new every time: this address is added after it.
+    std::string viewer;
+    int madeUpAddresses = 0;
 };
 
 // The cookie asks whether this is a production server.
 struct TestServerConfig {
     TestServerConfig() { Auth::ServerConfig::InitializeTestMode(); }
     ~TestServerConfig() { Auth::ServerConfig::Shutdown(); }
+};
+
+// A server behind CloudFront, for one test.
+class TrustedProxy {
+public:
+    TrustedProxy() { Set("1"); }
+    ~TrustedProxy() { Set(""); }
+
+private:
+    // Empty is the same as not set.
+    static void Set(const char* value) {
+#ifdef _WIN32
+        _putenv_s("HONUWARE_TRUST_PROXY", value);
+#else
+        setenv("HONUWARE_TRUST_PROXY", value, 1);
+#endif
+    }
 };
 
 void WithSite(const char* name, const std::function<void(Site&)>& test, bool install = true) {
@@ -446,6 +472,39 @@ TEST(AssistantVisitorEndpointTest, AFreshCookieFromTheSameAddressIsStillHeldByIt
         // The same browser somewhere else is only held by its own.
         site.address = "198.51.100.7";
         EXPECT_EQ(site.Get("status").json["messages_left"].Get<int64_t>(), 1);
+    });
+}
+
+TEST(AssistantVisitorEndpointTest, AMadeUpForwardedAddressDoesntGetPastTheAddressLimits) {
+    const TrustedProxy proxy;
+    WithSite("VisitorForwardedAddress", [](Site& site) {
+        site.Set(Secrets::kAssistantDailyMessagesVisitor, "1");
+        site.address = "130.176.0.9";  // CloudFront's
+        site.viewer = "203.0.113.7";
+        const auto send = [&] {
+            site.FreshBrowser();
+            site.GotIt();
+            site.claude->QueueText("Hello.");
+            return site.Say(site.Start(), "Hi");
+        };
+        for (int browser = 1; browser <= 3; ++browser) EXPECT_EQ(send().code, 200) << browser;
+        const Reply held = send();
+        EXPECT_EQ(held.code, 429) << held.body;
+        EXPECT_THAT(held.body, HasSubstr("address_day"));
+
+        // Nor past how many new visitors it may have: those four, and two more.
+        const std::string body = R"({"version":)" + std::to_string(
+            site.Get("status").json["notice"]["version"].Get<int64_t>()) + "}";
+        for (int browser = 5; browser <= 6; ++browser) {
+            site.FreshBrowser();
+            EXPECT_EQ(site.Post("notice", body).code, 200) << browser;
+        }
+        site.FreshBrowser();
+        EXPECT_EQ(site.Post("notice", body).code, 429);
+        EXPECT_EQ(site.Count("assistant_visitors"), "6");
+
+        site.viewer = "198.51.100.7";
+        EXPECT_EQ(send().code, 200) << "someone else behind the same proxy";
     });
 }
 
