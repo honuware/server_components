@@ -53,10 +53,14 @@ public:
     // this returns false. True when a new account was made.
     //
     // Every other failure throws the same thing for both kinds of address, an
-    // email that can't be written included, and both do the same slow work. The
-    // email is sent in the background, as a password reset's is: if that fails
-    // it is logged, and the account stands. Its owner can register again, or
-    // reset the password, and is sent another.
+    // email that can't be written and a mail server that can't be reached
+    // included, and both do the same slow work.
+    //
+    // A new account is kept only when its email went out, so registering again
+    // always works. When the mail server had the email and refused it, or
+    // stopped answering, that is logged and this returns false: what it refuses
+    // can depend on the name in a new account's email, so throwing would tell
+    // the caller which kind of address it was.
     bool RegisterPersonOrTellTheOwner(
         Transaction& transaction,
         Secrets::SecretsHelperPtr secrets,

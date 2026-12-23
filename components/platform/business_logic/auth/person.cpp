@@ -163,19 +163,26 @@ VerifyToken MakeVerifyToken() {
     return message;
 }
 
-// Sends in the background, so neither how long it takes nor whether it works
-// shows in the answer. The task never touches the database.
-void QueueMail(const ::Mail::MailHelperPtr& mailHelper, const ::Mail::MailMessage& message) {
-    ThreadPool::GetInstance().Queue([mailHelper, message]() {
-        try {
-            mailHelper->SendMail(message);
-        } catch (const std::exception& e) {
-            LogError() << "[register] event=mail_failed error=\"" << e.what() << "\"\n";
-        } catch (...) {
-            LogError() << "[register] event=mail_failed error=unknown\n";
-        }
-    });
+// What the owner of a taken address is sent. No name with the address: see
+// account_exists_mail.h.
+::Mail::MailMessage MakeAccountExistsMail(
+    Transaction& transaction,
+    const Secrets::SecretsHelperPtr& secrets,
+    const std::string& ownerEmail) {
+    const ::Mail::TenantBranding branding =
+        ::Mail::LoadTenantBranding(*secrets, transaction);
+    ::Mail::MailMessage message(
+        ::Mail::LoadSenderAddress(*secrets, transaction),
+        ::Mail::MailAddress{ "", ownerEmail });
+    message.SetSubject(Mail::GenerateAccountExistsMailSubject(branding));
+    message.SetBodyHtml(Mail::GenerateAccountExistsMailBody(
+        branding, secrets->LookupSecret(transaction, Secrets::kWebsiteLoginLink)));
+    return message;
 }
+
+// First and last name together, in bytes. Only a new account's email has the
+// name in it, so one of many megabytes would show in how long the send takes.
+constexpr size_t kMaxRegisteredNameBytes = 1000;
 
 }  // namespace
 
@@ -209,6 +216,9 @@ bool PersonHelper::RegisterPersonOrTellTheOwner(
     ::Mail::MailHelperPtr mailHelper,
     const PersonInfo& personInfo,
     std::string_view password) {
+    if (personInfo.firstName.size() + personInfo.lastName.size() > kMaxRegisteredNameBytes) {
+        throw std::invalid_argument("The name is too long");
+    }
     const std::string hash = AuthHelper::HashPasswordWithSecrets(
         transaction, secrets, std::string(password));
     // Write a new account's email whether or not this makes one. mailio refuses
@@ -235,30 +245,45 @@ bool PersonHelper::RegisterPersonOrTellTheOwner(
         isNew = false;
         transaction.RunSqlStatement("ROLLBACK TO SAVEPOINT register_person");
     }
-    transaction.RunSqlStatement("RELEASE SAVEPOINT register_person");
-    if (isNew) {
-        QueueMail(mailHelper, verifyMail);
-        return true;
+    std::string ownerEmail;
+    if (!isNew) {
+        const KeyValueTable person =
+            people_.LookupPersonByEmail(transaction, personInfo.email);
+        if (person.empty()) {
+            // Two requests with a new address at once, and the other one's
+            // account is already gone again.
+            throw std::runtime_error(
+                "PersonHelper::RegisterPersonOrTellTheOwner - please try again");
+        }
+        ownerEmail = person.at(std::string(DbSchema::kPeopleEmail));
     }
+    const ::Mail::MailMessage message =
+        isNew ? verifyMail : MakeAccountExistsMail(transaction, secrets, ownerEmail);
 
-    const KeyValueTable person = people_.LookupPersonByEmail(transaction, personInfo.email);
-    if (person.empty()) {
-        // Two requests with a new address at once, and the other one's account
-        // is already gone again.
-        throw std::runtime_error(
-            "PersonHelper::RegisterPersonOrTellTheOwner - please try again");
+    // Sent while the caller waits, for both kinds of address, so that a new
+    // account whose email didn't go out isn't kept: its address would be taken,
+    // and registering again would never send an activation link.
+    try {
+        mailHelper->SendMail(message);
     }
-    const ::Mail::TenantBranding branding =
-        ::Mail::LoadTenantBranding(*secrets, transaction);
-    // No name with the address: see account_exists_mail.h.
-    ::Mail::MailMessage message(
-        ::Mail::LoadSenderAddress(*secrets, transaction),
-        ::Mail::MailAddress{ "", person.at(std::string(DbSchema::kPeopleEmail)) });
-    message.SetSubject(Mail::GenerateAccountExistsMailSubject(branding));
-    message.SetBodyHtml(Mail::GenerateAccountExistsMailBody(
-        branding, secrets->LookupSecret(transaction, Secrets::kWebsiteLoginLink)));
-    QueueMail(mailHelper, message);
-    return false;
+    catch (const ::Mail::MailNotSentError& e) {
+        // The mail server never saw the message, so this can't depend on which
+        // of the two it was, and the caller can be told.
+        LogError() << "[register] event=mail_not_sent error=\"" << e.what() << "\"\n";
+        transaction.RunSqlStatement("ROLLBACK TO SAVEPOINT register_person");
+        throw std::runtime_error(
+            "The email could not be sent. Please try again in a few minutes.");
+    }
+    catch (const std::exception& e) {
+        // The server had the message, and may have refused it for what it says.
+        // Only a new account's says the name that was typed, so telling the
+        // caller would tell which one was sent.
+        LogError() << "[register] event=mail_failed error=\"" << e.what() << "\"\n";
+        transaction.RunSqlStatement("ROLLBACK TO SAVEPOINT register_person");
+        isNew = false;
+    }
+    transaction.RunSqlStatement("RELEASE SAVEPOINT register_person");
+    return isNew;
 }
 
 void PersonHelper::VerifyPersonEmail(
