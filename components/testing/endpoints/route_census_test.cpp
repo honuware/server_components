@@ -85,6 +85,9 @@ using RouteCensus::kSignedInAccess;
 
 constexpr RouteCensus::Access kSignInForEveryone{
     Answer::SignIn, Answer::SignIn, Answer::SignIn, Answer::SignIn };
+// Signed in, and refused all the same: the census's programs install no assistant.
+constexpr RouteCensus::Access kAssistantOff{
+    Answer::SignIn, Answer::Forbidden, Answer::Forbidden, Answer::Forbidden };
 constexpr RouteCensus::Access kDeveloperAccess{
     Answer::SignIn, Answer::Forbidden, Answer::Forbidden, Answer::Forbidden };
 
@@ -146,6 +149,19 @@ const RouteCensus::MatrixRowRegistrar g_frameworkMatrixRows({
     Row("GET", "/api/has_photo/<string>/<int>", kSignedInAccess),
     Row("GET", "/api/get_photo/<string>/<int>", kSignedInAccess),
     Row("GET", "/api/get_scaled_photo/<string>/<int>/<int>/<int>", kSignedInAccess),
+
+    // The assistant: your own conversations, once the studio switches it on for
+    // your group. Nobody's group is on here, so only the status answers;
+    // assistant_test covers each group's switch and other people's rows.
+    Row("GET", "/api/assistant/status", kSignedInAccess, "Says whether it's available."),
+    Row("POST", "/api/assistant/notice", kAssistantOff, "Your own answer to the notice."),
+    Row("GET", "/api/assistant/routes", kAssistantOff, "The pages you may open."),
+    Row("POST", "/api/assistant/conversations", kAssistantOff),
+    Row("GET", "/api/assistant/conversations/<int>", kAssistantOff, "Your own only."),
+    Row("POST", "/api/assistant/conversations/<int>/messages", kAssistantOff, "Your own only."),
+    Row("POST", "/api/assistant/actions/<int>/confirm", kAssistantOff, "Your own only."),
+    Row("POST", "/api/assistant/actions/<int>/cancel", kAssistantOff, "Your own only."),
+    Row("POST", "/api/assistant/messages/<int>/feedback", kAssistantOff, "Your own only."),
 
     // The generic writes: write access to the table first, so they're sent
     // naming people, which only an admin may change.
