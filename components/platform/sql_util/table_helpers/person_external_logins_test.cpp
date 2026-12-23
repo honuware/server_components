@@ -126,6 +126,24 @@ TEST(PersonExternalLoginsTest, RemoveForPersonRemovesOnlyTheOwnersLink) {
     });
 }
 
+TEST(PersonExternalLoginsTest, RemoveAllForPersonRemovesEveryLinkOfThatPersonOnly) {
+    TestDatabaseUtil testDb;
+    testDb.RunInTransaction("ExternalLoginsRemoveAll", [&](Transaction& transaction) {
+        PersonExternalLogins logins(testDb.GetDatabaseHelper());
+        int64_t mine = AddTestPerson(transaction, testDb, "mine@example.com");
+        int64_t other = AddTestPerson(transaction, testDb, "other@example.com");
+        logins.AddLink(transaction, mine, DbSchema::kExternalProviderGoogle, "g1", "mine@example.com");
+        logins.AddLink(transaction, mine, DbSchema::kExternalProviderMicrosoft, "m1", "mine@example.com");
+        logins.AddLink(transaction, other, DbSchema::kExternalProviderGoogle, "g2", "other@example.com");
+
+        EXPECT_EQ(logins.RemoveAllForPerson(transaction, mine), 2);
+
+        EXPECT_TRUE(logins.ListForPerson(transaction, mine).empty());
+        EXPECT_EQ(logins.CountForPerson(transaction, other), 1);
+        EXPECT_EQ(logins.RemoveAllForPerson(transaction, mine), 0);
+    });
+}
+
 TEST(PersonExternalLoginsTest, DeletingThePersonDeletesTheirLinks) {
     TestDatabaseUtil testDb;
     testDb.RunInTransaction("ExternalLoginsCascade", [&](Transaction& transaction) {

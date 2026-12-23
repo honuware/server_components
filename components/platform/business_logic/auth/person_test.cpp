@@ -27,6 +27,7 @@
 #include "db_schema/sessions.h"
 #include "sql_util/table_helpers/sessions.h"
 #include "sql_util/table_helpers/device_tokens.h"
+#include "sql_util/table_helpers/person_external_logins.h"
 // Helpers for roles/permissions/assignments
 #include "sql_util/table_helpers/roles.h"
 #include "sql_util/table_helpers/permissions.h"
@@ -183,6 +184,95 @@ TEST(PersonHelperTest, VerifyPersonEmailOnAVerifiedAccountLeavesItsPendingChange
                   "pending-change-hash");
         EXPECT_TRUE(helper.IsPerson(transaction, info.email));
         });
+}
+
+// Whoever made the account may not own its address, so nothing they could sign
+// in with outlives its activation, except the password a normal sign-up sets.
+TEST(PersonHelperTest, VerifyPersonEmailRemovesLinksAndSessionsAndKeepsThePassword) {
+    TestDatabaseUtil testDb;
+    testDb.RunInTransaction("VerifyPersonEmailRemovesLinks", [&](Transaction& transaction) {
+        TestMailHelperPtr mailHelper = MakeTestMailHelper();
+        auto secrets = Secrets::Test::MakeTestSecretsHelper();
+        PersonHelper helper = MakePersonHelper(transaction, testDb.GetDatabaseHelper());
+        TableHelpers::People people(testDb.GetDatabaseHelper());
+        TableHelpers::PersonExternalLogins logins(testDb.GetDatabaseHelper());
+
+        PersonInfo info{ "owner@example.com", "First", "Last" };
+        helper.PreliminaryRegisterPerson(transaction, secrets, mailHelper, info, "Pass123!", true);
+        ASSERT_EQ(mailHelper->GetMessages().size(), 1u);
+        const std::string secret = Auth::Mail::Test::GetEncodedToken(
+            secrets, info.email, info.firstName, info.lastName,
+            mailHelper->GetMessages()[0].GetBodyHtml());
+        const int64_t id = std::stoll(people.LookupPersonByEmail(transaction, info.email).at("id"));
+
+        // Only a verified account can start a session, so it is verified for
+        // as long as that takes.
+        people.VerifyPersonEmail(transaction, info.email);
+        std::string session;
+        ASSERT_TRUE(helper.CreateSessionToken(transaction, secrets, info.email, session));
+        std::string deviceTokenId;
+        std::string deviceSecret;
+        ASSERT_TRUE(helper.CreateDeviceToken(
+            transaction, secrets, info.email, deviceTokenId, deviceSecret));
+        transaction.RunSqlStatement(
+            "UPDATE people SET email_verified_at = NULL WHERE id = $1", std::to_string(id));
+        logins.AddLink(transaction, id, "google", "g-maker", "maker@example.com");
+        logins.AddLink(transaction, id, "microsoft", "tid.maker", info.email);
+
+        // Someone else's links and sessions are none of this account's business.
+        PersonInfo other{ "other@example.com", "Other", "Person" };
+        helper.CreateFullyValidatedUser(transaction, other, "Pass456!");
+        const int64_t otherId =
+            std::stoll(people.LookupPersonByEmail(transaction, other.email).at("id"));
+        logins.AddLink(transaction, otherId, "google", "g-other", other.email);
+        std::string otherSession;
+        ASSERT_TRUE(helper.CreateSessionToken(transaction, secrets, other.email, otherSession));
+
+        helper.VerifyPersonEmail(transaction, secrets, info.email, secret);
+
+        const auto countFor = [&](const std::string& table, int64_t personId) {
+            return transaction.RunSqlStatementReturningOneValue(
+                "SELECT count(*) FROM " + table + " WHERE person_id = $1",
+                std::to_string(personId));
+        };
+        EXPECT_TRUE(helper.IsPerson(transaction, info.email));
+        EXPECT_TRUE(logins.ListForPerson(transaction, id).empty());
+        EXPECT_EQ(countFor("sessions", id), "0");
+        EXPECT_EQ(countFor("device_tokens", id), "0");
+        EXPECT_TRUE(helper.VerifyPassword(transaction, info.email, "Pass123!"));
+
+        EXPECT_EQ(logins.CountForPerson(transaction, otherId), 1);
+        EXPECT_EQ(countFor("sessions", otherId), "1");
+    });
+}
+
+// An activation mail followed after the account was verified another way (a
+// password reset, say) must not take away what its owner has linked since.
+TEST(PersonHelperTest, VerifyPersonEmailOnAVerifiedAccountRemovesNothing) {
+    TestDatabaseUtil testDb;
+    testDb.RunInTransaction("VerifyPersonEmailAlreadyVerified", [&](Transaction& transaction) {
+        TestMailHelperPtr mailHelper = MakeTestMailHelper();
+        auto secrets = Secrets::Test::MakeTestSecretsHelper();
+        PersonHelper helper = MakePersonHelper(transaction, testDb.GetDatabaseHelper());
+        TableHelpers::People people(testDb.GetDatabaseHelper());
+        TableHelpers::PersonExternalLogins logins(testDb.GetDatabaseHelper());
+
+        PersonInfo info{ "owner@example.com", "First", "Last" };
+        helper.PreliminaryRegisterPerson(transaction, secrets, mailHelper, info, "Pass123!", true);
+        ASSERT_EQ(mailHelper->GetMessages().size(), 1u);
+        const std::string secret = Auth::Mail::Test::GetEncodedToken(
+            secrets, info.email, info.firstName, info.lastName,
+            mailHelper->GetMessages()[0].GetBodyHtml());
+        people.VerifyPersonEmail(transaction, info.email);
+        const int64_t id = std::stoll(people.LookupPersonByEmail(transaction, info.email).at("id"));
+        logins.AddLink(transaction, id, "google", "g-owner", info.email);
+
+        EXPECT_THROW(
+            helper.VerifyPersonEmail(transaction, secrets, info.email, secret),
+            std::runtime_error);
+
+        EXPECT_EQ(logins.CountForPerson(transaction, id), 1);
+    });
 }
 
 // Phase 1.2 layering: PersonHelper::VerifyPersonEmail injects the real

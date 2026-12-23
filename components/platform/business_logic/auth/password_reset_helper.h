@@ -35,8 +35,9 @@ struct PasswordResetResult {
 //   - a link lasts Secrets::kAuthPasswordResetTtlMinutes (default 60) and a
 //     new request replaces it;
 //   - every wrong secret counts, and the kAttemptLimit-th deletes the link;
-//   - a reset ends every session and remember-me token, clears the
-//     must-change flag and the lockout, and verifies the email.
+//   - a reset ends every session and remember-me token, removes every linked
+//     Google and Microsoft sign-in, clears the must-change flag and the
+//     lockout, and verifies the email.
 // The request caps are LoginGate::CheckBeforeForgotPassword's job.
 class PasswordResetHelper {
 public:

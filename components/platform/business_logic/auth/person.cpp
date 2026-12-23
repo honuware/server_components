@@ -15,6 +15,7 @@
 #include "sql_util/table_helpers/email_verifications.h"
 #include "person_verify_mail.h"
 #include "sql_util/table_helpers/device_tokens.h"
+#include "sql_util/table_helpers/person_external_logins.h"
 #include "sql_util/table_helpers/sessions.h"
 #include "db_schema/roles.h"
 #include "db_schema/permissions.h"
@@ -191,7 +192,18 @@ void PersonHelper::VerifyPersonEmail(
             &AuthHelper::ConstantTimeEqual)) {
         throw std::runtime_error("PersonHelper::VerifyPersonEmail - Email verification failed.");
     }
+    // Throws for an account that is already verified, before anything below is
+    // taken away from it.
     people_.VerifyPersonEmail(transaction, email);
+
+    // Whoever made the account may not have been the address's owner, who is
+    // the one following this link. A Google or Microsoft sign-in linked before
+    // now could be the maker's way back in, so every link goes, and every
+    // session. The password stays: a normal sign-up sets it before the mail.
+    const int64_t personId = std::stoll(
+        people_.LookupPersonByEmail(transaction, email).at(std::string(DbSchema::kPeopleId)));
+    TableHelpers::PersonExternalLogins(databaseHelper_).RemoveAllForPerson(transaction, personId);
+    LogoutPerson(transaction, personId);
 }
 
 // Create a fully validated user

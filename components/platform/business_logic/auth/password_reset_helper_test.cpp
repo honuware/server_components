@@ -13,6 +13,7 @@
 #include "db_schema/people.h"
 #include "sql_util/table_helpers/password_reset_tokens.h"
 #include "sql_util/table_helpers/people.h"
+#include "sql_util/table_helpers/person_external_logins.h"
 #include "test/src/util/database_test_helper.h"
 #include "util/mail/mail_helper_test_util.h"
 #include "util/secrets/secret_keys.h"
@@ -446,6 +447,34 @@ TEST(PasswordResetHelperTest, SuccessEndsEverySessionAndDeviceToken) {
         // which a second tab could otherwise still use for 30 seconds.
         EXPECT_FALSE(personHelper.TryLoginWithDeviceToken(
             tx, secrets, deviceTokenId, deviceSecret, rotatedId, rotatedSecret));
+    });
+}
+
+TEST(PasswordResetHelperTest, SuccessRemovesEveryLinkedSignInAndAWrongSecretNone) {
+    // Whatever the account's state: the person resetting owns the inbox, and
+    // the links on a verified account may still be someone else's.
+    TestDatabaseUtil testDb;
+    testDb.RunInTransaction("ResetRemovesLinks", [&](Transaction& tx) {
+        const int64_t personId = AddVerifiedPerson(tx, testDb, "alice@example.com");
+        const int64_t otherId = AddVerifiedPerson(tx, testDb, "other@example.com");
+        TableHelpers::PersonExternalLogins logins(testDb.GetDatabaseHelper());
+        logins.AddLink(tx, personId, "microsoft", "tid.oid", "alice@example.com");
+        logins.AddLink(tx, personId, "google", "g-1", "alice@example.com");
+        logins.AddLink(tx, otherId, "google", "g-2", "other@example.com");
+        auto secrets = MakeSecrets();
+        const std::string secret =
+            RequestAndReadSecret(tx, testDb, secrets, "alice@example.com");
+
+        AuthHelper auth;
+        ASSERT_EQ(Complete(tx, testDb, secrets, "alice@example.com",
+                           auth.Base64Encode(auth.RandomBytes(32))),
+                  PasswordResetOutcome::InvalidLink);
+        EXPECT_EQ(logins.CountForPerson(tx, personId), 2);
+
+        ASSERT_EQ(Complete(tx, testDb, secrets, "alice@example.com", secret),
+                  PasswordResetOutcome::Success);
+        EXPECT_TRUE(logins.ListForPerson(tx, personId).empty());
+        EXPECT_EQ(logins.CountForPerson(tx, otherId), 1);
     });
 }
 
