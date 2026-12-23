@@ -60,6 +60,10 @@ TEST(ExternalLoginsEndpointTest, SignedOutCallersAreSentToSignIn) {
         EXPECT_EQ(Call(helper, crow::HTTPMethod::Get, "/api/external_logins").code, 401);
         EXPECT_EQ(Call(helper, crow::HTTPMethod::Post, "/api/external_logins/remove", RemoveBody(1)).code, 401);
         EXPECT_EQ(Call(helper, crow::HTTPMethod::Post, "/api/external_logins/remove").code, 401);
+        const crow::response notJson =
+            Call(helper, crow::HTTPMethod::Post, "/api/external_logins/remove", "{{{");
+        EXPECT_EQ(notJson.code, 401);
+        EXPECT_THAT(notJson.body, HasSubstr("not_authenticated"));
     });
 }
 
@@ -188,6 +192,25 @@ TEST(ExternalLoginsEndpointTest, RemoveNeedsAnId) {
         EXPECT_EQ(Call(helper, crow::HTTPMethod::Post, "/api/external_logins/remove", "{}").code, 400);
         EXPECT_EQ(Call(helper, crow::HTTPMethod::Post, "/api/external_logins/remove",
                        R"({"id":"seven"})").code, 400);
+    });
+}
+
+TEST(ExternalLoginsEndpointTest, RemoveSaysWhenTheBodyIsNotJson) {
+    TestServerMode serverMode;
+    TestDatabaseUtil testDb;
+    testDb.RunInTransaction("ExternalLoginsRemoveNotJson", [&](Transaction& transaction) {
+        EndpointTestHelper helper(transaction, testDb);
+        const int64_t me = helper.SignInAsNewPerson(transaction, "me@example.com");
+        AddLink(testDb, transaction, me, "google", "g-me");
+
+        const crow::response resp =
+            Call(helper, crow::HTTPMethod::Post, "/api/external_logins/remove", "{{{");
+
+        EXPECT_EQ(resp.code, 400);
+        EXPECT_THAT(resp.body, HasSubstr("The body is not valid JSON."));
+        EXPECT_THAT(resp.body, ::testing::Not(HasSubstr("not_authenticated")));
+        EXPECT_EQ(TableHelpers::PersonExternalLogins(testDb.GetDatabaseHelper())
+                      .CountForPerson(transaction, me), 1);
     });
 }
 
