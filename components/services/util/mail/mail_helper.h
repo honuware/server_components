@@ -96,12 +96,24 @@ public:
     using std::runtime_error::runtime_error;
 };
 
+// A second base of what SendMail throws when it signed in and then failed before
+// the server was given any of the message: the server refused the sender, a
+// recipient or the message unseen, or the connection was lost by then. So the
+// failure can't depend on what the message says. The exception is otherwise what
+// it would have been. This isn't a std::exception itself, or catching one
+// wouldn't work. Not a reason to send again: a refusal would be repeated.
+class FailedBeforeMessage {
+public:
+    virtual ~FailedBeforeMessage() = default;
+};
+
 class MailHelper {
 public:
     virtual ~MailHelper() = default;
 
     // Throws MailNotSentError when connecting or signing in failed (above), and
-    // some other std::exception for every other failure.
+    // some other std::exception for every other failure, which is a
+    // FailedBeforeMessage too when the server had seen none of the message.
     virtual void SendMail(const MailMessage& message) = 0;
 
     // The username this helper would present to SMTP AUTH for a message from

@@ -223,6 +223,61 @@ TEST(PersonHelperTest, RegisterPersonOrTellTheOwnerSaysWhenTheMailServerIsAway) 
     });
 }
 
+// The server refuses the sender or the address before it has seen the email. The
+// person is told, and both kinds of address are told the same.
+TEST(PersonHelperTest, RegisterPersonOrTellTheOwnerSaysWhenTheAddressIsRefused) {
+    TestDatabaseUtil testDb;
+    testDb.RunInTransaction("RegisterOrTellAddressRefused", [&](Transaction& transaction) {
+        auto mailHelper =
+            std::make_shared<FailingMailHelper<::Mail::Test::RefusedBeforeMessage>>();
+        auto secrets = Secrets::Test::MakeTestSecretsHelper();
+        PersonHelper helper = MakePersonHelper(transaction, testDb.GetDatabaseHelper());
+        helper.CreateFullyValidatedUser(
+            transaction, PersonInfo{ "owner@example.com", "Olive", "Owner" }, "Password123!");
+
+        std::vector<std::string> errors;
+        for (const char* email : { "owner@example.com", "nobody@example.com" }) {
+            try {
+                helper.RegisterPersonOrTellTheOwner(
+                    transaction, secrets, mailHelper,
+                    PersonInfo{ email, "First", "Last" }, "Password123!");
+                ADD_FAILURE() << "no error for " << email;
+            }
+            catch (const std::exception& e) {
+                errors.push_back(e.what());
+            }
+        }
+        EXPECT_EQ(mailHelper->tries, 2);
+        ASSERT_EQ(errors.size(), 2u);
+        EXPECT_EQ(errors[0], errors[1]);
+        EXPECT_THAT(errors[0], HasSubstr("check the email address"));
+
+        ExpectRegisteringAgainWorks(
+            transaction, testDb, PersonInfo{ "nobody@example.com", "First", "Last" });
+    });
+}
+
+// A server may take one spelling of an address and refuse another, and the caller
+// is told when it refuses. So both kinds are written to in the spelling stored.
+TEST(PersonHelperTest, RegisterPersonOrTellTheOwnerWritesToTheAddressAsStored) {
+    TestDatabaseUtil testDb;
+    testDb.RunInTransaction("RegisterOrTellSpelling", [&](Transaction& transaction) {
+        TestMailHelperPtr mailHelper = MakeTestMailHelper();
+        auto secrets = Secrets::Test::MakeTestSecretsHelper();
+        PersonHelper helper = MakePersonHelper(transaction, testDb.GetDatabaseHelper());
+        for (const bool isNew : { true, false }) {
+            EXPECT_EQ(helper.RegisterPersonOrTellTheOwner(
+                transaction, secrets, mailHelper,
+                PersonInfo{ "Some.Body@Example.com", "First", "Last" }, "Password123!"), isNew);
+        }
+        ASSERT_EQ(mailHelper->GetMessages().size(), 2u);
+        for (const auto& message : mailHelper->GetMessages()) {
+            ASSERT_EQ(message.GetTo().size(), 1u);
+            EXPECT_EQ(message.GetTo()[0].address, "some.body@example.com");
+        }
+    });
+}
+
 // What a server refuses can depend on the name, which only a new account's email
 // has, so the caller isn't told. The account still isn't kept.
 TEST(PersonHelperTest, RegisterPersonOrTellTheOwnerKeepsNoAccountWhenTheEmailIsRefused) {

@@ -3,9 +3,12 @@
 #include <gtest/gtest.h>
 
 #include <cstdint>
+#include <exception>
 #include <memory>
+#include <stdexcept>
 #include <string>
 #include <string_view>
+#include <utility>
 #include <vector>
 
 #include "business_logic/auth/person.h"
@@ -168,6 +171,42 @@ TEST(RegisterTest, WhateverTheNameBothKindsOfAddressGetOneAnswer) {
             for (const auto& message : messages) {
                 EXPECT_NO_THROW((void)Mail::MailMessageText(message)) << name;
             }
+        });
+    }
+}
+
+// The caller is told of a failure that can't depend on which of the two emails it
+// was, and never of one that can.
+TEST(RegisterTest, AMailServerThatFailsGivesBothKindsOfAddressOneAnswer) {
+    TestDatabaseUtil testDb;
+    const std::vector<std::pair<std::exception_ptr, int>> failures = {
+        {std::make_exception_ptr(Mail::MailNotSentError("nobody there")), 400},
+        {std::make_exception_ptr(Mail::Test::RefusedBeforeMessage("550 no such user")), 400},
+        {std::make_exception_ptr(std::runtime_error("554 looks like spam")), 200},
+    };
+    for (const auto& [failure, code] : failures) {
+        const std::exception_ptr thrown = failure;
+        const int expected = code;
+        testDb.RunInTransaction("RegisterMailFails", [&](Transaction& transaction) {
+            EndpointTestHelper endpointHelper(transaction, testDb);
+            Auth::PersonHelper(testDb.GetDatabaseHelper()).CreateFullyValidatedUser(
+                transaction, Auth::PersonInfo{"known@example.com", "Known", "Person"}, "pw");
+
+            endpointHelper.GetMailHelper()->FailWith(thrown);
+            crow::response known = PostRegister(endpointHelper, AccountBody("known@example.com"));
+            crow::response unknown =
+                PostRegister(endpointHelper, AccountBody("unknown@example.com"));
+
+            EXPECT_EQ(unknown.code, expected) << unknown.body;
+            EXPECT_EQ(known.code, unknown.code);
+            EXPECT_EQ(known.body, unknown.body);
+            // The mail server's own words are for the log.
+            EXPECT_EQ(unknown.body.find("no such user"), std::string::npos);
+            EXPECT_FALSE(HasAccount(transaction, testDb, "unknown@example.com"));
+
+            endpointHelper.GetMailHelper()->FailWith(nullptr);
+            EXPECT_EQ(PostRegister(endpointHelper, AccountBody("unknown@example.com")).code, 200);
+            EXPECT_TRUE(HasAccount(transaction, testDb, "unknown@example.com"));
         });
     }
 }

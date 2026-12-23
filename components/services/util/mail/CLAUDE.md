@@ -68,6 +68,11 @@ itself or from handing it over. A refusal (`mailio::smtp_error`) would most like
 be refused again, and a connection that failed or went quiet
 (`mailio::dialog_error`) may have failed after the server accepted the message.
 
+Those two are also a `Mail::FailedBeforeMessage` when the server had seen none of
+the message: it refused the sender, a recipient or `DATA`, or was lost by then.
+The failure can't depend on what the message says, so `/api/register` can tell
+the person about it. It isn't a reason to retry.
+
 A mail server that goes quiet holds the caller for 60 seconds
 (`kDefaultMailTimeout`): that long for connecting and signing in together, then
 for each answer. A caller that catches `std::exception` needs no change.

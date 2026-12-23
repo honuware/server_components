@@ -20,8 +20,10 @@ namespace Endpoints {
 // Under the limit, an address that already has an account gets the 200 a new
 // one gets, and its owner an email saying they already have an account. So no
 // answer here says who has one, and a page that shows "check your email" after
-// a 200 is right for both. When the mail server can't be reached, both get the
-// same error and no account is made, so trying again works.
+// a 200 is right for both. When the mail server can't be reached, or refuses the
+// address or the sender, both get the same error and no account is made, so
+// trying again works. When it refuses the email itself, no account is made
+// either, but both get the 200: see RegisterPersonOrTellTheOwner.
 void Register(
     EndpointAuthHelper& endpointAuthHelper,
     const crow::request& req,

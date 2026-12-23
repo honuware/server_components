@@ -245,20 +245,21 @@ bool PersonHelper::RegisterPersonOrTellTheOwner(
         isNew = false;
         transaction.RunSqlStatement("ROLLBACK TO SAVEPOINT register_person");
     }
-    std::string ownerEmail;
-    if (!isNew) {
-        const KeyValueTable person =
-            people_.LookupPersonByEmail(transaction, personInfo.email);
-        if (person.empty()) {
-            // Two requests with a new address at once, and the other one's
-            // account is already gone again.
-            throw std::runtime_error(
-                "PersonHelper::RegisterPersonOrTellTheOwner - please try again");
-        }
-        ownerEmail = person.at(std::string(DbSchema::kPeopleEmail));
+    const KeyValueTable person =
+        people_.LookupPersonByEmail(transaction, personInfo.email);
+    if (person.empty()) {
+        // Two requests with a new address at once, and the other one's account
+        // is already gone again.
+        throw std::runtime_error(
+            "PersonHelper::RegisterPersonOrTellTheOwner - please try again");
     }
-    const ::Mail::MailMessage message =
-        isNew ? verifyMail : MakeAccountExistsMail(transaction, secrets, ownerEmail);
+    // Both go to the address as it is stored. Capitals in the typed one would
+    // reach the mail server for a free address only, and it may refuse those.
+    PersonInfo recipient = personInfo;
+    recipient.email = person.at(std::string(DbSchema::kPeopleEmail));
+    const ::Mail::MailMessage message = isNew
+        ? MakeVerifyMail(transaction, secrets, recipient, token.urlSafe)
+        : MakeAccountExistsMail(transaction, secrets, recipient.email);
 
     // Sent while the caller waits, for both kinds of address, so that a new
     // account whose email didn't go out isn't kept: its address would be taken,
@@ -275,11 +276,18 @@ bool PersonHelper::RegisterPersonOrTellTheOwner(
             "The email could not be sent. Please try again in a few minutes.");
     }
     catch (const std::exception& e) {
+        LogError() << "[register] event=mail_failed error=\"" << e.what() << "\"\n";
+        transaction.RunSqlStatement("ROLLBACK TO SAVEPOINT register_person");
+        if (dynamic_cast<const ::Mail::FailedBeforeMessage*>(&e) != nullptr) {
+            // Most likely the server refused the address, or the sender. It had
+            // seen nothing else, so again the caller can be told.
+            throw std::runtime_error(
+                "The email could not be sent. Please check the email address, "
+                "or try again in a few minutes.");
+        }
         // The server had the message, and may have refused it for what it says.
         // Only a new account's says the name that was typed, so telling the
         // caller would tell which one was sent.
-        LogError() << "[register] event=mail_failed error=\"" << e.what() << "\"\n";
-        transaction.RunSqlStatement("ROLLBACK TO SAVEPOINT register_person");
         isNew = false;
     }
     transaction.RunSqlStatement("RELEASE SAVEPOINT register_person");

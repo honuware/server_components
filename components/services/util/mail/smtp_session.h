@@ -50,7 +50,8 @@ public:
     // Hands over one message, `text` being MailMessageText's. The server has
     // `timeout` for each answer. Throws mailio::smtp_error when the server
     // refuses, mailio::dialog_error when the connection fails or goes quiet, and
-    // std::invalid_argument for an address with a control character in it.
+    // std::invalid_argument for an address with a control character in it. The
+    // first two are a FailedBeforeMessage too when none of `text` had been sent.
     void Deliver(const std::string& from, const std::vector<std::string>& recipients,
                  const std::string& text);
 

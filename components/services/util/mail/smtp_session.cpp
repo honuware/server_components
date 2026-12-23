@@ -60,6 +60,13 @@ void RequireOneLine(const std::string& address) {
     }
 }
 
+// mailio's error as it was, and a FailedBeforeMessage.
+template <typename Error>
+class BeforeMessage : public Error, public FailedBeforeMessage {
+public:
+    explicit BeforeMessage(const Error& error) : Error(error) {}
+};
+
 }  // namespace
 
 class SmtpSession::Connection {
@@ -106,8 +113,9 @@ public:
         }
     }
 
-    void Deliver(const std::string& from, const std::vector<std::string>& recipients,
-                 const std::string& text) {
+    // Everything before the message: who it is from, who it is for, and whether
+    // the server will take it.
+    void Announce(const std::string& from, const std::vector<std::string>& recipients) {
         Reply reply = AskInTime("MAIL FROM: <" + from + ">");
         if (!IsCompletion(reply)) {
             throw mailio::smtp_error("Mail sender rejection.", reply.text);
@@ -122,13 +130,16 @@ public:
         if (!IsIntermediate(reply)) {
             throw mailio::smtp_error("Mail message rejection.", reply.text);
         }
+    }
+
+    void SendMessage(const std::string& text) {
         const std::string_view message = text;
         for (std::size_t at = 0; at < message.size(); at += kSendPieceLength) {
             StartClock(timeout_);
             Send(message.substr(at, kSendPieceLength));
         }
         // The line break ends the message's last line; the dot ends the message.
-        reply = AskInTime("\r\n.");
+        const Reply reply = AskInTime("\r\n.");
         if (!IsCompletion(reply)) {
             throw mailio::smtp_error("Mail message rejection.", reply.text);
         }
@@ -320,7 +331,16 @@ void SmtpSession::Deliver(const std::string& from, const std::vector<std::string
     for (const std::string& recipient : recipients) {
         RequireOneLine(recipient);
     }
-    connection_->Deliver(from, recipients, text);
+    try {
+        connection_->Announce(from, recipients);
+    }
+    catch (const mailio::smtp_error& e) {
+        throw BeforeMessage<mailio::smtp_error>(e);
+    }
+    catch (const mailio::dialog_error& e) {
+        throw BeforeMessage<mailio::dialog_error>(e);
+    }
+    connection_->SendMessage(text);
 }
 
 }  // namespace Mail

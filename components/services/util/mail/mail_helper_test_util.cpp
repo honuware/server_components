@@ -53,7 +53,12 @@ bool operator!=(const Mail::MailMessage& lhs, const Mail::MailMessage& rhs) {
 namespace Test {
 
 void TestMailHelper::SendMail(const MailMessage& message) {
+    if (failure_) std::rethrow_exception(failure_);
     mailMessageList_.push_back(message);
+}
+
+void TestMailHelper::FailWith(std::exception_ptr failure) {
+    failure_ = failure;
 }
 
 const MailMessageList& TestMailHelper::GetMessages() const {

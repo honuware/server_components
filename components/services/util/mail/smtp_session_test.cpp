@@ -431,6 +431,10 @@ TEST(MailHelperTransportTest, AServerThatOnlyKnowsHeloIsStillUsed) {
 
 // ---- it may have been sent ----
 
+bool IsBeforeMessage(const std::exception& e) {
+    return dynamic_cast<const FailedBeforeMessage*>(&e) != nullptr;
+}
+
 TEST(MailHelperTransportTest, ARefusalAfterSignInIsMailiosOwnError) {
     const std::vector<std::pair<std::string, std::string>> cases = {
         {"MAIL FROM", "Mail sender rejection."},
@@ -449,6 +453,8 @@ TEST(MailHelperTransportTest, ARefusalAfterSignInIsMailiosOwnError) {
         catch (const mailio::smtp_error& e) {
             EXPECT_EQ(std::string(e.what()), mailioText);
             EXPECT_EQ(e.details(), "no");
+            // Only the last refusal can be for what the message says.
+            EXPECT_EQ(IsBeforeMessage(e), point != ".") << point;
         }
         catch (const std::exception& e) {
             ADD_FAILURE() << point << ": " << e.what();
@@ -473,7 +479,15 @@ TEST(MailHelperTransportTest, LosingTheServerAfterSignInIsNeverNotSent) {
             *MakeHelper(server, kStartTls, quiet ? 1500ms : 20s), MakeMessage(), &thrown))
             << point << quiet;
         ASSERT_TRUE(thrown) << point << quiet;
-        EXPECT_THROW(std::rethrow_exception(thrown), mailio::dialog_error) << point << quiet;
+        try {
+            std::rethrow_exception(thrown);
+        }
+        catch (const mailio::dialog_error& e) {
+            EXPECT_EQ(IsBeforeMessage(e), point != ".") << point << quiet;
+        }
+        catch (const std::exception& e) {
+            ADD_FAILURE() << point << quiet << ": " << e.what();
+        }
     }
 }
 
