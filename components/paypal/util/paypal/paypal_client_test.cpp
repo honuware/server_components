@@ -2,9 +2,13 @@
 
 #include <gtest/gtest.h>
 
+#include <atomic>
+#include <condition_variable>
 #include <deque>
+#include <mutex>
 #include <stdexcept>
 #include <string>
+#include <thread>
 #include <vector>
 
 #include "util/http/http_client_test_util.h"
@@ -157,6 +161,89 @@ TEST(PayPalClientTest, ATokenPayPalRefusesIsReplacedOnceAndTheCallTriedAgain) {
     PayPalExtras::OrderResult order = f.extras->CreateOrder(100, "USD", "b", "");
     EXPECT_EQ(order.orderId, "ORDER17CHARS000001");
     EXPECT_EQ(f.tokenRequests, 2);
+}
+
+TEST(PayPalClientTest, ARefusedTokenDoesNotDropTheNewerOneAnotherRequestGot) {
+    // Two requests share the client and both carry T1. While PayPal is refusing
+    // the first, the second (sent from inside the first's answer) is refused
+    // too, gets T2 and finishes. The first must then use T2, not buy a T3.
+    auto http = Http::Test::MakeTestHttpClient();
+    int tokens = 0;
+    bool interleaved = false;
+    PayPalExtrasPtr extras;
+    http->SetResponseHandler([&](const Http::HttpRequest& request) {
+        Http::HttpResponse response;
+        response.statusCode = 200;
+        if (Contains(request.url, "/v1/oauth2/token")) {
+            response.body = R"({"access_token": "T)" + std::to_string(++tokens) + R"(", "expires_in": 32400})";
+            return response;
+        }
+        if (request.headers.at("Authorization") == "Bearer T1") {
+            if (!interleaved) {
+                interleaved = true;
+                extras->CreateOrder(100, "USD", "second", "");
+            }
+            response.statusCode = 401;
+            response.body = R"({"name": "AUTHENTICATION_FAILURE", "message": "Authentication failed."})";
+            return response;
+        }
+        response.body = kApprovedOrder;
+        return response;
+    });
+    extras = AsPayPalExtras(MakePayPalClient(http, "CLIENTID", "CLIENTSECRET", Payments::Mode::Test));
+
+    extras->CreateOrder(100, "USD", "first", "");
+    EXPECT_TRUE(interleaved);
+    EXPECT_EQ(tokens, 2);
+}
+
+// Answers a token request only once two of them are waiting (or after five
+// seconds, when they are being let through one at a time).
+class TwoAtOnceHttpClient : public Http::HttpClient {
+public:
+    Http::HttpResponse Execute(const Http::HttpRequest& request) override {
+        Http::HttpResponse response;
+        response.statusCode = 200;
+        if (Contains(request.url, "/v1/oauth2/token")) {
+            std::unique_lock<std::mutex> lock(mutex_);
+            ++waiting_;
+            arrived_.notify_all();
+            if (arrived_.wait_for(lock, std::chrono::seconds(5), [this] { return waiting_ >= 2; })) {
+                sawTwoAtOnce = true;
+            }
+            response.body = kTokenBody;
+        } else {
+            response.body = kApprovedOrder;
+        }
+        return response;
+    }
+    std::atomic<bool> sawTwoAtOnce{false};
+
+private:
+    std::mutex mutex_;
+    std::condition_variable arrived_;
+    int waiting_ = 0;
+};
+
+TEST(PayPalClientTest, ASlowTokenRequestDoesNotHoldUpAnotherRequest) {
+    auto http = std::make_shared<TwoAtOnceHttpClient>();
+    PayPalExtrasPtr extras =
+        AsPayPalExtras(MakePayPalClient(http, "CLIENTID", "CLIENTSECRET", Payments::Mode::Test));
+    std::atomic<int> finished{0};
+    auto order = [&](const char* key) {
+        try {
+            extras->CreateOrder(100, "USD", key, "");
+            ++finished;
+        } catch (const std::exception&) {
+            // Counted by its absence.
+        }
+    };
+    std::thread first(order, "a");
+    std::thread second(order, "b");
+    first.join();
+    second.join();
+    EXPECT_EQ(finished, 2);
+    EXPECT_TRUE(http->sawTwoAtOnce);
 }
 
 TEST(PayPalClientTest, ANewTokenPayPalRefusesIsNotRetriedForever) {

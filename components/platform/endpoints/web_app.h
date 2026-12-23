@@ -50,6 +50,12 @@ namespace Branding {
 
 }  // namespace Branding
 
+namespace PayPal {
+
+    class ClientCache;
+
+}  // namespace PayPal
+
 namespace Tenancy {
 
     class TenantResolver;
@@ -168,6 +174,12 @@ public:
         return siteSettingsCache_;
     }
 
+    // The PayPal clients the webhook endpoint asks, one per studio and mode, so
+    // each one's access token lasts from one event to the next.
+    PayPal::ClientCache& GetPayPalClientCache() {
+        return *payPalClientCache_;
+    }
+
     // Beta feedback 9.4: the UI build's index.html, which the page route fills
     // in. Null (the default, and local development) means there is no page
     // route: addresses outside /api/ get Crow's 404.
@@ -193,6 +205,7 @@ private:
     std::shared_ptr<Tenancy::TenantResourceRegistry> tenantRegistry_;
     Util::LogThrottle requestSetupLogThrottle_{std::chrono::minutes(1)};
     Branding::SiteSettingsCache siteSettingsCache_;
+    std::shared_ptr<PayPal::ClientCache> payPalClientCache_;
     std::shared_ptr<Branding::PageShellSource> pageShellSource_;
 };
 

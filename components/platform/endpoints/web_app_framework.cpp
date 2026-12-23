@@ -6,6 +6,7 @@
 // endpoints and therefore cannot live in the framework layer.
 #include "web_app.h"
 
+#include "util/paypal/paypal_client_cache.h"
 #include "util/types.h"
 #include "sql_util/table_helpers/allowed_tables.h"
 
@@ -25,7 +26,8 @@ WebApp::WebApp(
   mailHelper_(mailHelper),
   transactionProvider_(transactionProvider),
   cookieManagerFactory_(cookieManagerFactory),
-  columnRedactions_(std::move(columnRedactions))
+  columnRedactions_(std::move(columnRedactions)),
+  payPalClientCache_(std::make_shared<PayPal::ClientCache>())
 {
 }
 

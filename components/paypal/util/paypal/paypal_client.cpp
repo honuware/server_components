@@ -626,13 +626,18 @@ private:
     }
 
     // The cached access token, or a new one when it is missing or about to run
-    // out. Returns whether the token came from the cache.
+    // out. Returns whether the token came from the cache. The lock is not held
+    // while PayPal is asked: a client is shared by requests, and a slow PayPal
+    // must not make them queue one behind another. Requests that find no token
+    // at the same moment each ask for one, and the last answer is kept.
     std::string AccessToken(bool* wasCached) {
-        std::lock_guard<std::mutex> lock(tokenMutex_);
         const auto now = clock_();
-        if (!token_.empty() && now < tokenExpiresAt_) {
-            *wasCached = true;
-            return token_;
+        {
+            std::lock_guard<std::mutex> lock(tokenMutex_);
+            if (!token_.empty() && now < tokenExpiresAt_) {
+                *wasCached = true;
+                return token_;
+            }
         }
         *wasCached = false;
         Json::Value answer = RequestToken(Payments::RetryPolicy::Default());
@@ -643,16 +648,19 @@ private:
         }
         int64_t seconds = IntOf(answer, "expires_in");
         if (seconds <= 0) seconds = 300;
-        token_ = token;
         const auto lifetime = std::chrono::seconds(seconds);
+        std::lock_guard<std::mutex> lock(tokenMutex_);
+        token_ = token;
         tokenExpiresAt_ = now + (lifetime > kTokenSafetyMargin ? lifetime - kTokenSafetyMargin
                                                                : std::chrono::seconds(0));
-        return token_;
+        return token;
     }
 
-    void ForgetToken() {
+    // Drops `refused` from the cache, unless another request has already
+    // replaced it with a newer token.
+    void ForgetToken(const std::string& refused) {
         std::lock_guard<std::mutex> lock(tokenMutex_);
-        token_.clear();
+        if (token_ == refused) token_.clear();
     }
 
     Json::Value SendBody(
@@ -688,7 +696,7 @@ private:
                 // clock drifted): get a new one and try once more.
                 if (!wasCached || retriedWithFreshToken) throw;
                 retriedWithFreshToken = true;
-                ForgetToken();
+                ForgetToken(token);
             }
         }
     }
