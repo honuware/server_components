@@ -186,6 +186,20 @@ TEST(SquareProcessorClientTest, TestConnectionSaysWhenSquareCannotBeReached) {
     EXPECT_NE(result.error.find("timed out"), std::string::npos);
 }
 
+// The connection is lost in the HTTP client, below the real SquareClient.
+TEST(SquareProcessorClientTest, TestConnectionSaysWhenEveryTryLosesItsConnection) {
+    auto http = Http::Test::MakeTestHttpClient();
+    auto client = Square::MakeSquareProcessorClient(
+        Square::MakeSquareClient(http, "token", /*sandbox=*/true));
+    for (int i = 0; i < 4; ++i) http->QueueError("connection reset");
+
+    Payments::ConnectionResult result = client->TestConnection();
+    EXPECT_FALSE(result.ok);
+    EXPECT_NE(result.error.find("Could not reach Square"), std::string::npos) << result.error;
+    EXPECT_NE(result.error.find("connection reset"), std::string::npos) << result.error;
+    EXPECT_EQ(http->GetRequestCount(), 4);
+}
+
 TEST(SquareProcessorClientTest, TestConnectionFailsWithNoLocations) {
     Wrapped wrapped;
     Payments::ConnectionResult result = wrapped.client->TestConnection();
@@ -229,6 +243,21 @@ TEST(SquareProcessorClientTest, WorksOverTheRealSquareClientToo) {
     EXPECT_THROW(
         client->CreatePayment("cnon:x", 100, "USD", "k", "", "", RetryPolicy::NoRetry(), false),
         Payments::PaymentDeclinedException);
+}
+
+// What an app reads to know a charge may have gone through.
+TEST(SquareProcessorClientTest, AChargeNobodyAnsweredThenRateLimitedIsANetworkError) {
+    auto http = Http::Test::MakeTestHttpClient();
+    auto client = Square::MakeSquareProcessorClient(
+        Square::MakeSquareClient(http, "token", /*sandbox=*/true));
+    http->QueueError("connection reset");
+    http->QueueResponse(429, R"({"errors":[{"category":"RATE_LIMIT_ERROR"}]})");
+
+    RetryPolicy once = RetryPolicy::NoRetry();
+    once.maxRetries = 1;
+    EXPECT_THROW(
+        client->CreatePayment("cnon:x", 100, "USD", "k", "", "", once, false),
+        Payments::NetworkException);
 }
 
 }  // namespace

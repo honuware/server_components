@@ -86,6 +86,11 @@ public:
      * @throws RateLimitException if rate limited (after retries exhausted)
      * @throws SquareServerException if Square server error (after retries exhausted)
      * @throws NetworkException if network error (after retries exhausted)
+     *
+     * SquareServerException and NetworkException mean nobody answered, so the
+     * charge may have gone through. They are thrown for that even when a later
+     * retry was refused for another reason (rate limited, say); only a success
+     * or a decline settles it.
      */
     virtual PaymentResult CreatePayment(
         const std::string& sourceId,

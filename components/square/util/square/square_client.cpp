@@ -4,6 +4,7 @@
 #include "util/json_value.h"
 
 #include <chrono>
+#include <exception>
 #include <random>
 #include <thread>
 
@@ -14,6 +15,11 @@ namespace {
 constexpr std::string_view kApiVersion = "2024-01-18";
 constexpr std::string_view kSandboxBaseUrl = "https://connect.squareupsandbox.com/v2";
 constexpr std::string_view kProductionBaseUrl = "https://connect.squareup.com/v2";
+
+// The same limits as the other processors' clients: a request that has taken
+// this long has been lost, and the retry policy decides what happens next.
+constexpr long kRequestTimeoutMilliseconds = 30000;
+constexpr long kConnectTimeoutMilliseconds = 10000;
 
 // Determine if an error is retryable based on status code
 bool IsRetryableStatusCode(int statusCode) {
@@ -43,38 +49,34 @@ std::chrono::milliseconds CalculateBackoffDelay(
     return std::chrono::milliseconds(static_cast<int64_t>(delayMs));
 }
 
-// Parse Square API error response and throw appropriate exception
-void ThrowSquareError(int statusCode, const Json::Value& errorJson) {
+// The first error in a Square API error response.
+struct SquareError {
     std::string category = "UNKNOWN";
     std::string code = "UNKNOWN";
     std::string detail = "An unknown error occurred";
     std::string field;
+};
 
-    // Parse the first error from the errors array
-    if (errorJson.HasChildren()) {
-        const Json::Value* errorsArray = nullptr;
-        if (errorJson.HasChild("errors", &errorsArray) && errorsArray->IsArray()) {
-            const auto& errors = errorsArray->GetArray();
-            if (!errors.empty()) {
-                const auto& firstError = errors[0];
-                if (firstError.HasChildren()) {
-                    const Json::Value* val = nullptr;
-                    if (firstError.HasChild("category", &val)) {
-                        category = val->ToSimpleString();
-                    }
-                    if (firstError.HasChild("code", &val)) {
-                        code = val->ToSimpleString();
-                    }
-                    if (firstError.HasChild("detail", &val)) {
-                        detail = val->ToSimpleString();
-                    }
-                    if (firstError.HasChild("field", &val)) {
-                        field = val->ToSimpleString();
-                    }
-                }
-            }
-        }
-    }
+SquareError ReadSquareError(const Json::Value& errorJson) {
+    SquareError error;
+    if (!errorJson.HasChildren()) return error;
+
+    const Json::Value* errorsArray = nullptr;
+    if (!errorJson.HasChild("errors", &errorsArray) || !errorsArray->IsArray()) return error;
+    const auto& errors = errorsArray->GetArray();
+    if (errors.empty() || !errors[0].HasChildren()) return error;
+
+    const Json::Value* val = nullptr;
+    if (errors[0].HasChild("category", &val)) error.category = val->ToSimpleString();
+    if (errors[0].HasChild("code", &val)) error.code = val->ToSimpleString();
+    if (errors[0].HasChild("detail", &val)) error.detail = val->ToSimpleString();
+    if (errors[0].HasChild("field", &val)) error.field = val->ToSimpleString();
+    return error;
+}
+
+// Throw the exception that matches a Square API error response
+void ThrowSquareError(int statusCode, const Json::Value& errorJson) {
+    const auto [category, code, detail, field] = ReadSquareError(errorJson);
 
     // Map to appropriate exception type
     if (category == "PAYMENT_METHOD_ERROR") {
@@ -437,13 +439,20 @@ private:
                 Http::HttpRequest request;
                 request.url = baseUrl_ + endpoint;
                 request.method = "GET";
+                request.timeoutMilliseconds = kRequestTimeoutMilliseconds;
+                request.connectTimeoutMilliseconds = kConnectTimeoutMilliseconds;
                 request.headers = {
                     {"Authorization", "Bearer " + accessToken_},
                     {"Accept", "application/json"},
                     {"Square-Version", std::string(kApiVersion)}
                 };
 
-                auto response = httpClient_->Execute(request);
+                Http::HttpResponse response;
+                try {
+                    response = httpClient_->Execute(request);
+                } catch (const std::exception& e) {
+                    throw NetworkException(e.what());
+                }
                 auto json = Json::Value::FromText(response.body);
 
                 if (response.statusCode >= 400) {
@@ -487,6 +496,26 @@ private:
         }
     }
 
+    // Reads the answer to a POST. An error page that isn't JSON (a gateway's own
+    // 502) is judged by its status alone; a success that can't be read is no
+    // answer, as the request may well have gone through.
+    static Json::Value ParsePostResponse(const Http::HttpResponse& response) {
+        try {
+            return Json::Value::FromText(response.body);
+        } catch (const std::exception&) {
+            if (response.statusCode >= 400) return Json::Value(Json::JsonObject{});
+            throw SquareServerException("INVALID_RESPONSE", "Square's answer could not be read");
+        }
+    }
+
+    // One POST, retried on a rate limit, a Square 5xx or a lost connection as the
+    // policy allows. Every attempt sends the same body, idempotency key included,
+    // so a request Square did receive is never run twice.
+    //
+    // An attempt nobody answered (a lost connection, a 5xx) may have gone
+    // through. Only a success or a decline on a later attempt settles that: any
+    // other refusal (too many calls, say) is about the later attempt alone, so
+    // the caller gets the unanswered attempt's exception, not the refusal's.
     template<typename ResultParser>
     auto ExecuteWithRetry(
         const std::string& endpoint,
@@ -495,7 +524,7 @@ private:
         ResultParser parseResult) -> decltype(parseResult(std::declval<Json::Value>())) {
 
         int attempt = 0;
-        std::exception_ptr lastException;
+        std::exception_ptr unanswered;  // the last attempt nobody answered
 
         while (true) {
             try {
@@ -503,64 +532,55 @@ private:
                 request.url = baseUrl_ + endpoint;
                 request.method = "POST";
                 request.body = body;
+                request.timeoutMilliseconds = kRequestTimeoutMilliseconds;
+                request.connectTimeoutMilliseconds = kConnectTimeoutMilliseconds;
                 request.headers = {
                     {"Authorization", "Bearer " + accessToken_},
                     {"Content-Type", "application/json"},
                     {"Square-Version", std::string(kApiVersion)}
                 };
 
-                auto response = httpClient_->Execute(request);
-                auto json = Json::Value::FromText(response.body);
+                Http::HttpResponse response;
+                try {
+                    response = httpClient_->Execute(request);
+                } catch (const std::exception& e) {
+                    throw NetworkException(e.what());
+                }
+                Json::Value json = ParsePostResponse(response);
 
-                if (response.statusCode >= 400) {
-                    // Check if retryable
-                    if (IsRetryableStatusCode(response.statusCode) &&
-                        attempt < retryPolicy.maxRetries) {
-                        // Sleep and retry
-                        auto delay = CalculateBackoffDelay(attempt, retryPolicy);
-                        std::this_thread::sleep_for(delay);
-                        attempt++;
-                        continue;
-                    }
-                    // Not retryable or retries exhausted
+                if (response.statusCode < 400) {
+                    return parseResult(json);
+                }
+                if (!IsRetryableStatusCode(response.statusCode) ||
+                    attempt >= retryPolicy.maxRetries) {
                     ThrowSquareError(response.statusCode, json);
                 }
-
-                return parseResult(json);
-
-            } catch (const NetworkException&) {
-                // Network errors are retryable
-                lastException = std::current_exception();
-                if (attempt < retryPolicy.maxRetries) {
-                    auto delay = CalculateBackoffDelay(attempt, retryPolicy);
-                    std::this_thread::sleep_for(delay);
-                    attempt++;
-                    continue;
+                if (response.statusCode >= 500) {
+                    const SquareError error = ReadSquareError(json);
+                    unanswered = std::make_exception_ptr(
+                        SquareServerException(error.code, error.detail));
                 }
+            } catch (const NetworkException&) {
+                unanswered = std::current_exception();
+                if (attempt >= retryPolicy.maxRetries) throw;
+            } catch (const SquareServerException&) {
+                unanswered = std::current_exception();
+                if (attempt >= retryPolicy.maxRetries) throw;
+            } catch (const PaymentDeclinedException&) {
                 throw;
             } catch (const RateLimitException&) {
-                // Rate limit is retryable
-                lastException = std::current_exception();
-                if (attempt < retryPolicy.maxRetries) {
-                    auto delay = CalculateBackoffDelay(attempt, retryPolicy);
-                    std::this_thread::sleep_for(delay);
-                    attempt++;
-                    continue;
+                if (attempt >= retryPolicy.maxRetries) {
+                    if (unanswered) std::rethrow_exception(unanswered);
+                    throw;
                 }
-                throw;
-            } catch (const SquareServerException&) {
-                // Server errors are retryable
-                lastException = std::current_exception();
-                if (attempt < retryPolicy.maxRetries) {
-                    auto delay = CalculateBackoffDelay(attempt, retryPolicy);
-                    std::this_thread::sleep_for(delay);
-                    attempt++;
-                    continue;
-                }
+            } catch (const SquareException&) {
+                // Our request or our keys were refused: not worth another try.
+                if (unanswered) std::rethrow_exception(unanswered);
                 throw;
             }
-            // Other exceptions (PaymentDeclined, InvalidRequest, Authentication)
-            // are not retryable
+
+            std::this_thread::sleep_for(CalculateBackoffDelay(attempt, retryPolicy));
+            attempt++;
         }
     }
 };
