@@ -180,6 +180,7 @@ Json::Value Run(
                 return;
             case PersonMerge::MergeProblem::SameAccount:
             case PersonMerge::MergeProblem::SystemAccount:
+            case PersonMerge::MergeProblem::KeptAccountCannotSignIn:
             case PersonMerge::MergeProblem::KeptPersonAlreadyMerged:
             case PersonMerge::MergeProblem::DuplicatePersonAlreadyMerged:
                 resp = ErrorResponse::ValidationError(merge.message);

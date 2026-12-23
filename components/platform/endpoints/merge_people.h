@@ -34,8 +34,9 @@ PersonMerge::PersonMergeRules BuildPersonMergeRules(EndpointAuthHelper& endpoint
 //                 flags_cleared}],
 //     "moved": n, "deleted": n, "dropped_as_duplicate": n }
 // and the merge adds "merge_id". A table with none of the duplicate's rows is
-// left out of "tables". The same account twice, or one that is missing or was
-// already merged away, answers 400 / 404 with nothing changed.
+// left out of "tables". The same account twice, one that is missing or was
+// already merged away, or keeping a person without a sign-in over an account that
+// has one, answers 400 / 404 with nothing changed.
 Json::Value PostMergePeoplePreview(
     EndpointAuthHelper& endpointAuthHelper,
     const crow::request& req,

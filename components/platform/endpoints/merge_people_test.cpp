@@ -429,5 +429,46 @@ TEST(MergePeopleTest, AnApplicationsRulesApplyToItsTables) {
     });
 }
 
+// ---- people without a sign-in (VAMP parity Phase 25) ----
+
+TEST(MergePeopleTest, KeepingAPersonWithoutASignInIsRefusedWithTheReason) {
+    ServerConfigScope scope;
+    TestDatabaseUtil testDb;
+    testDb.RunInTransaction("MergeKeepNoSignIn", [&](Transaction& transaction) {
+        EndpointTestHelper endpointHelper(transaction, testDb);
+        Scene scene = MakeScene(transaction, testDb, endpointHelper);
+        const int64_t dependent = TableHelpers::People(testDb.GetDatabaseHelper())
+                                      .AddPersonWithoutSignIn(transaction, "Ava", "Williams");
+
+        for (const char* url : { kPreview, kMerge }) {
+            crow::response resp = Post(endpointHelper, url, Ids(dependent, scene.duplicate));
+            EXPECT_EQ(resp.code, 400) << url;
+            EXPECT_THAT(resp.body, HasSubstr("The account to keep can't sign in.")) << url;
+        }
+        EXPECT_EQ(BookingsOf(transaction, scene.duplicate), 2);
+
+        // The other way round is the way to do it.
+        EXPECT_EQ(Post(endpointHelper, kMerge, Ids(scene.kept, dependent)).code, 200);
+    });
+}
+
+TEST(MergePeopleTest, AnApplicationsAfterMergeStepRunsOnMergeOnly) {
+    ServerConfigScope scope;
+    TestDatabaseUtil testDb;
+    testDb.RunInTransaction("MergeAppStep", [&](Transaction& transaction) {
+        EndpointTestHelper endpointHelper(transaction, testDb);
+        Scene scene = MakeScene(transaction, testDb, endpointHelper);
+        int calls = 0;
+        auto service = std::make_shared<PersonMergeRulesService>();
+        service->rules.AfterMerge([&calls](Transaction&, int64_t, int64_t) { ++calls; });
+        endpointHelper.GetWebApp().SetService<PersonMergeRulesService>(service);
+
+        EXPECT_EQ(Post(endpointHelper, kPreview, Ids(scene.kept, scene.duplicate)).code, 200);
+        EXPECT_EQ(calls, 0);
+        EXPECT_EQ(Post(endpointHelper, kMerge, Ids(scene.kept, scene.duplicate)).code, 200);
+        EXPECT_EQ(calls, 1);
+    });
+}
+
 }  // namespace
 }  // namespace Endpoints

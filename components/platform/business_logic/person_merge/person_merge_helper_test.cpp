@@ -1097,5 +1097,229 @@ TEST(PersonMergeHelperTest, MergedAwayEmailIsOneThatCannotBeRegisteredOrMailed) 
     EXPECT_EQ(MergedAwayEmail(42), "merged-42@merged.invalid");
 }
 
+// ---- links between people, after-merge steps, people without a sign-in
+// ---- (VAMP parity Phase 25)
+
+// A guardian and their dependent, with a third column that points at a person.
+// The table refuses a row that links a person to themselves, even for a moment.
+void MakeGuardiansTable(Transaction& transaction) {
+    transaction.RunSqlStatement(
+        "CREATE TABLE merge_test_guardians (id bigserial PRIMARY KEY, "
+        "guardian_person_id bigint NOT NULL REFERENCES people(id), "
+        "dependent_person_id bigint NOT NULL REFERENCES people(id), "
+        "invited_by_person_id bigint REFERENCES people(id), "
+        "UNIQUE (guardian_person_id, dependent_person_id), "
+        "CHECK (guardian_person_id <> dependent_person_id))");
+}
+
+void AddGuardian(
+    Transaction& transaction, int64_t guardian, int64_t dependent,
+    std::optional<int64_t> invitedBy = std::nullopt) {
+    transaction.RunSqlStatement(
+        "INSERT INTO merge_test_guardians "
+        "(guardian_person_id, dependent_person_id, invited_by_person_id) "
+        "VALUES ($1::bigint, $2::bigint, NULLIF($3, '')::bigint)",
+        std::to_string(guardian), std::to_string(dependent),
+        invitedBy ? std::to_string(*invitedBy) : std::string());
+}
+
+// Every link as "guardian>dependent<inviter", in order.
+std::string Guardians(Transaction& transaction) {
+    return transaction.RunSqlStatementReturningOneValue(
+        "SELECT COALESCE(string_agg(guardian_person_id || '>' || dependent_person_id || '<' || "
+        "COALESCE(invited_by_person_id::text, ''), ' ' "
+        "ORDER BY guardian_person_id, dependent_person_id), '') FROM merge_test_guardians");
+}
+
+std::string Link(int64_t guardian, int64_t dependent, std::optional<int64_t> invitedBy = std::nullopt) {
+    return std::to_string(guardian) + ">" + std::to_string(dependent) + "<" +
+        (invitedBy ? std::to_string(*invitedBy) : "");
+}
+
+PersonMergeRules GuardianRules() {
+    PersonMergeRules rules = PersonMergeRules::Framework();
+    rules.MoveRowsDroppingSelfLinks(
+        "merge_test_guardians", "guardian_person_id", "dependent_person_id");
+    return rules;
+}
+
+TEST(PersonMergeHelperTest, ALinkBetweenTheTwoAccountsIsDeletedAndOneToAThirdPersonMoves) {
+    for (bool duplicateIsTheGuardian : { true, false }) {
+        TestDatabaseUtil testDb;
+        testDb.RunInTransaction("MergeSelfLink", [&](Transaction& transaction) {
+            MakeGuardiansTable(transaction);
+            Fixture people = MakeTwoPeople(transaction, testDb);
+            const int64_t third = TableHelpers::People(testDb.GetDatabaseHelper())
+                                      .AddPerson(transaction, "third@example.com", "Thea", "Third", "h");
+            // The self-link's third column is someone else: still a self-link.
+            if (duplicateIsTheGuardian) {
+                AddGuardian(transaction, people.duplicate, people.kept, third);
+            } else {
+                AddGuardian(transaction, people.kept, people.duplicate, third);
+            }
+            AddGuardian(transaction, people.duplicate, third);
+            PersonMergeHelper helper(testDb.GetDatabaseHelper(), GuardianRules());
+
+            MergeResult preview = helper.Preview(transaction, people.kept, people.duplicate);
+            MergeResult result = helper.Merge(transaction, people.kept, people.duplicate, std::nullopt);
+
+            ASSERT_TRUE(result.Ok()) << result.message;
+            EXPECT_EQ(Guardians(transaction), Link(people.kept, third));
+            for (const MergeResult* each : { &preview, &result }) {
+                EXPECT_EQ(each->TotalDeleted(), 1);
+                EXPECT_EQ(each->TotalMoved(), 1);
+                EXPECT_EQ(each->TotalDroppedAsDuplicate(), 0);
+            }
+            EXPECT_EQ(CountsJson(preview), CountsJson(result));
+            ExpectNothingPointsAt(transaction, helper, people.duplicate);
+        });
+    }
+}
+
+// Only the pair is compared: a row the kept account is in twice through the
+// third column is an ordinary one.
+TEST(PersonMergeHelperTest, AThirdColumnDoesNotMakeARowASelfLink) {
+    TestDatabaseUtil testDb;
+    testDb.RunInTransaction("MergeThirdColumn", [&](Transaction& transaction) {
+        MakeGuardiansTable(transaction);
+        Fixture people = MakeTwoPeople(transaction, testDb);
+        const int64_t third = TableHelpers::People(testDb.GetDatabaseHelper())
+                                  .AddPerson(transaction, "third@example.com", "Thea", "Third", "h");
+        AddGuardian(transaction, people.kept, third, people.duplicate);
+        PersonMergeHelper helper(testDb.GetDatabaseHelper(), GuardianRules());
+
+        MergeResult preview = helper.Preview(transaction, people.kept, people.duplicate);
+        MergeResult result = helper.Merge(transaction, people.kept, people.duplicate, std::nullopt);
+
+        ASSERT_TRUE(result.Ok()) << result.message;
+        EXPECT_EQ(result.TotalDeleted(), 0);
+        EXPECT_EQ(result.TotalMoved(), 1);
+        EXPECT_EQ(CountsJson(preview), CountsJson(result));
+        EXPECT_EQ(Guardians(transaction), Link(people.kept, third, people.kept));
+    });
+}
+
+TEST(PersonMergeHelperTest, ALinkBothAccountsHaveIsKeptOnceUnderASelfLinkRule) {
+    TestDatabaseUtil testDb;
+    testDb.RunInTransaction("MergeSharedLink", [&](Transaction& transaction) {
+        MakeGuardiansTable(transaction);
+        Fixture people = MakeTwoPeople(transaction, testDb);
+        const int64_t third = TableHelpers::People(testDb.GetDatabaseHelper())
+                                  .AddPerson(transaction, "third@example.com", "Thea", "Third", "h");
+        AddGuardian(transaction, people.kept, third);
+        AddGuardian(transaction, people.duplicate, third);
+        AddGuardian(transaction, people.kept, people.duplicate);
+        PersonMergeHelper helper(testDb.GetDatabaseHelper(), GuardianRules());
+
+        MergeResult preview = helper.Preview(transaction, people.kept, people.duplicate);
+        MergeResult result = helper.Merge(transaction, people.kept, people.duplicate, std::nullopt);
+
+        ASSERT_TRUE(result.Ok()) << result.message;
+        EXPECT_EQ(result.TotalDroppedAsDuplicate(), 1);
+        EXPECT_EQ(result.TotalDeleted(), 1);
+        EXPECT_EQ(result.TotalMoved(), 0);
+        EXPECT_EQ(CountsJson(preview), CountsJson(result));
+        EXPECT_EQ(Guardians(transaction), Link(people.kept, third));
+    });
+}
+
+TEST(PersonMergeHelperTest, ASelfLinkRuleNamingAColumnThatIsNotAPersonsStopsTheMerge) {
+    TestDatabaseUtil testDb;
+    testDb.RunInTransaction("MergeSelfLinkBadRule", [&](Transaction& transaction) {
+        MakeGuardiansTable(transaction);
+        Fixture people = MakeTwoPeople(transaction, testDb);
+        for (const auto& [first, second] : std::vector<std::pair<std::string, std::string>>{
+                 { "guardian_person_id", "dependent_id" },
+                 { "guardian_id", "dependent_person_id" },
+                 { "guardian_person_id", "guardian_person_id" } }) {
+            PersonMergeRules rules = PersonMergeRules::Framework();
+            rules.MoveRowsDroppingSelfLinks("merge_test_guardians", first, second);
+            PersonMergeHelper helper(testDb.GetDatabaseHelper(), rules);
+
+            MergeResult result = helper.Merge(transaction, people.kept, people.duplicate, std::nullopt);
+
+            EXPECT_EQ(result.problem, MergeProblem::TableNeedsARule) << first << " " << second;
+            EXPECT_THAT(result.message, HasSubstr("merge_test_guardians"));
+        }
+    });
+}
+
+TEST(PersonMergeHelperTest, AnAfterMergeStepRunsOnceOnMergeAfterTheRowsMoveAndNeverOnPreview) {
+    TestDatabaseUtil testDb;
+    testDb.RunInTransaction("MergeAfterStep", [&](Transaction& transaction) {
+        MakeTables(transaction);
+        Fixture people = MakeTwoPeople(transaction, testDb);
+        AddBooking(transaction, people.duplicate, "yoga 9am");
+        int calls = 0;
+        PersonMergeRules rules = TestRules();
+        rules.AfterMerge([&](Transaction& tx, int64_t kept, int64_t duplicate) {
+            ++calls;
+            EXPECT_EQ(kept, people.kept);
+            EXPECT_EQ(duplicate, people.duplicate);
+            EXPECT_EQ(CountRows(tx, "merge_test_bookings", kept), 1);
+            EXPECT_EQ(CountRows(tx, "merge_test_bookings", duplicate), 0);
+            // Not deactivated yet: the step can still read the address.
+            EXPECT_EQ(TableHelpers::People(testDb.GetDatabaseHelper())
+                          .GetPersonById(tx, duplicate).at(std::string(DbSchema::kPeopleEmail)),
+                      "dupe@example.com");
+        });
+        PersonMergeHelper helper(testDb.GetDatabaseHelper(), rules);
+
+        ASSERT_TRUE(helper.Preview(transaction, people.kept, people.duplicate).Ok());
+        EXPECT_EQ(calls, 0);
+        EXPECT_FALSE(helper.Merge(transaction, people.kept, people.kept, std::nullopt).Ok());
+        EXPECT_EQ(calls, 0) << "a refused merge runs no step";
+        ASSERT_TRUE(helper.Merge(transaction, people.kept, people.duplicate, std::nullopt).Ok());
+        EXPECT_EQ(calls, 1);
+    });
+}
+
+TEST(PersonMergeHelperTest, KeepingThePersonWithoutASignInOverAnAccountIsRefusedAndChangesNothing) {
+    TestDatabaseUtil testDb;
+    testDb.RunInTransaction("MergeKeepNoSignIn", [&](Transaction& transaction) {
+        MakeTables(transaction);
+        Fixture people = MakeTwoPeople(transaction, testDb);
+        TableHelpers::People table(testDb.GetDatabaseHelper());
+        const int64_t dependent = table.AddPersonWithoutSignIn(transaction, "Ava", "Williams");
+        AddBooking(transaction, people.duplicate, "yoga 9am");
+        PersonMergeHelper helper(testDb.GetDatabaseHelper(), TestRules());
+
+        for (const MergeResult& result : {
+                 helper.Preview(transaction, dependent, people.duplicate),
+                 helper.Merge(transaction, dependent, people.duplicate, std::nullopt) }) {
+            EXPECT_EQ(result.problem, MergeProblem::KeptAccountCannotSignIn);
+            EXPECT_EQ(result.message,
+                      "The account to keep can't sign in. Keep the one that can, and merge the one "
+                      "without a sign-in into it.");
+        }
+
+        EXPECT_EQ(CountRows(transaction, "merge_test_bookings", people.duplicate), 1);
+        EXPECT_EQ(table.GetPersonById(transaction, people.duplicate)
+                      .at(std::string(DbSchema::kPeopleEmail)), "dupe@example.com");
+    });
+}
+
+TEST(PersonMergeHelperTest, APersonWithoutASignInMergesIntoAnAccountAndIntoAnotherLikeThem) {
+    TestDatabaseUtil testDb;
+    testDb.RunInTransaction("MergeNoSignIn", [&](Transaction& transaction) {
+        MakeTables(transaction);
+        Fixture people = MakeTwoPeople(transaction, testDb);
+        TableHelpers::People table(testDb.GetDatabaseHelper());
+        const int64_t first = table.AddPersonWithoutSignIn(transaction, "Ava", "Williams");
+        const int64_t second = table.AddPersonWithoutSignIn(transaction, "Ava", "Williams");
+        AddBooking(transaction, first, "yoga 9am");
+        PersonMergeHelper helper(testDb.GetDatabaseHelper(), TestRules());
+
+        MergeResult alike = helper.Merge(transaction, second, first, std::nullopt);
+        ASSERT_TRUE(alike.Ok()) << alike.message;
+        MergeResult intoAccount = helper.Merge(transaction, people.kept, second, std::nullopt);
+        ASSERT_TRUE(intoAccount.Ok()) << intoAccount.message;
+
+        EXPECT_EQ(CountRows(transaction, "merge_test_bookings", people.kept), 1);
+        EXPECT_EQ(table.GetPersonById(transaction, second).at(std::string(DbSchema::kPeopleEmail)),
+                  MergedAwayEmail(second));
+    });
+}
+
 }  // namespace
 }  // namespace PersonMerge
