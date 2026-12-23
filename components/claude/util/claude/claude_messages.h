@@ -50,8 +50,8 @@ struct MessagesRequest {
     std::string toolsJson;
     std::vector<SystemBlock> system;
     std::vector<Message> messages;
-    // Caches the conversation up to its last message for five minutes. The
-    // stored messages stay as they are: the API places the breakpoint itself.
+    // Caches the conversation up to its last message for five minutes. CachePlace
+    // says who places the breakpoint; the stored messages stay as they are.
     bool cacheConversation = false;
     // The end customer the request is for: the ID of their Anthropic user
     // profile, so a restriction can fall on them alone. Empty sends none.
@@ -72,8 +72,14 @@ struct MessagesRequest {
 // https://platform.claude.com/docs/en/manage-claude/user-profiles/platforms
 enum class ProfilePlace { Header, Body };
 inline constexpr const char* kUserProfileHeader = "anthropic-user-profile-id";
+// How cacheConversation goes out. With TopLevel the API places the breakpoint
+// itself. Amazon Bedrock's bedrock-runtime answers 400 to that field, so there it
+// goes on the last block that takes one, as the API would have chosen.
+// https://platform.claude.com/docs/en/build-with-claude/prompt-caching
+enum class CachePlace { TopLevel, LastBlock };
 std::string BuildRequestBody(const MessagesRequest& request, std::string_view model,
-    ProfilePlace profilePlace = ProfilePlace::Header);
+    ProfilePlace profilePlace = ProfilePlace::Header,
+    CachePlace cachePlace = CachePlace::TopLevel);
 
 struct Usage {
     int64_t inputTokens = 0;  // read at the full price: neither from nor to the cache

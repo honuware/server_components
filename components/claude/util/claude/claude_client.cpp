@@ -184,6 +184,12 @@ ProfilePlace HttpClaudeClient::WhereTheProfileGoes() const {
     return config_.source == Source::Bedrock ? ProfilePlace::Body : ProfilePlace::Header;
 }
 
+CachePlace HttpClaudeClient::WhereTheCacheMarkGoes() const {
+    return config_.source == Source::Bedrock && config_.bedrockService == BedrockService::Runtime
+        ? CachePlace::LastBlock
+        : CachePlace::TopLevel;
+}
+
 SendResult HttpClaudeClient::Send(const MessagesRequest& request) {
     try {
         return SendWithRetry(request);
@@ -197,7 +203,8 @@ SendResult HttpClaudeClient::Send(const MessagesRequest& request) {
 }
 
 SendResult HttpClaudeClient::SendWithRetry(const MessagesRequest& request) {
-    const std::string body = BuildRequestBody(request, config_.model, WhereTheProfileGoes());
+    const std::string body = BuildRequestBody(
+        request, config_.model, WhereTheProfileGoes(), WhereTheCacheMarkGoes());
     const auto timeLeft = [&]() -> milliseconds {
         if (!request.deadline) return kTotalTimeout;
         return duration_cast<milliseconds>(*request.deadline - hooks_.steadyNow());

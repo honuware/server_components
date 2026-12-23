@@ -231,6 +231,40 @@ TEST(ClaudeClientTest, TheProfileAndThePersonGoOutOnEveryTransport) {
     }
 }
 
+// bedrock-runtime answers 400 to a top-level cache_control.
+TEST(ClaudeClientTest, TheConversationIsCachedTheWayEachTransportTakes) {
+    struct Transport {
+        const char* name;
+        Source source;
+        BedrockService service;
+        const char* bedrockKey;
+        bool topLevel;
+    };
+    const std::string mark = R"("cache_control":{"type":"ephemeral","ttl":"5m"})";
+    for (const Transport& transport : {
+             Transport{"runtime", Source::Bedrock, BedrockService::Runtime, "", false},
+             Transport{"runtime with a key", Source::Bedrock, BedrockService::Runtime, "key", false},
+             Transport{"mantle", Source::Bedrock, BedrockService::Mantle, "", true},
+             Transport{"claude_platform_aws", Source::ClaudePlatformAws, BedrockService::Runtime, "", true},
+             Transport{"claude_api", Source::ClaudeApi, BedrockService::Runtime, "", true}}) {
+        SCOPED_TRACE(transport.name);
+        Bench bench(transport.source);
+        bench.config.bedrockService = transport.service;
+        bench.config.bedrockApiKey = transport.bedrockKey;
+        bench.http->QueueResponse(200, kAnswer);
+        MessagesRequest request = Question(R"([{"type":"text","text":"Hi"}])");
+        request.cacheConversation = true;
+
+        ASSERT_TRUE(bench.Send(request).Ok());
+
+        const std::string body = bench.LastRequest().body;
+        EXPECT_EQ(RawMember(body, "cache_control").has_value(), transport.topLevel) << body;
+        EXPECT_EQ(RawMember(body, "messages"),
+            R"([{"role":"user","content":[{"type":"text","text":"Hi")"
+                + (transport.topLevel ? "" : "," + mark) + "}]}]") << body;
+    }
+}
+
 TEST(ClaudeClientTest, SendsTheBodyWithTheStoredMessageByteForByte) {
     const std::string stored =
         R"([ {"type":"thinking", "thinking":"","signature":"a\/b\u002B=="},{"n":1.50, "a":1e2} ])";
