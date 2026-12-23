@@ -18,6 +18,7 @@
 #include "db_schema/roles.h"
 #include "sql_util/table_helpers/admin_table_permissions.h"
 #include "sql_util/table_helpers/permissions.h"
+#include "util/image_resize_test_util.h"
 #include "util/secrets/secret_keys.h"
 #include "util/secrets/secrets_helper_test_util.h"
 #include "sql_util/table_helpers/photo_support_tables.h"
@@ -438,6 +439,41 @@ TEST(UploadPhotoTest, UploadPhotoPngLabelledSvgIsRefused) {
 
         EXPECT_EQ(resp.code, 400);
         EXPECT_NE(resp.body.find("not an SVG document"), std::string::npos)
+            << resp.body;
+        Images::ImageHelper imageHelper(testDb.GetDatabaseHelper());
+        EXPECT_FALSE(imageHelper.HasPhoto(transaction, "people", personId));
+    });
+
+    Auth::ServerConfig::Shutdown();
+}
+
+TEST(UploadPhotoTest, UploadPhotoOfTooManyPixelsIsRefused) {
+    Auth::ServerConfig::Shutdown();
+    Auth::ServerConfig::InitializeTestMode();
+
+    TestDatabaseUtil testDb;
+    testDb.RunInTransaction("UploadPhotoTooManyPixels", [&](Transaction& transaction) {
+        EndpointTestHelper endpointHelper(transaction, testDb);
+
+        int64_t personId = 0;
+        SetupAdminUser(transaction, testDb, endpointHelper, personId);
+
+        TableHelpers::PhotoSupportTables pst(testDb.GetDatabaseHelper());
+        pst.AddPhotoSupportTable(transaction, "people");
+
+        const auto png = ImageResize::Test::MakePngWithoutPixels(20000, 20000);
+
+        crow::request req;
+        req.method = crow::HTTPMethod::Post;
+        req.url = "/api/upload_photo/people/" + std::to_string(personId)
+            + "/png";
+        req.body.assign(png.begin(), png.end());
+        crow::response resp;
+        endpointHelper.GetWebApp().GetApp().handle_full(req, resp);
+
+        EXPECT_EQ(resp.code, 400);
+        EXPECT_NE(resp.body.find("This image is too large: 20000 by 20000 pixels."),
+                  std::string::npos)
             << resp.body;
         Images::ImageHelper imageHelper(testDb.GetDatabaseHelper());
         EXPECT_FALSE(imageHelper.HasPhoto(transaction, "people", personId));

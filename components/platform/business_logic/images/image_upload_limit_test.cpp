@@ -74,5 +74,30 @@ TEST(ImageUploadLimitTest, SavingStoresTheLimitAndRefusesOneOutOfRange) {
     });
 }
 
+TEST(ImagePixelLimitTest, TheDefaultIsTheSeededSixtyFiveMillion) {
+    TestDatabaseUtil testDb;
+    testDb.RunInTransaction("PixelLimitDefault", [&](Transaction& transaction) {
+        auto secrets = Secrets::Test::MakeTestSecretsHelper();
+        EXPECT_EQ(secrets->LookupSecretTest(Secrets::kImageMaxSourcePixels), "65000000");
+        EXPECT_EQ(LoadImagePixelLimit(transaction, secrets), 65000000);
+        EXPECT_EQ(kImagePixelLimitDefault, 65000000);
+        EXPECT_EQ(LoadImagePixelLimit(transaction, nullptr), 65000000);
+    });
+}
+
+TEST(ImagePixelLimitTest, AStoredLimitIsReadAndAnUnreadableOneIsTheDefault) {
+    TestDatabaseUtil testDb;
+    testDb.RunInTransaction("PixelLimitStored", [&](Transaction& transaction) {
+        auto secrets = Secrets::Test::MakeTestSecretsHelper();
+        secrets->AddSecretTest(Secrets::kImageMaxSourcePixels, "120000000");
+        EXPECT_EQ(LoadImagePixelLimit(transaction, secrets), 120000000);
+        for (const char* stored : {"", "lots", "65MP", "-5", "0", "1.5"}) {
+            secrets->AddSecretTest(Secrets::kImageMaxSourcePixels, stored);
+            EXPECT_EQ(LoadImagePixelLimit(transaction, secrets), kImagePixelLimitDefault)
+                << "stored \"" << stored << "\"";
+        }
+    });
+}
+
 }  // namespace
 }  // namespace Images

@@ -169,6 +169,9 @@ inline constexpr std::string_view kFkPickerPreloadThresholdValue = "50";
 // Image configuration
 inline constexpr std::string_view kImageMaxSourceWidthValue = "4096";
 inline constexpr std::string_view kImageMaxSourceHeightValue = "4096";
+// Room for a 64-megapixel phone photo (9248 x 6936). Decoding takes 3 or 4
+// bytes a pixel, so at most about 260 MB for one upload.
+inline constexpr std::string_view kImageMaxSourcePixelsValue = "65000000";
 inline constexpr std::string_view kImageMaxUploadBytesValue = "10485760";  // 10MB
 inline constexpr std::string_view kImageMaxPublicScaledWidthValue = "800";
 inline constexpr std::string_view kImageMaxPublicScaledHeightValue = "800";
@@ -229,6 +232,7 @@ void FillInSecretsStringView(std::function<void(std::string_view, std::string_vi
     addSecret(kFkPickerPreloadThreshold, kFkPickerPreloadThresholdValue);
     addSecret(kImageMaxSourceWidth, kImageMaxSourceWidthValue);
     addSecret(kImageMaxSourceHeight, kImageMaxSourceHeightValue);
+    addSecret(kImageMaxSourcePixels, kImageMaxSourcePixelsValue);
     addSecret(kImageMaxUploadBytes, kImageMaxUploadBytesValue);
     addSecret(kImageMaxPublicScaledWidth, kImageMaxPublicScaledWidthValue);
     addSecret(kImageMaxPublicScaledHeight, kImageMaxPublicScaledHeightValue);

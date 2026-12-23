@@ -7,6 +7,7 @@
 #include <boost/iostreams/device/back_inserter.hpp>
 #include <boost/iostreams/stream.hpp>
 
+#include "util/image_resize_test_util.h"
 #include "util/secrets/secret_keys.h"
 #include "util/secrets/secrets_helper_test_util.h"
 #include "test/src/util/database_test_helper.h"
@@ -126,6 +127,124 @@ TEST(ImageHelperTest, UploadPhotoUnsupportedType) {
 
         EXPECT_FALSE(result.success);
         EXPECT_FALSE(result.errorMessage.empty());
+    });
+}
+
+// A few dozen bytes can declare any size. The refusal comes from the header:
+// the file has no pixels, so decoding it would throw instead.
+TEST(ImageHelperTest, UploadRefusesAnImageOfTooManyPixelsAndStoresNothing) {
+    TestDatabaseUtil testDb;
+    testDb.RunInTransaction("TooManyPixels", [&](Transaction& transaction) {
+        DatabaseHelper databaseHelper = testDb.GetDatabaseHelper();
+        TableHelpers::PhotoSupportTables photoSupportTables(databaseHelper);
+        photoSupportTables.AddPhotoSupportTable(transaction, "people");
+
+        // With the studio's settings, and without a secrets helper to read them.
+        for (const ImageHelper& helper : {
+                 ImageHelper(databaseHelper, Secrets::Test::MakeTestSecretsHelper()),
+                 ImageHelper(databaseHelper)}) {
+            ImageHelper imageHelper = helper;
+            UploadResult result = imageHelper.UploadAndAssociatePhoto(
+                transaction, "people", 1,
+                ImageResize::Test::MakePngWithoutPixels(20000, 20000), "png");
+            EXPECT_FALSE(result.success);
+            EXPECT_EQ(result.errorMessage,
+                      "This image is too large: 20000 by 20000 pixels. "
+                      "Please upload a smaller copy of it.");
+            EXPECT_FALSE(imageHelper.HasPhoto(transaction, "people", 1));
+
+            // The largest a PNG can declare: 2^62 pixels, which must not wrap.
+            result = imageHelper.UploadAndAssociatePhoto(
+                transaction, "people", 1,
+                ImageResize::Test::MakePngWithoutPixels(2147483647, 2147483647), "png");
+            EXPECT_FALSE(result.success);
+            EXPECT_EQ(result.errorMessage,
+                      "This image is too large: 2147483647 by 2147483647 pixels. "
+                      "Please upload a smaller copy of it.");
+        }
+    });
+}
+
+TEST(ImageHelperTest, ARefusedImageLeavesTheOldPhotoInPlace) {
+    TestDatabaseUtil testDb;
+    testDb.RunInTransaction("RefusedKeepsOld", [&](Transaction& transaction) {
+        DatabaseHelper databaseHelper = testDb.GetDatabaseHelper();
+        TableHelpers::PhotoSupportTables photoSupportTables(databaseHelper);
+        photoSupportTables.AddPhotoSupportTable(transaction, "people");
+        ImageHelper imageHelper(databaseHelper, Secrets::Test::MakeTestSecretsHelper());
+
+        const UploadResult first = imageHelper.UploadAndAssociatePhoto(
+            transaction, "people", 1, MakeTestJpeg(64, 48), "jpeg");
+        ASSERT_TRUE(first.success) << first.errorMessage;
+        EXPECT_FALSE(imageHelper.UploadAndAssociatePhoto(
+            transaction, "people", 1,
+            ImageResize::Test::MakePngWithoutPixels(20000, 20000), "png").success);
+
+        const auto kept = imageHelper.GetSourcePhotoForItem(transaction, "people", 1);
+        ASSERT_TRUE(kept.has_value());
+        EXPECT_EQ(kept->id, first.sourcePhoto.id);
+    });
+}
+
+TEST(ImageHelperTest, TheStudiosPixelLimitDecidesWhatIsRefused) {
+    TestDatabaseUtil testDb;
+    testDb.RunInTransaction("PixelLimitSetting", [&](Transaction& transaction) {
+        DatabaseHelper databaseHelper = testDb.GetDatabaseHelper();
+        TableHelpers::PhotoSupportTables photoSupportTables(databaseHelper);
+        photoSupportTables.AddPhotoSupportTable(transaction, "people");
+        auto secretsHelper = Secrets::Test::MakeTestSecretsHelper();
+        ImageHelper imageHelper(databaseHelper, secretsHelper);
+        const std::vector<char> jpeg = MakeTestJpeg(64, 48);
+
+        // One pixel under the image's 3072, then exactly it.
+        secretsHelper->AddSecret(transaction, Secrets::kImageMaxSourcePixels, "3071");
+        const UploadResult refused = imageHelper.UploadAndAssociatePhoto(
+            transaction, "people", 1, jpeg, "jpeg");
+        EXPECT_FALSE(refused.success);
+        EXPECT_EQ(refused.errorMessage,
+                  "This image is too large: 64 by 48 pixels. "
+                  "Please upload a smaller copy of it.");
+
+        secretsHelper->AddSecret(transaction, Secrets::kImageMaxSourcePixels, "3072");
+        const UploadResult accepted = imageHelper.UploadAndAssociatePhoto(
+            transaction, "people", 1, jpeg, "jpeg");
+        EXPECT_TRUE(accepted.success) << accepted.errorMessage;
+    });
+}
+
+// A large phone photo: over 4096 on a side, under the pixel limit.
+TEST(ImageHelperTest, AnImageUnderThePixelLimitIsStillShrunkToTheLargestSize) {
+    TestDatabaseUtil testDb;
+    testDb.RunInTransaction("StillShrunk", [&](Transaction& transaction) {
+        DatabaseHelper databaseHelper = testDb.GetDatabaseHelper();
+        TableHelpers::PhotoSupportTables photoSupportTables(databaseHelper);
+        photoSupportTables.AddPhotoSupportTable(transaction, "people");
+        ImageHelper imageHelper(databaseHelper, Secrets::Test::MakeTestSecretsHelper());
+
+        const UploadResult result = imageHelper.UploadAndAssociatePhoto(
+            transaction, "people", 1, MakeTestJpeg(5000, 2500), "jpeg");
+        ASSERT_TRUE(result.success) << result.errorMessage;
+        EXPECT_EQ(result.sourcePhoto.width, 4096);
+        EXPECT_EQ(result.sourcePhoto.height, 2048);
+    });
+}
+
+// The size alone no longer needs the pixels, so a file with a good header and
+// nothing after it must still not be stored as somebody's photo.
+TEST(ImageHelperTest, UploadStoresNothingWhenThePixelsCannotBeRead) {
+    TestDatabaseUtil testDb;
+    testDb.RunInTransaction("MissingPixels", [&](Transaction& transaction) {
+        DatabaseHelper databaseHelper = testDb.GetDatabaseHelper();
+        TableHelpers::PhotoSupportTables photoSupportTables(databaseHelper);
+        photoSupportTables.AddPhotoSupportTable(transaction, "people");
+        ImageHelper imageHelper(databaseHelper, Secrets::Test::MakeTestSecretsHelper());
+
+        EXPECT_THROW(
+            imageHelper.UploadAndAssociatePhoto(
+                transaction, "people", 1,
+                ImageResize::Test::MakePngWithoutPixels(64, 64), "png"),
+            std::exception);
+        EXPECT_FALSE(imageHelper.HasPhoto(transaction, "people", 1));
     });
 }
 
