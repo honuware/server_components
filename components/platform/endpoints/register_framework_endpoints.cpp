@@ -71,6 +71,8 @@
 // Helpdesk Phase 10: the admins' Helpdesk page, and the platform team's queue.
 #include "endpoints/assistant_reports.h"
 #include "endpoints/platform_requests.h"
+// Helpdesk Phase 12: the assistant for signed-out visitors.
+#include "endpoints/visitor_assistant.h"
 
 namespace Endpoints {
 
@@ -199,6 +201,8 @@ void RegisterFrameworkEndpoints() {
     // Helpdesk Phase 10.
     anchor = reinterpret_cast<AnchorFunc>(&GetAssistantUsage);
     anchor = reinterpret_cast<AnchorFunc>(&GetPlatformRequests);
+    // Helpdesk Phase 12.
+    anchor = reinterpret_cast<AnchorFunc>(&GetVisitorAssistantStatus);
 }
 
 }  // namespace Endpoints

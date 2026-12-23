@@ -49,6 +49,12 @@ Layer intent:
   admins write to the platform team; the requests are kept on the site
   `HONUWARE_PLATFORM_SITE_KEY` names (`endpoints/platform_requests.h`). Never open
   a transaction there inside one of the studio's: they may be the same site.
+  People who aren't signed in have a helpdesk of their own, off until the app
+  also calls `InstallVisitorAssistant` (`endpoints/visitor_assistant_service.h`)
+  with what's public: `business_logic/assistant/visitor`, and routes under
+  `/api/visitor_assistant/`. Where the engine takes a person's id, a visitor has a
+  negative one (`TableHelpers::AskerIdOfVisitor`). It is nobody's: never look
+  a person up by it.
 - **claude** — `util/claude`, the client for Claude (Amazon Bedrock, Claude
   Platform on AWS or the Claude API), its prices, and the stand-in models that
   tests and walkthroughs use. It knows nothing of an assistant or a database.
@@ -112,7 +118,7 @@ ECS sets), then the EC2 instance's role: see `util/aws/aws_credentials.h`.
   Call `Shutdown()` immediately after `handle_full()` returns, before the first
   DB-touching assertion.
 - **`AssistantWorkerPool::WaitUntilIdle()` before touching a helpdesk response.**
-  The messages, confirm and cancel routes answer from the helpdesk's own threads,
+  The messages (a visitor's too), confirm and cancel routes answer from its own threads,
   so the response and the test's transaction are theirs until it returns.
 - **Don't assume collection order.** Find items by a unique identifier, not by
   array index.

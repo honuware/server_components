@@ -59,6 +59,14 @@ const RouteCensus::PublicRouteRegistrar g_frameworkPublicRoutes({
     { "POST", "/api/paypal/webhook", "PayPal's servers call it with no session; PayPal itself says whether the event is genuine before we act on it." },
     { "POST", "/api/authorize_net/webhook", "Authorize.Net's servers call it with no session; the X-ANET-Signature on the body is the credential." },
     { "GET", "/api/me", "Says whether you are signed in." },
+    { "GET", "/api/visitor_assistant/status", "The visitors' helpdesk: says whether it's available, and nothing more while the studio has it off." },
+    { "GET", "/api/visitor_assistant/routes", "The visitors' helpdesk: the public pages it can open. 403 while it's off." },
+    { "GET", "/api/visitor_assistant/conversations/<int>", "The visitors' helpdesk: the signed cookie is the credential, for that visitor's conversation only." },
+    { "POST", "/api/visitor_assistant/notice", "The visitors' helpdesk: pressing Got it, which gives the browser its cookie. 403 while it's off." },
+    { "POST", "/api/visitor_assistant/conversations", "The visitors' helpdesk: the signed cookie is the credential." },
+    { "POST", "/api/visitor_assistant/messages", "The visitors' helpdesk: the signed cookie is the credential, for that visitor's conversation only." },
+    { "POST", "/api/visitor_assistant/feedback", "The visitors' helpdesk: the signed cookie is the credential, for a reply to that visitor only." },
+    { "POST", "/api/visitor_assistant/end", "The visitors' helpdesk: ends that browser's own conversations." },
     { "GET", "/api/get_table_rows/<string>", "The generic read: signed out, only the public tables." },
     { "GET", "/api/account_activation/<string>/<string>", "The emailed activation link: the token in the address is the credential." },
     { "GET", "/api/test_tenant_echo", "Test-only: registered by honuware's tenancy tests, never by an app." },
@@ -88,6 +96,9 @@ constexpr RouteCensus::Access kSignInForEveryone{
 // Signed in, and refused all the same: the census's programs install no assistant.
 constexpr RouteCensus::Access kAssistantOff{
     Answer::SignIn, Answer::Forbidden, Answer::Forbidden, Answer::Forbidden };
+// The visitors' helpdesk, off for the same reason: refused whoever asks.
+constexpr RouteCensus::Access kVisitorAssistantOff{
+    Answer::Forbidden, Answer::Forbidden, Answer::Forbidden, Answer::Forbidden };
 constexpr RouteCensus::Access kDeveloperAccess{
     Answer::SignIn, Answer::Forbidden, Answer::Forbidden, Answer::Forbidden };
 
@@ -176,6 +187,16 @@ const RouteCensus::MatrixRowRegistrar g_frameworkMatrixRows({
     Row("POST", "/api/platform/requests/<int>/reply", kAdminAccess, "The platform's own site only."),
     Row("POST", "/api/platform/requests/<int>/approve", kAdminAccess, "The platform's own site only."),
     Row("POST", "/api/platform/requests/<int>/decline", kAdminAccess, "The platform's own site only."),
+
+    // The visitors' helpdesk: for nobody signed in, whatever they hold.
+    Row("GET", "/api/visitor_assistant/status", kPublicAccess, "Says whether it's available."),
+    Row("GET", "/api/visitor_assistant/routes", kVisitorAssistantOff),
+    Row("GET", "/api/visitor_assistant/conversations/<int>", kVisitorAssistantOff, "The cookie's own only."),
+    Row("POST", "/api/visitor_assistant/notice", kVisitorAssistantOff),
+    Row("POST", "/api/visitor_assistant/conversations", kVisitorAssistantOff),
+    Row("POST", "/api/visitor_assistant/messages", kVisitorAssistantOff, "The cookie's own only."),
+    Row("POST", "/api/visitor_assistant/feedback", kVisitorAssistantOff, "The cookie's own only."),
+    Row("POST", "/api/visitor_assistant/end", kVisitorAssistantOff, "The cookie's own only."),
 
     // The generic writes: write access to the table first, so they're sent
     // naming people, which only an admin may change.
