@@ -38,8 +38,42 @@ When the code is extracted into components, this directory becomes part of
 |------|---------|
 | `tenant_branding.h` | `Mail::TenantBranding` struct (studio name, sender, website) substituted into framework mail bodies so they carry no hardcoded brand |
 | `mail_helper.h` | `MailAddress` / `MailMessage` value types and the `MailHelper` interface |
-| `mail_helper.cpp` | mailio-backed SMTP send; `MakeMailHelper(Transaction&, SecretsHelperPtr)` reads SMTP config from `config_secrets` |
+| `mail_helper.cpp` | Writes the message with mailio (`MailMessageText`) and sends it; `MakeMailHelper(Transaction&, SecretsHelperPtr)` reads SMTP config from `config_secrets` |
+| `smtp_session.h/cpp` | One timed connection to the mail server. It says what `mailio::smtps` says; the header has why it isn't `mailio::smtps` |
 | `mail_helper_test_util.h/cpp` | `TestMailHelper` — in-memory capture of sent messages for tests |
+
+## An app's own headers
+
+`MailMessage::AddHeader(name, value)` adds a header, such as the pair that gives
+a mailing its unsubscribe button:
+
+```cpp
+message.AddHeader("List-Unsubscribe", "<https://studio.example/api/unsubscribe?t=...>");
+message.AddHeader("List-Unsubscribe-Post", "List-Unsubscribe=One-Click");
+```
+
+It throws `std::invalid_argument` for anything that could turn into a second
+header, a recipient or body text (line breaks and every other control character),
+for a name the helper writes itself (From, To, Subject, Content-anything and so
+on), and for the same name twice. `mail_helper.h` has the whole list. Our own code
+writes these lines, not mailio, which breaks a value at 78 characters, even inside
+an address. A message with no added header is the text mailio alone writes.
+
+## When sending fails: only `MailNotSentError` is safe to retry
+
+`SendMail` throws `Mail::MailNotSentError` when connecting or signing in failed:
+the server never saw any of the message, so sending it again can't send it twice.
+**Retry on that and nothing else.** Any other exception comes from the message
+itself or from handing it over. A refusal (`mailio::smtp_error`) would most likely
+be refused again, and a connection that failed or went quiet
+(`mailio::dialog_error`) may have failed after the server accepted the message.
+
+A mail server that goes quiet holds the caller for 60 seconds
+(`kDefaultMailTimeout`): that long for connecting and signing in together, then
+for each answer. A caller that catches `std::exception` needs no change.
+
+Tests never reach the internet: `smtp_session_test.cpp` runs a mail server of its
+own on the loopback address.
 
 ## Framework mail bodies must stay brand-free
 

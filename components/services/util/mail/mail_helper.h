@@ -1,10 +1,12 @@
 #pragma once
 
-#include <string>
-#include <vector>
+#include <chrono>
+#include <memory>
+#include <stdexcept>
 #include <string>
 #include <string_view>
-#include <memory>
+#include <utility>
+#include <vector>
 
 namespace Secrets {
 
@@ -30,6 +32,9 @@ struct MailAttachment {
     std::string contentType;  // e.g. "text/calendar"
 };
 
+// Name and value, in the order they were added.
+using MailHeaderList = std::vector<std::pair<std::string, std::string>>;
+
 class MailMessage {
 public:
     MailMessage() = delete;
@@ -45,12 +50,26 @@ public:
     void AddAttachment(const std::string& filename, const std::string& content,
                        const std::string& contentType);
 
+    // Adds a header of the app's own, such as List-Unsubscribe. It goes out on
+    // one line, whole, whatever its length.
+    //
+    // Throws std::invalid_argument, and adds nothing, for: an empty name or
+    // value; a control character (a line break above all) or anything outside
+    // printable ASCII in either; a name with a colon or a space; a value over
+    // 900 characters, or a line over the 998 a mail server must take; a name
+    // already added; and a name this helper writes itself (From, Sender,
+    // Reply-To, To, Cc, Bcc, Subject, Date, Message-ID, MIME-Version and
+    // Content-anything). Letter case makes no difference to a name. So no value
+    // can add a second header, a recipient or body text.
+    void AddHeader(std::string_view name, std::string_view value);
+
     const MailAddress& GetFrom() const { return from_; }
     const MailAddressList& GetTo() const { return to_; }
     const std::string& GetSubject() const { return subject_; }
     const std::string& GetBodyText() const { return bodyText_; }
     const std::string& GetBodyHtml() const { return bodyHtml_; }
     const std::vector<MailAttachment>& GetAttachments() const { return attachments_; }
+    const MailHeaderList& GetHeaders() const { return headers_; }
 
 private:
     MailAddress from_;
@@ -59,12 +78,30 @@ private:
     std::string bodyText_;
     std::string bodyHtml_;
     std::vector<MailAttachment> attachments_;
+    MailHeaderList headers_;
+};
+
+// The message as it goes to the mail server after DATA: headers, a blank line
+// and the body, each line ending in CRLF, with a leading dot doubled as SMTP
+// asks. The dot that ends the message isn't in it. Throws what mailio throws
+// for a message it can't write.
+std::string MailMessageText(const MailMessage& message);
+
+// Connecting to the mail server or signing in failed, so no part of the message
+// was handed over and it is safe to send again. Any other exception from
+// SendMail may mean the server has the message: sending again could send it
+// twice.
+class MailNotSentError : public std::runtime_error {
+public:
+    using std::runtime_error::runtime_error;
 };
 
 class MailHelper {
 public:
     virtual ~MailHelper() = default;
 
+    // Throws MailNotSentError when connecting or signing in failed (above), and
+    // some other std::exception for every other failure.
     virtual void SendMail(const MailMessage& message) = 0;
 
     // The username this helper would present to SMTP AUTH for a message from
@@ -108,6 +145,10 @@ MailHelperPtr MakeMailHelper(
     const std::string_view password,
     MailAuthMethod authMethod);
 
+// How long a mail server may keep SendMail waiting: this long for connecting
+// and signing in together, then this long for each answer after that.
+inline constexpr std::chrono::milliseconds kDefaultMailTimeout = std::chrono::seconds(60);
+
 // As above, with an explicit SMTP AUTH username; empty falls back to the
 // sender address (ResolveSmtpUsername).
 MailHelperPtr MakeMailHelper(
@@ -115,7 +156,8 @@ MailHelperPtr MakeMailHelper(
     unsigned int port,
     const std::string_view smtpUsername,
     const std::string_view password,
-    MailAuthMethod authMethod);
+    MailAuthMethod authMethod,
+    std::chrono::milliseconds timeout = kDefaultMailTimeout);
 
 MailHelperPtr MakeMailHelper(Transaction& transaction, Secrets::SecretsHelperPtr secretsHelper);
 

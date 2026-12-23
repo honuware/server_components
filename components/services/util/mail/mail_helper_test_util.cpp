@@ -42,7 +42,8 @@ bool operator==(const Mail::MailMessage& lhs, const Mail::MailMessage& rhs) {
         lhs.GetSubject() == rhs.GetSubject() &&
         lhs.GetBodyText() == rhs.GetBodyText() &&
         lhs.GetBodyHtml() == rhs.GetBodyHtml() &&
-        lhs.GetAttachments() == rhs.GetAttachments();
+        lhs.GetAttachments() == rhs.GetAttachments() &&
+        lhs.GetHeaders() == rhs.GetHeaders();
 }
 
 bool operator!=(const Mail::MailMessage& lhs, const Mail::MailMessage& rhs) {

@@ -5,6 +5,8 @@
 
 #include <stdexcept>
 #include <string>
+#include <utility>
+#include <vector>
 
 #include "mail_helper_test_util.h"
 #include "test/src/util/database_test_helper.h"
@@ -166,17 +168,17 @@ TEST(MailHelperTest, TestMailHelperReportsTheSenderAsTheUsername) {
 }
 
 TEST(MailHelperTest, SendMessageInvalidMethod) {
-    auto secrets = Secrets::Test::MakeTestSecretsHelper();
     MailAddress from{ "Knotty Yoga", "knottyyogaandspa@gmail.com" };
     MailAddress to{ "Mason Bendixen", "masonbendixen@hotmail.com" };
     MailMessage message(from, to);
     message.SetSubject("Test Subject");
     message.SetBodyText("This is a test email body.");
     message.SetBodyHtml("<h1>This is a test email body.</h1><p>The body!</p>");
+    // Refused before a connection is opened, so no server is needed.
     MailHelperPtr mailHelper = MakeMailHelper(
-        secrets->LookupSecretTest(Secrets::kMailServerName),
-        atoi(std::string(secrets->LookupSecretTest(Secrets::kMailServerPort)).c_str()),
-        secrets->LookupSecretTest(Secrets::kMailAppPassword),
+        "127.0.0.1",
+        1,
+        "password",
         static_cast<MailAuthMethod>(-1));
     try {
         mailHelper->SendMail(message);
@@ -310,6 +312,149 @@ TEST(MailHelperTest, MessageEqualityNoAttachments) {
     // Adding attachment makes them unequal
     msg2.AddAttachment("file.ics", "data", "calendar");
     EXPECT_NE(msg1, msg2);
+}
+
+// ---- Added headers ----
+
+MailMessage MakeTestMessage() {
+    MailMessage message(MailAddress{"Studio", "studio@example.com"},
+                        MailAddress{"Alice", "alice@example.com"});
+    message.SetSubject("Hello");
+    message.SetBodyText("First line\r\n.dotted\r\n");
+    return message;
+}
+
+// The message's text with the time taken out: mailio writes the present one.
+std::string TextWithoutDate(const MailMessage& message) {
+    std::string text = MailMessageText(message);
+    const std::size_t start = text.find("Date: ");
+    if (start != std::string::npos) {
+        text.replace(start, text.find("\r\n", start) - start, "Date: now");
+    }
+    return text;
+}
+
+TEST(MailHelperTest, AddHeaderKeepsTheOrder) {
+    MailMessage message = MakeTestMessage();
+    EXPECT_TRUE(message.GetHeaders().empty());
+    message.AddHeader("X-B", "2");
+    message.AddHeader("X-A", "1");
+    EXPECT_EQ(message.GetHeaders(), (MailHeaderList{{"X-B", "2"}, {"X-A", "1"}}));
+}
+
+TEST(MailHelperTest, MessageEqualityIncludesHeaders) {
+    MailMessage one = MakeTestMessage();
+    MailMessage two = MakeTestMessage();
+    one.AddHeader("X-A", "1");
+    EXPECT_NE(one, two);
+    two.AddHeader("X-A", "2");
+    EXPECT_NE(one, two);
+    MailMessage copy(one);
+    EXPECT_EQ(one, copy);
+}
+
+TEST(MailHelperTest, AddHeaderRefusesWhatCouldBecomeSomethingElse) {
+    MailMessage message = MakeTestMessage();
+    message.AddHeader("List-Unsubscribe", "<https://studio.example/u>");
+    const std::string text = TextWithoutDate(message);
+    const std::string nul("a\0b", 3);
+    const std::vector<std::pair<std::string, std::string>> refused = {
+        // Empty.
+        {"", "x"}, {"X-A", ""}, {"X-A", "   "},
+        // Line breaks and other control characters, in the value and the name.
+        {"X-A", "x\r\nBcc: victim@example.com"}, {"X-A", "x\nBcc: victim@example.com"},
+        {"X-A", "x\rBcc: victim@example.com"}, {"X-A", "x\r\n\r\nbody"}, {"X-A", "x\n"},
+        {"X-A", "\r\n x"}, {"X-A", nul}, {"X-A", "a\tb"}, {"X-A", "a\x7f"}, {"X-A", "a\x1b"},
+        {"X-A\r\nBcc", "x"}, {"X-A\n", "x"}, {nul, "x"}, {"X\tA", "x"}, {"X\x7f", "x"},
+        // Outside ASCII.
+        {"X-A", "caf\xc3\xa9"}, {"X-Caf\xc3\xa9", "x"}, {"X-A", "\xff"},
+        // Not a name.
+        {"X-A:", "x"}, {"X:A", "x"}, {"X A", "x"}, {" X-A", "x"}, {"Bcc ", "x"},
+        // Too long.
+        {"X-A", std::string(901, 'a')}, {std::string(200, 'a'), std::string(800, 'a')},
+        // Twice.
+        {"List-Unsubscribe", "x"}, {"LIST-unsubscribe", "x"},
+        // The helper's own.
+        {"From", "x"}, {"Sender", "x"}, {"Reply-To", "x"}, {"To", "x"}, {"Cc", "x"},
+        {"Bcc", "x"}, {"Subject", "x"}, {"Date", "x"}, {"Message-ID", "x"},
+        {"MIME-Version", "x"}, {"Content-Type", "x"}, {"Content-Transfer-Encoding", "x"},
+        {"content-anything", "x"}, {"bCC", "x"}, {"message-id", "x"}, {"mime-version", "x"},
+    };
+    for (const auto& [name, value] : refused) {
+        EXPECT_THROW(message.AddHeader(name, value), std::invalid_argument)
+            << name << " / " << value;
+    }
+    EXPECT_EQ(message.GetHeaders().size(), 1u);
+    EXPECT_EQ(TextWithoutDate(message), text);
+}
+
+TEST(MailHelperTest, BothUnsubscribeHeadersAreInTheText) {
+    MailMessage message = MakeTestMessage();
+    const std::string plain = TextWithoutDate(message);
+    message.AddHeader("List-Unsubscribe", "<https://studio.example/u?t=1>");
+    message.AddHeader("List-Unsubscribe-Post", "List-Unsubscribe=One-Click");
+    // In front of the text there would have been, which is untouched.
+    EXPECT_EQ(TextWithoutDate(message),
+              "List-Unsubscribe: <https://studio.example/u?t=1>\r\n"
+              "List-Unsubscribe-Post: List-Unsubscribe=One-Click\r\n" + plain);
+}
+
+TEST(MailHelperTest, ALongHeaderValueIsOnOneLine) {
+    for (const std::size_t length : {300u, 900u}) {
+        MailMessage message = MakeTestMessage();
+        const std::string start = "<https://studio.example/u?t=";
+        const std::string value = start + std::string(length - start.size() - 1, 'a') + ">";
+        ASSERT_EQ(value.size(), length);
+        message.AddHeader("List-Unsubscribe", value);
+        EXPECT_THAT(MailMessageText(message),
+                    testing::StartsWith("List-Unsubscribe: " + value + "\r\n"));
+    }
+}
+
+TEST(MailHelperTest, AHeaderNamedWithADotArrivesWhole) {
+    // SMTP takes the first dot off any line that starts with one.
+    MailMessage message = MakeTestMessage();
+    message.AddHeader(".x", "1");
+    EXPECT_THAT(MailMessageText(message), testing::StartsWith("..x: 1\r\n"));
+}
+
+// ---- The text of an email with no added header ----
+
+TEST(MailHelperTest, PlainTextEmailText) {
+    EXPECT_EQ(TextWithoutDate(MakeTestMessage()),
+              "From: Studio <studio@example.com>\r\n"
+              "To: Alice <alice@example.com>\r\n"
+              "Date: now\r\n"
+              "Content-Type: text/plain; charset=utf-8\r\n"
+              "Subject: Hello\r\n"
+              "\r\n"
+              "First line\r\n"
+              "..dotted\r\n");
+}
+
+TEST(MailHelperTest, HtmlEmailText) {
+    MailMessage message = MakeTestMessage();
+    message.SetBodyHtml("<h1>Hi</h1>\r\n<p>There</p>");
+    EXPECT_EQ(TextWithoutDate(message),
+              "From: Studio <studio@example.com>\r\n"
+              "To: Alice <alice@example.com>\r\n"
+              "Date: now\r\n"
+              "Content-Type: text/html; charset=utf-8\r\n"
+              "Subject: Hello\r\n"
+              "\r\n"
+              "<h1>Hi</h1>\r\n"
+              "<p>There</p>\r\n");
+}
+
+TEST(MailHelperTest, AttachmentEmailText) {
+    MailMessage message = MakeTestMessage();
+    message.AddAttachment("booking.ics", "BEGIN:VCALENDAR", "calendar");
+    const std::string text = TextWithoutDate(message);
+    EXPECT_THAT(text, testing::HasSubstr("MIME-Version: 1.0\r\n"));
+    EXPECT_THAT(text, testing::HasSubstr("Content-Type: multipart/mixed"));
+    EXPECT_THAT(text, testing::HasSubstr("booking.ics"));
+    EXPECT_THAT(text, testing::HasSubstr("QkVHSU46VkNBTEVOREFS"));  // the content, in base64
+    // smtp_session_test.cpp holds all of it against what mailio alone sends.
 }
 
 TEST(MailHelperTest, TestMailHelperCapturesAttachments) {
