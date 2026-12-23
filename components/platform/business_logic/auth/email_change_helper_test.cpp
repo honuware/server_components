@@ -8,9 +8,12 @@
 
 #include "business_logic/auth/auth_helper.h"
 #include "business_logic/auth/person.h"
+#include "business_logic/auth/login_gate.h"
 #include "db_schema/email_verifications.h"
+#include "db_schema/login_attempts.h"
 #include "db_schema/people.h"
 #include "sql_util/table_helpers/email_verifications.h"
+#include "sql_util/table_helpers/login_attempts.h"
 #include "sql_util/table_helpers/people.h"
 #include "test/src/util/database_test_helper.h"
 #include "util/mail/mail_helper_test_util.h"
@@ -205,6 +208,96 @@ TEST(EmailChangeHelperTest, AnAccountWithNoPasswordIsRefused) {
                   RequestOutcome::NoPassword);
         ThreadPool::GetInstance().Shutdown();
         EXPECT_TRUE(mail->GetMessages().empty());
+    });
+}
+
+constexpr int64_t kHourUs = 3600LL * 1000000LL;
+
+TEST(EmailChangeHelperTest, AWrongPasswordIsAFailedSignInAndAMissingOneIsNot) {
+    TestDatabaseUtil testDb;
+    testDb.RunInTransaction("EmailChangeCountsGuesses", [&](Transaction& tx) {
+        auto secrets = MakeSecrets();
+        const int64_t personId = AddVerifiedPerson(tx, testDb, kOldEmail);
+        EmailChangeHelper helper(testDb.GetDatabaseHelper());
+        TableHelpers::LoginAttempts attempts(testDb.GetDatabaseHelper());
+
+        EXPECT_EQ(helper.RequestChange(tx, secrets, nullptr, personId, "", kNewEmail, "10.0.0.1"),
+                  RequestOutcome::WrongPassword);
+        EXPECT_EQ(attempts.RecentAttemptCountForEmail(
+                      tx, kOldEmail, DbSchema::kLoginAttemptsKindLogin, kHourUs), 0);
+
+        EXPECT_EQ(helper.RequestChange(tx, secrets, nullptr, personId, "guess", kNewEmail, "10.0.0.1"),
+                  RequestOutcome::WrongPassword);
+        EXPECT_EQ(attempts.RecentFailureCountForEmail(
+                      tx, kOldEmail, DbSchema::kLoginAttemptsKindLogin, kHourUs), 1);
+        EXPECT_EQ(attempts.RecentFailureCountForIp(
+                      tx, "10.0.0.1", DbSchema::kLoginAttemptsKindLogin, kHourUs), 1);
+    });
+}
+
+TEST(EmailChangeHelperTest, WrongPasswordsLockTheAccountAsAtSignIn) {
+    TestDatabaseUtil testDb;
+    testDb.RunInTransaction("EmailChangeLocks", [&](Transaction& tx) {
+        auto secrets = MakeSecrets();
+        secrets->AddSecretTest(Secrets::kAuthAccountLockoutAfterFailures, "2");
+        const int64_t personId = AddVerifiedPerson(tx, testDb, kOldEmail);
+        EmailChangeHelper helper(testDb.GetDatabaseHelper());
+
+        for (int i = 0; i < 2; ++i) {
+            EXPECT_EQ(helper.RequestChange(tx, secrets, nullptr, personId, "guess", kNewEmail),
+                      RequestOutcome::WrongPassword);
+        }
+        EXPECT_EQ(helper.RequestChange(tx, secrets, nullptr, personId, kPassword, kNewEmail),
+                  RequestOutcome::TooManyPasswordAttempts);
+        EXPECT_EQ(LoginGate(testDb.GetDatabaseHelper()).CheckBeforeLogin(
+                      tx, secrets, kOldEmail, ""),
+                  LoginGateResult::AccountLocked);
+        // The account's own address is still no change, and not limited.
+        EXPECT_EQ(helper.RequestChange(tx, secrets, nullptr, personId, "", kOldEmail),
+                  RequestOutcome::Unchanged);
+    });
+}
+
+TEST(EmailChangeHelperTest, OnlyRequestsThatMailCountTowardsTheMailCaps) {
+    TestDatabaseUtil testDb;
+    testDb.RunInTransaction("EmailChangeMailCount", [&](Transaction& tx) {
+        auto secrets = MakeSecrets();
+        secrets->AddSecretTest(Secrets::kAuthEmailChangeMaxMailsPerAccountPerWindow, "1");
+        const int64_t personId = AddVerifiedPerson(tx, testDb, kOldEmail);
+        AddVerifiedPerson(tx, testDb, "bob@example.com");
+        TestMailHelperPtr mail = MakeTestMailHelper();
+        EmailChangeHelper helper(testDb.GetDatabaseHelper());
+
+        EXPECT_EQ(helper.RequestChange(tx, secrets, mail, personId, "guess", kNewEmail),
+                  RequestOutcome::WrongPassword);
+        EXPECT_EQ(helper.RequestChange(tx, secrets, mail, personId, kPassword, "bob@example.com"),
+                  RequestOutcome::AddressTaken);
+        EXPECT_EQ(helper.RequestChange(tx, secrets, mail, personId, kPassword, "nonsense"),
+                  RequestOutcome::InvalidAddress);
+        EXPECT_EQ(helper.RequestChange(tx, secrets, mail, personId, kPassword, kNewEmail),
+                  RequestOutcome::Mailed);
+        EXPECT_EQ(helper.RequestChange(tx, secrets, mail, personId, kPassword, "other@example.org"),
+                  RequestOutcome::TooManyMails);
+        ThreadPool::GetInstance().Shutdown();
+        EXPECT_EQ(mail->GetMessages().size(), 1u);
+        EXPECT_EQ(helper.GetPendingEmail(tx, personId), std::string(kNewEmail))
+            << "the refused request leaves the first link good";
+    });
+}
+
+TEST(EmailChangeHelperTest, AConfirmedChangeDoesNotStartTheAccountsMailCountAgain) {
+    TestDatabaseUtil testDb;
+    testDb.RunInTransaction("EmailChangeCountSurvives", [&](Transaction& tx) {
+        auto secrets = MakeSecrets();
+        secrets->AddSecretTest(Secrets::kAuthEmailChangeMaxMailsPerAccountPerWindow, "1");
+        const int64_t personId = AddVerifiedPerson(tx, testDb, kOldEmail);
+        const std::string secret = RequestAndReadSecret(tx, testDb, secrets, personId);
+        ASSERT_EQ(Confirm(tx, testDb, secrets, secret).outcome, ConfirmOutcome::Changed);
+
+        EmailChangeHelper helper(testDb.GetDatabaseHelper());
+        EXPECT_EQ(helper.RequestChange(
+                      tx, secrets, nullptr, personId, kPassword, "victim@example.org"),
+                  RequestOutcome::TooManyMails);
     });
 }
 

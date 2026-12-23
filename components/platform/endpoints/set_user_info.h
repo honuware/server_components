@@ -17,7 +17,15 @@ namespace Endpoints {
 // address; people.email changes only when /api/confirm_email_change follows
 // it. The account's own address is no change. A refused change (401, or 400
 // for an unusable address, one another account has, or an account with no
-// password) changes nothing. 200 answers {"email_change": "pending"} when a
+// password) changes nothing.
+//
+// Two limits answer 429 (type too_many_attempts), and also change nothing: the
+// account's sign-in limit, before the password is looked at (a wrong one here
+// is a failed sign-in); and the caps on confirmation mails per new address and
+// per account (Auth::LoginGate::CheckBeforeEmailChangeMail). Only a new email
+// is ever counted or limited.
+//
+// 200 answers {"email_change": "pending"} when a
 // link was mailed, {"email_change": "none"} otherwise.
 void SetUserInfo(
     EndpointAuthHelper& endpointAuthHelper,

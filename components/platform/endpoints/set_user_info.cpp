@@ -66,6 +66,30 @@ void SetUserInfo(
     }
 
     try {
+        const std::string clientIp = Auth::ResolveClientIp(req);
+        const std::string userAgent = req.get_header_value("User-Agent");
+        int personId = 0;
+        Auth::PersonInfo info;
+        std::string email;
+        bool emailChangePending = false;
+        bool wrongPassword = false;
+        bool accepted = false;
+
+        const auto& obj = message.GetChildren();
+
+        // Missing fields are NOT an error.
+        auto readString = [&](const char* field, std::string& out) {
+            auto it = obj.find(field);
+            if (it != obj.end() && it->second.Is<std::string>()) {
+                out = it->second.Get<std::string>();
+                return true;
+            }
+            return false;
+        };
+
+        // The email first, in a transaction of its own: it holds the count of
+        // wrong passwords and of confirmation mails, and a name or header the
+        // database refuses below must not undo either.
         tp->RunInTransaction([&](Transaction& transaction) {
             Auth::Session& session = endpointAuthHelper.GetSession();
             if (!session.IsLoggedIn()) {
@@ -73,7 +97,7 @@ void SetUserInfo(
                 return;
             }
 
-            const int personId = session.GetPersonId();
+            personId = session.GetPersonId();
             if (personId <= 0) {
                 resp = ErrorResponse::NotAuthenticated();
                 return;
@@ -82,25 +106,12 @@ void SetUserInfo(
             Auth::PersonHelper personHelper(endpointAuthHelper.GetDatabaseHelper());
 
             // Start with current data so UpdateInfo can update the subset we change.
-            Auth::PersonInfo info;
             if (!personHelper.LookupPerson(transaction, personId, info)) {
                 resp = ErrorResponse::NotAuthenticated();
                 return;
             }
 
-            std::string email = info.email;
-
-            const auto& obj = message.GetChildren();
-
-            // Missing fields are NOT an error.
-            auto readString = [&](const char* field, std::string& out) {
-                auto it = obj.find(field);
-                if (it != obj.end() && it->second.Is<std::string>()) {
-                    out = it->second.Get<std::string>();
-                    return true;
-                }
-                return false;
-            };
+            email = info.email;
 
             // Security finding S3: a new address is never written here. With
             // the current password, a confirmation link goes to it, and the
@@ -109,7 +120,6 @@ void SetUserInfo(
             // no change and needs no password. A refused change changes
             // nothing, the names included.
             std::string newEmail;
-            bool emailChangePending = false;
             // An empty email, like a missing one, is not a change.
             if (readString("email", newEmail) && !newEmail.empty()) {
                 std::string currentPassword;
@@ -120,13 +130,14 @@ void SetUserInfo(
                         transaction,
                         endpointAuthHelper.GetSecretsHelper(),
                         endpointAuthHelper.GetMailHelper(),
-                        personId, currentPassword, newEmail)) {
+                        personId, currentPassword, newEmail, clientIp)) {
                 case Auth::EmailChangeRequestOutcome::Unchanged:
                     break;
                 case Auth::EmailChangeRequestOutcome::Mailed:
                     emailChangePending = true;
                     break;
                 case Auth::EmailChangeRequestOutcome::WrongPassword:
+                    wrongPassword = !currentPassword.empty();
                     resp = ErrorResponse::InvalidCredentials(
                         "The current password you entered is incorrect");
                     return;
@@ -143,8 +154,35 @@ void SetUserInfo(
                     resp = ErrorResponse::ValidationError(
                         "Another account already uses that email address.");
                     return;
+                case Auth::EmailChangeRequestOutcome::TooManyPasswordAttempts:
+                    resp = ErrorResponse::TooManyAttempts();
+                    return;
+                case Auth::EmailChangeRequestOutcome::TooManyMails:
+                    resp = ErrorResponse::TooManyAttempts(
+                        "Too many confirmation emails have been "
+                        "sent. Please try again later.");
+                    return;
                 }
             }
+            accepted = true;
+        });
+
+        if (wrongPassword) {
+            // The forensic log, as at sign-in.
+            tp->RunInTransaction([&](Transaction& transaction) {
+                TableHelpers::AuthEvents authEvents(
+                    endpointAuthHelper.GetDatabaseHelper());
+                authEvents.RecordEvent(transaction,
+                    DbSchema::kAuthEventsKindLoginFailure,
+                    personId, clientIp, userAgent, /*detailJson=*/"");
+            });
+        }
+        if (!accepted) {
+            return;
+        }
+
+        tp->RunInTransaction([&](Transaction& transaction) {
+            Auth::PersonHelper personHelper(endpointAuthHelper.GetDatabaseHelper());
 
             // UpdateInfo changes the names only.
             info.email.clear();
@@ -157,8 +195,7 @@ void SetUserInfo(
                     endpointAuthHelper.GetDatabaseHelper());
                 authEvents.RecordEvent(transaction,
                     DbSchema::kAuthEventsKindEmailChangeRequested,
-                    personId, Auth::ResolveClientIp(req),
-                    req.get_header_value("User-Agent"), /*detailJson=*/"");
+                    personId, clientIp, userAgent, /*detailJson=*/"");
             }
 
             // email_change: "pending" when a confirmation link went to the

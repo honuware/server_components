@@ -19,6 +19,8 @@
 #include "util/thread_pool.h"
 #include "util/mail/mail_helper_test_util.h"
 #include "db_schema/auth_events.h"
+#include "db_schema/login_attempts.h"
+#include "sql_util/table_helpers/login_attempts.h"
 
 namespace Endpoints {
 namespace {
@@ -45,11 +47,15 @@ int64_t SignIn(
 }
 
 crow::response Post(
-    EndpointTestHelper& endpointHelper, const std::string& url, Json::JsonObject body) {
+    EndpointTestHelper& endpointHelper, const std::string& url, Json::JsonObject body,
+    const std::string& userAgent = "") {
     crow::request req;
     req.method = crow::HTTPMethod::Post;
     req.url = url;
     req.body = Json::Value(std::move(body)).ToString();
+    if (!userAgent.empty()) {
+        req.add_header("User-Agent", userAgent);
+    }
     crow::response resp;
     endpointHelper.GetWebApp().GetApp().handle_full(req, resp);
     // The confirmation mail is queued on the ThreadPool.
@@ -220,6 +226,157 @@ TEST(SetUserInfoTest, AnEmailAnotherAccountHasIsRefused) {
         EXPECT_EQ(resp.code, 400);
         EXPECT_EQ(Lookup(transaction, testDb, personId).email, "info_user@example.com");
         EXPECT_TRUE(endpointHelper.GetMailHelper()->GetMessages().empty());
+    });
+
+    Auth::ServerConfig::Shutdown();
+}
+
+// Asks to move the account to `newEmail`, renaming it "Renamed" with it.
+crow::response AskToMove(
+    EndpointTestHelper& endpointHelper, const std::string& newEmail,
+    const std::string& password, const std::string& userAgent = "") {
+    return Post(endpointHelper, "/api/set_user_info", Json::JsonObject{
+        { "email", newEmail },
+        { "current_password", password },
+        { "first_name", std::string("Renamed") } }, userAgent);
+}
+
+std::string TypeOf(const crow::response& resp) {
+    return Json::Value::FromText(resp.body)["type"].Get<std::string>();
+}
+
+constexpr int64_t kHourUs = 3600LL * 1000000LL;
+
+TEST(SetUserInfoTest, PastTheSignInLimitEvenTheRightPasswordIsRefused) {
+    Auth::ServerConfig::Shutdown();
+    Auth::ServerConfig::InitializeTestMode();
+
+    TestDatabaseUtil testDb;
+    testDb.RunInTransaction("SetUserInfoGuessLimit", [&](Transaction& transaction) {
+        EndpointTestHelper endpointHelper(transaction, testDb);
+        endpointHelper.GetSecretsHelper()->AddSecret(
+            transaction, Secrets::kAuthLoginMaxFailuresPerEmailPerWindow, "2");
+        Auth::PersonInfo info{ "info_user@example.com", "First", "Last" };
+        const int64_t personId = SignIn(transaction, testDb, endpointHelper, info, "MyPassword!");
+
+        for (int i = 0; i < 2; ++i) {
+            crow::response wrong = AskToMove(endpointHelper, "new_email@example.com", "guess");
+            EXPECT_EQ(wrong.code, 401);
+            EXPECT_EQ(TypeOf(wrong), ErrorCodes::kInvalidCredentials);
+        }
+        crow::response refused = AskToMove(endpointHelper, "new_email@example.com", "MyPassword!");
+
+        EXPECT_EQ(refused.code, 429);
+        EXPECT_EQ(TypeOf(refused), ErrorCodes::kTooManyAttempts);
+        EXPECT_EQ(Lookup(transaction, testDb, personId).firstName, "First")
+            << "a refused change changes nothing";
+        EXPECT_TRUE(endpointHelper.GetMailHelper()->GetMessages().empty());
+        TableHelpers::LoginAttempts attempts(testDb.GetDatabaseHelper());
+        EXPECT_EQ(attempts.RecentFailureCountForEmail(transaction, info.email,
+                      DbSchema::kLoginAttemptsKindLogin, kHourUs), 2);
+        EXPECT_EQ(transaction.RunSqlStatementReturningOneValue(
+                      "SELECT COUNT(*) FROM auth_events WHERE kind = $1 AND person_id = $2",
+                      std::string(DbSchema::kAuthEventsKindLoginFailure),
+                      std::to_string(personId)), "2");
+
+        // The names still save while the address is unchanged.
+        crow::response unchanged = AskToMove(endpointHelper, info.email, "");
+        EXPECT_EQ(unchanged.code, 200);
+        EXPECT_EQ(Lookup(transaction, testDb, personId).firstName, "Renamed");
+    });
+
+    Auth::ServerConfig::Shutdown();
+}
+
+TEST(SetUserInfoTest, PastTheCapForANewAddressNoMailIsSent) {
+    Auth::ServerConfig::Shutdown();
+    Auth::ServerConfig::InitializeTestMode();
+
+    TestDatabaseUtil testDb;
+    testDb.RunInTransaction("SetUserInfoAddressCap", [&](Transaction& transaction) {
+        EndpointTestHelper endpointHelper(transaction, testDb);
+        endpointHelper.GetSecretsHelper()->AddSecret(
+            transaction, Secrets::kAuthEmailChangeMaxMailsPerAddressPerWindow, "2");
+        // Two members between them use up the address's mails.
+        SignIn(transaction, testDb, endpointHelper,
+            Auth::PersonInfo{ "first@example.com", "One", "Member" }, "MyPassword!");
+        EXPECT_EQ(AskToMove(endpointHelper, "victim@example.com", "MyPassword!").code, 200);
+        const int64_t personId = SignIn(transaction, testDb, endpointHelper,
+            Auth::PersonInfo{ "second@example.com", "Two", "Member" }, "MyPassword!");
+        EXPECT_EQ(Post(endpointHelper, "/api/set_user_info", Json::JsonObject{
+            { "email", std::string("victim@example.com") },
+            { "current_password", std::string("MyPassword!") } }).code, 200);
+
+        crow::response refused = AskToMove(endpointHelper, "Victim@Example.com", "MyPassword!");
+
+        EXPECT_EQ(refused.code, 429);
+        EXPECT_EQ(TypeOf(refused), ErrorCodes::kTooManyAttempts);
+        EXPECT_EQ(Lookup(transaction, testDb, personId).firstName, "Two");
+        EXPECT_EQ(endpointHelper.GetMailHelper()->GetMessages().size(), 2u);
+        EXPECT_EQ(AskToMove(endpointHelper, "free@example.com", "MyPassword!").code, 200)
+            << "another address is not capped";
+    });
+
+    Auth::ServerConfig::Shutdown();
+}
+
+TEST(SetUserInfoTest, PastTheCapForTheAccountNoMailIsSent) {
+    Auth::ServerConfig::Shutdown();
+    Auth::ServerConfig::InitializeTestMode();
+
+    TestDatabaseUtil testDb;
+    testDb.RunInTransaction("SetUserInfoAccountCap", [&](Transaction& transaction) {
+        EndpointTestHelper endpointHelper(transaction, testDb);
+        endpointHelper.GetSecretsHelper()->AddSecret(
+            transaction, Secrets::kAuthEmailChangeMaxMailsPerAccountPerWindow, "2");
+        Auth::PersonInfo info{ "info_user@example.com", "First", "Last" };
+        const int64_t personId = SignIn(transaction, testDb, endpointHelper, info, "MyPassword!");
+
+        // Saving the unchanged address never counts.
+        for (int i = 0; i < 3; ++i) {
+            EXPECT_EQ(AskToMove(endpointHelper, info.email, "").code, 200);
+        }
+        for (int i = 0; i < 2; ++i) {
+            EXPECT_EQ(AskToMove(endpointHelper, "stranger" + std::to_string(i) + "@example.com",
+                                "MyPassword!").code, 200);
+        }
+        crow::response refused = Post(endpointHelper, "/api/set_user_info", Json::JsonObject{
+            { "email", std::string("stranger2@example.com") },
+            { "current_password", std::string("MyPassword!") },
+            { "first_name", std::string("Again") } });
+
+        EXPECT_EQ(refused.code, 429);
+        EXPECT_EQ(TypeOf(refused), ErrorCodes::kTooManyAttempts);
+        EXPECT_EQ(Lookup(transaction, testDb, personId).firstName, "Renamed");
+        EXPECT_EQ(endpointHelper.GetMailHelper()->GetMessages().size(), 2u);
+        EXPECT_EQ(AskToMove(endpointHelper, info.email, "").code, 200);
+    });
+
+    Auth::ServerConfig::Shutdown();
+}
+
+// A User-Agent the database refuses (not UTF-8) fails the request after the
+// password was checked. The guess, and the mail, still count.
+TEST(SetUserInfoTest, ARequestThatFailsLaterStillCounts) {
+    Auth::ServerConfig::Shutdown();
+    Auth::ServerConfig::InitializeTestMode();
+
+    TestDatabaseUtil testDb;
+    testDb.RunInTransaction("SetUserInfoFailureCounts", [&](Transaction& transaction) {
+        EndpointTestHelper endpointHelper(transaction, testDb);
+        endpointHelper.KeepEachTransactionApart();
+        Auth::PersonInfo info{ "info_user@example.com", "First", "Last" };
+        SignIn(transaction, testDb, endpointHelper, info, "MyPassword!");
+
+        EXPECT_EQ(AskToMove(endpointHelper, "new_email@example.com", "guess", "\xff").code, 401);
+        EXPECT_EQ(AskToMove(endpointHelper, "new_email@example.com", "MyPassword!", "\xff").code, 401);
+
+        TableHelpers::LoginAttempts attempts(testDb.GetDatabaseHelper());
+        EXPECT_EQ(attempts.RecentFailureCountForEmail(transaction, info.email,
+                      DbSchema::kLoginAttemptsKindLogin, kHourUs), 1);
+        EXPECT_EQ(attempts.RecentAttemptCountForEmail(transaction, "new_email@example.com",
+                      DbSchema::kLoginAttemptsKindEmailChange, kHourUs), 1);
+        EXPECT_EQ(endpointHelper.GetMailHelper()->GetMessages().size(), 1u);
     });
 
     Auth::ServerConfig::Shutdown();

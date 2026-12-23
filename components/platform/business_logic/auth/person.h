@@ -43,7 +43,7 @@ public:
     void PreliminaryRegisterPerson(
         Transaction& transaction,
         Secrets::SecretsHelperPtr secrets,
-        Mail::MailHelperPtr mailHelper,
+        ::Mail::MailHelperPtr mailHelper,
         const PersonInfo& personInfo, 
         std::string_view password, 
         bool sendEmail = true);
