@@ -140,7 +140,7 @@ TEST(PasswordResetHelperTest, AKnownEmailGetsOneMailWithTheLink) {
         EXPECT_EQ(message.GetTo()[0].address, "alice@example.com");
         EXPECT_EQ(message.GetTo()[0].name, "Alice Smith");
         EXPECT_THAT(message.GetBodyHtml(), HasSubstr(
-            "https://example.com/reset-password?email=alice%40example.com&secret="));
+            "https://example.com/reset-password?email=alice%40example.com&amp;secret="));
         EXPECT_THAT(message.GetBodyHtml(), HasSubstr("expires in 60 minutes"));
     });
 }

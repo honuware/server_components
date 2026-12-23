@@ -1,5 +1,6 @@
 #include "person_verify_mail.h"
 
+#include "util/html_escape.h"
 #include "util/types.h"
 
 namespace {
@@ -37,12 +38,12 @@ R"HTML(">Click here to activate your account.</a></p>
 
 std::string GenerateVerifyMailBodyPrefixHelper(
     const KeyValueTable& keyValueTable) {
-    return NormalizeCrLf(FormatString(kMailTemplatePrefix, keyValueTable));
+    return NormalizeCrLf(FormatHtml(kMailTemplatePrefix, keyValueTable));
 }
 
 std::string GenerateVerifyMailBodySuffixHelper(
     const KeyValueTable& keyValueTable) {
-    return NormalizeCrLf(FormatString(kMailTemplateSuffix, keyValueTable));
+    return NormalizeCrLf(FormatHtml(kMailTemplateSuffix, keyValueTable));
 }
 
 // Populate the placeholders shared by every builder. Branding (studio name +
@@ -53,6 +54,9 @@ std::string GenerateVerifyMailBodySuffixHelper(
 // It used to arrive pre-encoded with URLEncode, which leaves "+" alone, and the
 // SPA's router read that "+" as a space, so a plus-addressed account could
 // never activate (Finishing website OQ-25).
+//
+// The names are as someone typed them on the Register page, for an address
+// that may not be theirs: FormatHtml shows them as text, never as markup.
 KeyValueTable BuildKeyValueTable(
     std::string_view emailFrom,
     std::string_view firstNameTo,
@@ -89,7 +93,7 @@ std::string GenerateVerifyMailBody(
         activationLink);
     AddToKeyValueTable(keyValueTable, "encoded_secret", encodedSecret);
     return GenerateVerifyMailBodyPrefixHelper(keyValueTable)
-        + std::string(encodedSecret)
+        + EscapeHtml(encodedSecret)
         + GenerateVerifyMailBodySuffixHelper(keyValueTable);
 }
 

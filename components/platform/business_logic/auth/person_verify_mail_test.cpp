@@ -140,6 +140,38 @@ TEST(PersonVerifyMailTest, PlusAddressedEmailIsEncodedInTheLink) {
         "https://example.com/verify?email=mason%2Btest%40example.com&secret=ABC123\""));
 }
 
+// The first name is typed by whoever registers, and the mail goes to whatever
+// address they gave: markup in it must arrive as the characters they typed.
+TEST(PersonVerifyMailTest, TypedMarkupArrivesAsText) {
+    const std::string typed = "<a href=\"x\">Pay</a> & co";
+    ::Mail::TenantBranding branding = MakeBranding();
+    branding.studioName = "Tom & \"Jo's\"";
+    const std::string body = GenerateVerifyMailBody(
+        kEmailFrom, kEncodedSecret, typed, typed, branding, kApiPrefix, kActivation);
+    EXPECT_THAT(body, testing::HasSubstr(
+        "<p>Greetings &lt;a href=&quot;x&quot;&gt;Pay&lt;/a&gt; &amp; co,</p>"));
+    EXPECT_THAT(body, testing::Not(testing::HasSubstr("<a href=\"x\">")));
+    EXPECT_THAT(body, testing::HasSubstr(
+        "<h1>Tom &amp; &quot;Jo&#39;s&quot; Account Activation</h1>"));
+    // The real link is untouched, and the two halves still make the whole.
+    EXPECT_THAT(body, testing::HasSubstr(
+        "<a href=\"https://example.com/verify?email=user%40example.com&secret=ABC123\">"));
+    EXPECT_EQ(body,
+              GenerateVerifyMailBodyPrefix(
+                  kEmailFrom, typed, typed, branding, kApiPrefix, kActivation) +
+              std::string(kEncodedSecret) +
+              GenerateVerifyMailBodySuffix(
+                  kEmailFrom, typed, typed, branding, kApiPrefix, kActivation));
+}
+
+// A name that looks like a placeholder is a name, not part of the template.
+TEST(PersonVerifyMailTest, ATypedPlaceholderIsNotFilledIn) {
+    const std::string body = GenerateVerifyMailBody(
+        kEmailFrom, kEncodedSecret, "{website_address}", kLastName, MakeBranding(),
+        kApiPrefix, kActivation);
+    EXPECT_THAT(body, testing::HasSubstr("<p>Greetings {website_address},</p>"));
+}
+
 }  // namespace
 }  // namespace Mail
 }  // namespace Auth
