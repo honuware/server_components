@@ -116,8 +116,8 @@ TEST(RegisterTest, TooManyRequestsForOneAddressGet429AndSendNoMail) {
 }
 
 TEST(RegisterTest, ARegistrationThatFailsStillCountsTowardsTheAddressCap) {
-    // An address has one account, so asking again for the same one fails. Those
-    // failures have to count, or the address would never reach its cap.
+    // A request with a field missing fails. It has to count, or somebody could
+    // go on sending those.
     TestDatabaseUtil testDb;
     testDb.RunInTransaction("RegisterFailureCounts", [&](Transaction& transaction) {
         EndpointTestHelper endpointHelper(transaction, testDb);
@@ -126,7 +126,7 @@ TEST(RegisterTest, ARegistrationThatFailsStillCountsTowardsTheAddressCap) {
             transaction, Secrets::kAuthRegisterMaxRequestsPerEmailPerWindow, "2");
 
         EXPECT_EQ(PostRegister(endpointHelper, "alice@example.com", "10.0.0.1").code, 200);
-        EXPECT_EQ(PostRegister(endpointHelper, "alice@example.com", "10.0.0.2").code, 400);
+        EXPECT_EQ(PostRegister(endpointHelper, "alice@example.com", "10.0.0.2", "").code, 400);
 
         TableHelpers::LoginAttempts attempts(testDb.GetDatabaseHelper());
         EXPECT_EQ(attempts.RecentAttemptCountForEmail(transaction, "alice@example.com",
@@ -137,15 +137,13 @@ TEST(RegisterTest, ARegistrationThatFailsStillCountsTowardsTheAddressCap) {
 }
 
 TEST(RegisterTest, OnlyRequestsThatWereLetThroughCount) {
-    // A refused request isn't counted, so waiting out the window is enough;
-    // one with a field missing never reaches the gate.
+    // A refused request isn't counted, so waiting out the window is enough.
     TestDatabaseUtil testDb;
     testDb.RunInTransaction("RegisterCounts", [&](Transaction& transaction) {
         EndpointTestHelper endpointHelper(transaction, testDb);
         endpointHelper.GetSecretsHelper()->AddSecret(
             transaction, Secrets::kAuthRegisterMaxRequestsPerIpPerWindow, "1");
 
-        EXPECT_EQ(PostRegister(endpointHelper, "", "10.0.0.1").code, 400);
         EXPECT_EQ(PostRegister(endpointHelper, "one@example.com", "10.0.0.1").code, 200);
         EXPECT_EQ(PostRegister(endpointHelper, "two@example.com", "10.0.0.1").code, 429);
 

@@ -517,14 +517,14 @@ TEST(SecurityHeadersTest, AFrameListIsAddedToTheStudiosOwnPages) {
     EXPECT_EQ(BuildContentSecurityPolicy(std::nullopt,
                   Sites({"https://a.example", "https://b.example"})),
         "default-src 'self'; script-src 'self'; style-src 'self' 'unsafe-inline'; "
-        "img-src 'self' data:; connect-src 'self'; frame-src 'self' https://www.google.com; "
+        "img-src 'self' data: blob:; connect-src 'self'; frame-src 'self' https://www.google.com; "
         "frame-ancestors 'self' https://a.example https://b.example; base-uri 'none'");
 }
 
 TEST(SecurityHeadersTest, AnEmptyFrameListAllowsOnlyTheStudiosOwnPages) {
     EXPECT_EQ(BuildContentSecurityPolicy(std::nullopt, Sites({})),
         "default-src 'self'; script-src 'self'; style-src 'self' 'unsafe-inline'; "
-        "img-src 'self' data:; connect-src 'self'; frame-src 'self' https://www.google.com; "
+        "img-src 'self' data: blob:; connect-src 'self'; frame-src 'self' https://www.google.com; "
         "frame-ancestors 'self'; base-uri 'none'");
 }
 

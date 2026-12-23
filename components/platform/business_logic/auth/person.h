@@ -65,7 +65,7 @@ public:
     bool RegisterPersonOrTellTheOwner(
         Transaction& transaction,
         Secrets::SecretsHelperPtr secrets,
-        Mail::MailHelperPtr mailHelper,
+        ::Mail::MailHelperPtr mailHelper,
         const PersonInfo& personInfo,
         std::string_view password);
     // Follows the activation link: verifies the address, and takes away every

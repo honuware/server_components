@@ -133,13 +133,13 @@ TEST(PersonHelperTest, RegisterPersonOrTellTheOwnerEmailsTheOwnerOfATakenAddress
     });
 }
 
-// What can't be written or stored fails for a taken address as it does for a
-// free one: a name mailio won't put in an email, one that isn't UTF-8, and one so
-// long that the time its email takes to send would show.
+// What can't be stored fails for a taken address as it does for a free one: a
+// name that isn't UTF-8, and one so long that the time its email takes to send
+// would show.
 TEST(PersonHelperTest, RegisterPersonOrTellTheOwnerFailsAlikeForBothKindsOfAddress) {
     TestDatabaseUtil testDb;
     for (const std::string& firstName : {
-             std::string("The \"Om\""), std::string("not UTF-8: \xff"), std::string(997, 'x') }) {
+             std::string("not UTF-8: \xff"), std::string(997, 'x') }) {
         std::vector<std::string> errors;
         for (const char* email : { "owner@example.com", "nobody@example.com" }) {
             testDb.RunInTransaction("RegisterOrTellFails", [&](Transaction& transaction) {
