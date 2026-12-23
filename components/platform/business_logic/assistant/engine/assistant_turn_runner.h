@@ -107,7 +107,7 @@ private:
         int64_t startedUs = 0;
         // The message as it was counted, to take back if the person gets nothing
         // for it. None for a card's answer, which isn't counted.
-        std::optional<TurnDecision> counted;
+        std::optional<TurnDecision> unanswered;
         int nextPosition = 0;
         std::string toolsJson;
         std::vector<Claude::SystemBlock> system;
@@ -151,7 +151,7 @@ private:
     // the browser something to do.
     void EndWith(Turn& turn, const std::string& text, const Claude::Response* response = nullptr);
     void Finish(Transaction& transaction, Turn& turn);
-    void TakeBack(Transaction& transaction, const Turn& turn);
+    void TakeBackUnanswered(Transaction& transaction, const Turn& turn);
 
     Parts parts_;
     AssistantPerson person_;
