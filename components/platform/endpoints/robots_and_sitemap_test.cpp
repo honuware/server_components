@@ -10,6 +10,7 @@
 
 #include "business_logic/auth/server_config.h"
 #include "business_logic/branding/site_index.h"
+#include "business_logic/branding/site_info_app_blocks.h"
 #include "endpoints/endpoint_test_helper.h"
 #include "endpoints/web_app.h"
 #include "test/src/util/database_test_helper.h"
@@ -59,6 +60,27 @@ public:
 
 private:
     Branding::SiteIndexSource saved_;
+};
+
+// A block of site_info that can't be read, so the site's address can't either:
+// both come from that one answer. Puts back the blocks an app registered.
+class ScopedBrokenSiteInfo {
+public:
+    ScopedBrokenSiteInfo() : saved_(Branding::SiteInfoBlocks()) {
+        Branding::RegisterSiteInfoBlock(
+            "broken_for_test", [](Transaction&, DatabaseHelper) -> Json::Value {
+                throw std::runtime_error("the database is away");
+            });
+    }
+    ~ScopedBrokenSiteInfo() {
+        Branding::ClearSiteInfoBlocksForTest();
+        for (const Branding::SiteInfoBlock& block : saved_) {
+            Branding::RegisterSiteInfoBlock(block.name, block.build);
+        }
+    }
+
+private:
+    std::vector<Branding::SiteInfoBlock> saved_;
 };
 
 Branding::SiteIndexSource StudioIndex() {
@@ -184,6 +206,43 @@ TEST(RobotsAndSitemapTest, WhenTheRulesCantBeReadThePrivatePathsStillStand) {
                   "Sitemap: https://studio.test/sitemap.xml\n");
         // Not kept for an hour: the rules are back on the next request.
         EXPECT_EQ(robots.get_header_value("Cache-Control"), "no-store");
+    });
+    Auth::ServerConfig::Shutdown();
+}
+
+TEST(RobotsAndSitemapTest, WhenTheSitesAddressCantBeReadThePrivatePathsStillStand) {
+    Auth::ServerConfig::Shutdown();
+    Auth::ServerConfig::InitializeTestMode();
+    TestDatabaseUtil testDb;
+    testDb.RunInTransaction("RobotsAddressThrows", [&](Transaction& transaction) {
+        EndpointTestHelper endpointHelper(transaction, testDb);
+        endpointHelper.UseDatabaseSecrets(transaction);
+        SetSiteAddress(transaction, testDb);
+        Branding::SiteIndexSource source = StudioIndex();
+        source.crawlerRules = [](Transaction&, DatabaseHelper) {
+            return std::vector<Branding::CrawlerRule>{{"ExampleBot", {"/"}}};
+        };
+        ScopedSiteIndex index(source);
+        const std::string rules =
+            "User-agent: *\n"
+            "Disallow: /my/\n"
+            "Disallow: /manage\n";
+
+        {
+            ScopedBrokenSiteInfo broken;
+            crow::response robots = Get(endpointHelper, "/robots.txt");
+            ASSERT_EQ(robots.code, 200) << robots.body;
+            EXPECT_TRUE(robots.body.starts_with(rules)) << robots.body;
+            EXPECT_TRUE(Contains(robots.body, "User-agent: ExampleBot\n")) << robots.body;
+            EXPECT_FALSE(Contains(robots.body, "Sitemap:")) << robots.body;
+            EXPECT_EQ(robots.get_header_value("Cache-Control"), "no-store");
+        }
+
+        // Whole again on the next request, and kept as it always was.
+        crow::response robots = Get(endpointHelper, "/robots.txt");
+        EXPECT_TRUE(Contains(robots.body, "Sitemap: https://studio.test/sitemap.xml\n"))
+            << robots.body;
+        EXPECT_NE(robots.get_header_value("Cache-Control"), "no-store");
     });
     Auth::ServerConfig::Shutdown();
 }
