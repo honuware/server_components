@@ -40,11 +40,18 @@ public:
             .methods(crow::HTTPMethod::Post)(
                 [=](const crow::request& req, crow::response& resp) {
                     RunHandler(webApp, req, resp, [&](EndpointAuthHelper& helper) {
-                        // Signed in first: an empty body from a signed-out caller
-                        // is still a 401.
+                        // Signed in first: a signed-out caller gets a 401 from
+                        // RemoveExternalLogin whatever the body, so it isn't read.
                         Json::Value message;
-                        if (!req.body.empty()) {
-                            message = Json::Value::FromText(req.body);
+                        if (helper.GetSession().IsLoggedIn() && !req.body.empty()) {
+                            // Caught here, as RunHandler would answer 401.
+                            try {
+                                message = Json::Value::FromText(req.body);
+                            }
+                            catch (const std::exception&) {
+                                resp = ErrorResponse::BadRequest("The body is not valid JSON.");
+                                return;
+                            }
                         }
                         RemoveExternalLogin(helper, req, resp, message);
                     });

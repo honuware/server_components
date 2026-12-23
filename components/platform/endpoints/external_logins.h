@@ -22,6 +22,8 @@ void GetExternalLogins(
 // 404 when the person has no such link; 400 when it is their last way in
 // (no password and no other link), with nothing removed. Someone who has no
 // password sets one through Forgot password.
+// A body that is not JSON, or has no whole-number id, is a 400 too. 401 when not
+// signed in, whatever the body.
 void RemoveExternalLogin(
     EndpointAuthHelper& endpointAuthHelper,
     const crow::request& req,
