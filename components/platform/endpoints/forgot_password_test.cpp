@@ -189,5 +189,20 @@ TEST(ForgotPasswordTest, AMissingEmailIs400) {
     });
 }
 
+TEST(ForgotPasswordTest, ABodyThatIsNotJsonIs400) {
+    TestDatabaseUtil testDb;
+    testDb.RunInTransaction("ForgotNotJson", [&](Transaction& transaction) {
+        EndpointTestHelper endpointHelper(transaction, testDb);
+        for (const char* body : {"{", "not json"}) {
+            SCOPED_TRACE(body);
+            crow::response resp = PostForgotPassword(endpointHelper, body);
+            EXPECT_EQ(resp.code, 400);
+            EXPECT_EQ(Json::Value::FromText(resp.body)["detail"].Get<std::string>(),
+                      "The body is not valid JSON.");
+        }
+        EXPECT_TRUE(endpointHelper.GetMailHelper()->GetMessages().empty());
+    });
+}
+
 }  // namespace
 }  // namespace Endpoints
