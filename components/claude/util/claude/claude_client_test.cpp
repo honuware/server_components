@@ -40,6 +40,7 @@ struct Bench {
     std::vector<milliseconds> sleeps;
     double random = 0.0;
     milliseconds callTakes{0};
+    milliseconds credentialLookupTakes{0};
     std::map<std::string, std::string> environment = {
         {"AWS_ACCESS_KEY_ID", "AKIDEXAMPLE"},
         {"AWS_SECRET_ACCESS_KEY", "aws-secret-value"},
@@ -56,6 +57,8 @@ struct Bench {
     SendResult Send(const MessagesRequest& request) {
         Aws::CredentialChain::Hooks awsHooks;
         awsHooks.environment = [this](const std::string& name) -> std::optional<std::string> {
+            // The first thing a lookup reads, once.
+            if (name == "AWS_ACCESS_KEY_ID") now += credentialLookupTakes;
             const auto found = environment.find(name);
             return found == environment.end() ? std::nullopt : std::optional(found->second);
         };
@@ -434,6 +437,32 @@ TEST(ClaudeClientTest, AnAttemptNeverOutlivesTheDeadline) {
 
     EXPECT_EQ(bench.LastRequest().timeoutMilliseconds, 2500);
     EXPECT_EQ(bench.LastRequest().connectTimeoutMilliseconds, 2500);
+}
+
+TEST(ClaudeClientTest, FindingCredentialsCountsTowardsTheDeadline) {
+    Bench bench(Source::Bedrock);
+    bench.credentialLookupTakes = seconds(3);
+    bench.http->QueueResponse(200, kAnswer);
+    MessagesRequest request = Question();
+    request.deadline = bench.now + seconds(5);
+
+    ASSERT_TRUE(bench.Send(request).Ok());
+
+    EXPECT_EQ(bench.LastRequest().timeoutMilliseconds, 2000);
+    EXPECT_EQ(bench.LastRequest().connectTimeoutMilliseconds, 2000);
+}
+
+TEST(ClaudeClientTest, NothingIsSentWhenFindingCredentialsLeavesTooLittleTime) {
+    Bench bench(Source::Bedrock);
+    bench.credentialLookupTakes = milliseconds(4001);
+    MessagesRequest request = Question();
+    request.deadline = bench.now + seconds(5);
+
+    const SendResult result = bench.Send(request);
+
+    EXPECT_FALSE(result.Ok());
+    EXPECT_EQ(result.failure, Failure::DeadlinePassed);
+    EXPECT_EQ(bench.http->GetRequestCount(), 0u);
 }
 
 TEST(ClaudeClientTest, NothingIsSentAfterTheDeadline) {
