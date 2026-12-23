@@ -10,9 +10,11 @@
 
 #include "business_logic/auth/person.h"
 #include "db_schema/people.h"
+#include "db_schema/person_external_logins.h"
 #include "db_schema/person_merges.h"
 #include "db_schema/role_assignments.h"
 #include "sql_util/table_helpers/people.h"
+#include "sql_util/table_helpers/person_external_logins.h"
 #include "sql_util/table_helpers/person_merges.h"
 #include "sql_util/table_helpers/role_assignments.h"
 #include "sql_util/table_helpers/roles.h"
@@ -430,6 +432,51 @@ TEST(PersonMergeHelperTest, TheDuplicatesSessionsAndRememberedDevicesAreDeleted)
         ASSERT_NE(Find(result, "sessions"), nullptr);
         EXPECT_EQ(Find(result, "sessions")->deleted, 2);
         EXPECT_EQ(Find(result, "sessions")->moved, 0);
+    });
+}
+
+TEST(PersonMergeHelperTest, TheDuplicatesGoogleAndMicrosoftLinksAreDeletedNotMoved) {
+    TestDatabaseUtil testDb;
+    testDb.RunInTransaction("MergeDeletesLinks", [&](Transaction& transaction) {
+        Fixture people = MakeTwoPeople(transaction, testDb);
+        TableHelpers::PersonExternalLogins logins(testDb.GetDatabaseHelper());
+        logins.AddLink(transaction, people.duplicate, DbSchema::kExternalProviderGoogle,
+                       "google-dupe", "dupe@example.com");
+        logins.AddLink(transaction, people.duplicate, DbSchema::kExternalProviderMicrosoft,
+                       "tenant.dupe", "dupe@example.com");
+        PersonMergeHelper helper(testDb.GetDatabaseHelper(), PersonMergeRules::Framework());
+
+        MergeResult result = helper.Merge(transaction, people.kept, people.duplicate, std::nullopt);
+
+        ASSERT_TRUE(result.Ok()) << result.message;
+        EXPECT_EQ(logins.CountForPerson(transaction, people.kept), 0);
+        EXPECT_EQ(logins.CountForPerson(transaction, people.duplicate), 0);
+        const TableChange* change = Find(result, DbSchema::kPersonExternalLoginsTable);
+        ASSERT_NE(change, nullptr);
+        EXPECT_EQ(change->deleted, 2);
+        EXPECT_EQ(change->moved, 0);
+    });
+}
+
+TEST(PersonMergeHelperTest, TheKeptAccountsOwnGoogleAndMicrosoftLinksStay) {
+    TestDatabaseUtil testDb;
+    testDb.RunInTransaction("MergeKeepsKeptLinks", [&](Transaction& transaction) {
+        Fixture people = MakeTwoPeople(transaction, testDb);
+        TableHelpers::PersonExternalLogins logins(testDb.GetDatabaseHelper());
+        logins.AddLink(transaction, people.kept, DbSchema::kExternalProviderMicrosoft,
+                       "tenant.keep", "keep@example.com");
+        logins.AddLink(transaction, people.duplicate, DbSchema::kExternalProviderMicrosoft,
+                       "tenant.dupe", "dupe@example.com");
+        PersonMergeHelper helper(testDb.GetDatabaseHelper(), PersonMergeRules::Framework());
+
+        MergeResult result = helper.Merge(transaction, people.kept, people.duplicate, std::nullopt);
+
+        ASSERT_TRUE(result.Ok()) << result.message;
+        KeyValueTableArray links = logins.ListForPerson(transaction, people.kept);
+        ASSERT_EQ(links.size(), 1u);
+        EXPECT_EQ(links[0].at(std::string(DbSchema::kPersonExternalLoginsSubject)), "tenant.keep");
+        EXPECT_TRUE(logins.FindBySubject(
+            transaction, DbSchema::kExternalProviderMicrosoft, "tenant.dupe").empty());
     });
 }
 
