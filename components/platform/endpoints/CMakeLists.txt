@@ -161,6 +161,8 @@ target_sources(honuware_platform
     assistant_reports.cpp
     platform_requests.h
     platform_requests.cpp
+    platform_request_tool.h
+    platform_request_tool.cpp
     admin_assistant_retention.h
     admin_assistant_retention.cpp
     admin_cleanup_idempotency_keys.h
@@ -253,6 +255,7 @@ target_sources(${HONUWARE_TESTS_TARGET}
     assistant_tables_access_test.cpp
     assistant_reports_test.cpp
     platform_requests_test.cpp
+    platform_request_tool_test.cpp
     admin_cleanup_idempotency_keys_test.cpp
     admin_notify_admin_alerts_test.cpp
 )
