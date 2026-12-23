@@ -153,6 +153,26 @@ TEST(ClaudeConfigTest, RefusesUsOnlyWhereItCannotBeKept) {
         {{kSourceEnvVar, "bedrock"}, {"HONUWARE_ASSISTANT_BEDROCK_SERVICE", "mantle"}});
 }
 
+// On the runtime address the model ID's prefix says where a request may go.
+TEST(ClaudeConfigTest, UsOnlyRefusesAModelIdThatMayLeaveTheUs) {
+    const std::string name = "HONUWARE_ASSISTANT_ENDPOINT";
+    const std::string model = "HONUWARE_ASSISTANT_MODEL";
+    for (const char* elsewhere : {"global.anthropic.claude-haiku-5-5",
+             "eu.anthropic.claude-haiku-5-5", "anthropic.claude-haiku-5-5", "us"}) {
+        ExpectRefused(name, "us", {{kSourceEnvVar, "bedrock"}, {model, elsewhere}});
+        // Naming the default address changes nothing.
+        ExpectRefused(name, "us",
+            {{kSourceEnvVar, "bedrock"}, {"HONUWARE_ASSISTANT_BEDROCK_SERVICE", "runtime"},
+                {model, elsewhere}});
+        // Without the promise, any model will do.
+        EXPECT_EQ(Read({{kSourceEnvVar, "bedrock"}, {model, elsewhere}}).model, elsewhere);
+    }
+    const ClaudeConfig config = Read({{kSourceEnvVar, "bedrock"}, {name, "us"},
+        {model, "us.anthropic.claude-sonnet-5-6"}});
+    EXPECT_EQ(config.model, "us.anthropic.claude-sonnet-5-6");
+    EXPECT_EQ(config.endpoint, Endpoint::Us);
+}
+
 TEST(ClaudeConfigTest, ProductionRefusesTheStandIn) {
     const auto standIn = Reader({{kSourceEnvVar, "stand_in"}});
     try {

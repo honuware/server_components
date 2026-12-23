@@ -76,7 +76,7 @@ value stops the server at start-up. They have no legacy names.
 | `HONUWARE_ASSISTANT_SOURCE` | where requests go: `off` (default), `bedrock`, `claude_platform_aws`, `claude_api`, or `stand_in`, a made-up model for tests and walkthroughs that a production server refuses to start with |
 | `HONUWARE_ASSISTANT_REGION` | the AWS region; `us-west-2` by default |
 | `HONUWARE_ASSISTANT_BEDROCK_SERVICE` | which Bedrock address: `runtime` (default) or `mantle` |
-| `HONUWARE_ASSISTANT_ENDPOINT` | `global` (default), or `us` to have requests processed only in the US, at 10 percent more. `us` works only with `bedrock`, and with `mantle` it needs `HONUWARE_ASSISTANT_MODEL` too |
+| `HONUWARE_ASSISTANT_ENDPOINT` | `global` (default), or `us` to have requests processed only in the US, at 10 percent more. `us` works only with `bedrock`. On `runtime`, a `HONUWARE_ASSISTANT_MODEL` you set must then start with `us.`; with `mantle` you must set one that stays in the US |
 | `HONUWARE_ASSISTANT_MODEL` | the model ID. By default Claude Haiku 5.5's: `global.anthropic.claude-haiku-5-5` (`us.` with `us`) on `runtime`, `anthropic.claude-haiku-5-5` on `mantle`, `claude-haiku-5-5` elsewhere |
 | `HONUWARE_ASSISTANT_BEDROCK_API_KEY` | optional Bedrock key, used instead of signing with AWS credentials |
 | `HONUWARE_ASSISTANT_ANTHROPIC_API_KEY` | needed for `claude_api` |

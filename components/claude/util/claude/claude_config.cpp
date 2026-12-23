@@ -9,6 +9,8 @@ namespace {
 
 constexpr const char* kClaudeModel = "claude-haiku-5-5";
 constexpr const char* kBedrockModel = "anthropic.claude-haiku-5-5";
+// Bedrock's runtime address processes a model ID that starts with this in the US.
+constexpr const char* kUsPrefix = "us.";
 
 [[noreturn]] void Refuse(const std::string& name, const std::string& rule) {
     throw std::runtime_error(name + " " + rule);
@@ -130,6 +132,12 @@ ClaudeConfig ClaudeConfig::FromEnvironment(const Util::EnvironmentReader& enviro
             "=us with HONUWARE_ASSISTANT_BEDROCK_SERVICE=mantle needs HONUWARE_ASSISTANT_MODEL "
             "set to a model ID that stays in the US");
     }
+    if (bedrock && usOnly && config.bedrockService == BedrockService::Runtime && model
+        && !model->starts_with(kUsPrefix)) {
+        Refuse("HONUWARE_ASSISTANT_ENDPOINT",
+            "=us needs a HONUWARE_ASSISTANT_MODEL that starts with '" + std::string(kUsPrefix)
+                + "', which stays in the US, not '" + *model + "'");
+    }
     if (model) {
         config.model = *model;
     } else if (!bedrock) {
@@ -137,7 +145,7 @@ ClaudeConfig ClaudeConfig::FromEnvironment(const Util::EnvironmentReader& enviro
     } else if (config.bedrockService == BedrockService::Mantle) {
         config.model = kBedrockModel;
     } else {
-        config.model = std::string(usOnly ? "us." : "global.") + kBedrockModel;
+        config.model = std::string(usOnly ? kUsPrefix : "global.") + kBedrockModel;
     }
 
     if (const auto prices = environment("HONUWARE_ASSISTANT_PRICES")) {
