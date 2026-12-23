@@ -167,10 +167,8 @@ ToolSet::ToolSet(std::vector<AssistantTool> tools, const std::set<std::string>& 
             "needs a card if it's a confirm tool, and only then");
         Require(tool, Member(tool.schema, "properties") != nullptr && IsClosed(tool.schema),
             "has a schema that allows fields it doesn't list");
-        Json::JsonObject entry{{"name", tool.name}, {"description", tool.description},
-            {"input_schema", tool.schema}};
-        if (json.size() < kMostStrictTools) entry["strict"] = Json::Value(true);
-        json.push_back(Json::Value(std::move(entry)));
+        json.push_back(Json::Value(Json::JsonObject{{"name", tool.name},
+            {"description", tool.description}, {"input_schema", tool.schema}}));
         tools_.push_back(std::move(tool));
     }
     if (!json.empty()) toolsJson_ = Json::Value(std::move(json)).ToString();

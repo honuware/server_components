@@ -77,12 +77,11 @@ std::string SchemaProblem(const Json::Value& schema, const Json::Value& value);
 
 bool HoldsAny(const std::set<std::string>& held, const std::vector<std::string>& wanted);
 
-// The API takes at most this many tools with "strict": true from the model used
-// (Claude Haiku 5.5). The ones past it are sent without; the server checks every
-// input either way.
-inline constexpr std::size_t kMostStrictTools = 20;
-
-// The tools one person has.
+// The tools one person has. None is sent with "strict": true: the API compiles all
+// strict schemas of a request together, within a size it doesn't publish, and it
+// refused every request with a member's first 20 tools strict ("The compiled
+// grammar is too large"). The server checks every input itself (SchemaProblem),
+// and what is wrong goes back to the model to put right.
 class ToolSet {
 public:
     ToolSet() = default;

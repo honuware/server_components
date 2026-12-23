@@ -30,7 +30,7 @@ TEST(AssistantToolTest, APersonGetsOnlyTheToolsTheirPermissionsAllow) {
     EXPECT_EQ(member.Hash(), ToolSet(Assistant::Test::MakeSiteTools(log), {"other"}).Hash());
 }
 
-TEST(AssistantToolTest, NoMoreToolsAreStrictThanTheApiTakes) {
+TEST(AssistantToolTest, NoToolIsStrictSinceTheApiRefusesManyTogether) {
     std::vector<AssistantTool> tools;
     for (int i = 0; i < 25; ++i) {
         AssistantTool tool = Assistant::Test::MakeSiteTools(std::make_shared<Assistant::Test::ToolLog>()).front();
@@ -38,13 +38,11 @@ TEST(AssistantToolTest, NoMoreToolsAreStrictThanTheApiTakes) {
         tools.push_back(tool);
     }
     const Json::Value json = Json::Value::FromText(ToolSet(tools, {}).ToolsJson());
-    size_t strict = 0;
     for (const Json::Value& tool : json.GetArray()) {
-        strict += tool.GetChildren().count("strict");
+        EXPECT_EQ(tool.GetChildren().count("strict"), 0u);
         EXPECT_EQ(tool["input_schema"]["additionalProperties"], Json::Value(false));
     }
     EXPECT_EQ(json.GetArray().size(), 25u);
-    EXPECT_EQ(strict, kMostStrictTools);
 }
 
 TEST(AssistantToolTest, ABadlyMadeToolIsRefusedAtOnce) {
