@@ -1,0 +1,107 @@
+#include "business_logic/assistant/engine/assistant_page_tools.h"
+
+#include <gmock/gmock.h>
+#include <gtest/gtest.h>
+
+#include "business_logic/assistant/engine/assistant_engine_test_util.h"
+
+namespace Assistant {
+namespace {
+
+using ::testing::HasSubstr;
+using ::testing::Not;
+
+struct PageBench {
+    explicit PageBench(const std::set<std::string>& permissions = {})
+        : tools(MakePageTools(Assistant::Test::MakeCatalogs().For(permissions), page), permissions) {}
+
+    // As the engine calls it: the schema first, then the tool.
+    ToolOutcome Run(const char* name, const char* input) {
+        const Json::Value value = Json::Value::FromText(input);
+        const std::string problem = SchemaProblem(tools.Find(name)->schema, value);
+        return problem.empty() ? tools.Find(name)->run(value) : ToolOutcome::Refused("bad_input", problem);
+    }
+    std::string Refusal(const char* name, const char* input) {
+        const ToolOutcome outcome = Run(name, input);
+        EXPECT_EQ(outcome.kind, ToolOutcome::Kind::Refused) << input;
+        return outcome.content.ToString();
+    }
+
+    std::shared_ptr<PageState> page = std::make_shared<PageState>();
+    ToolSet tools;
+};
+
+TEST(AssistantPageToolsTest, ThePersonsOwnPagesAreTheOnlyChoices) {
+    const PageBench member;
+    EXPECT_THAT(member.tools.ToolsJson(), Not(HasSubstr("report")));
+    const PageBench manager({"view_reports"});
+    EXPECT_THAT(manager.tools.ToolsJson(), HasSubstr(R"("enum":["home","booking","reports"])"));
+    EXPECT_THAT(manager.tools.ToolsJson(), HasSubstr(R"("enum":["cancel-button","export-button"])"));
+
+    // An empty list of choices isn't a schema the API takes.
+    const ToolSet none(MakePageTools({}, std::make_shared<PageState>()), {});
+    ASSERT_EQ(none.Tools().size(), 1u);
+    EXPECT_NE(none.Find("page_show_choices"), nullptr);
+}
+
+TEST(AssistantPageToolsTest, OpenBuildsThePathAndKeepsTheStateApart) {
+    PageBench bench;
+    const ToolOutcome opened = bench.Run("page_open",
+        R"({"route":"booking","params":[{"name":"id","value":"7"},{"name":"forPersonId","value":"3"}]})");
+    EXPECT_EQ(opened.kind, ToolOutcome::Kind::BrowserAction);
+    EXPECT_EQ(opened.action.ToString(),
+        R"({"path":"/bookings/7","route":"booking","state":{"forPersonId":"3"},"type":"open_page"})");
+    EXPECT_EQ(bench.page->route, "booking");
+
+    PageBench other;
+    EXPECT_THAT(other.Refusal("page_open", R"({"route":"reports","params":[]})"), HasSubstr("allowed"));
+    EXPECT_THAT(other.Refusal("page_open", R"({"route":"booking","params":[]})"), HasSubstr("needs id"));
+    other.Refusal("page_open", R"({"route":"home","params":[],"url":"https://example.com"})");
+    other.Refusal("page_open",
+        R"({"route":"booking","params":[{"name":"id","value":"7"},{"name":"id","value":"8"}]})");
+    EXPECT_EQ(other.page->route, "");
+}
+
+TEST(AssistantPageToolsTest, AFormIsFilledOnlyOnItsPageAndOnlyItsFields) {
+    PageBench bench;
+    const char* good = R"({"form":"booking_note","values":[{"field":"size","value":"large"}]})";
+    EXPECT_THAT(bench.Refusal("page_fill_form", good), HasSubstr("Open that page first"));
+    bench.page->route = "booking";
+    EXPECT_EQ(bench.Run("page_fill_form", good).action.ToString(),
+        R"({"form":"booking_note","route":"booking","type":"fill_form","values":{"size":"large"}})");
+    EXPECT_THAT(bench.Refusal("page_fill_form",
+                    R"({"form":"booking_note","values":[{"field":"card","value":"4111"}]})"),
+        HasSubstr("no field card"));
+    bench.Refusal("page_fill_form", R"({"form":"booking_note","values":[{"field":"size","value":"huge"}]})");
+    bench.Refusal("page_fill_form", R"({"form":"booking_note","values":[]})");
+    bench.Refusal("page_fill_form", R"({"form":"report_filter","values":[]})");
+}
+
+TEST(AssistantPageToolsTest, PointingNeedsTheAnchorsOwnPage) {
+    PageBench bench({"view_reports"});
+    bench.page->route = "booking";
+    EXPECT_EQ(bench.Run("page_point_to", R"({"anchor":"cancel-button"})").action.ToString(),
+        R"({"anchor":"cancel-button","type":"point_to"})");
+    EXPECT_THAT(bench.Refusal("page_point_to", R"({"anchor":"export-button"})"),
+        HasSubstr("isn't on the page"));
+    bench.Refusal("page_point_to", R"({"anchor":"pay-button"})");
+    // In the same turn, on the page page_open is opening.
+    bench.Run("page_open", R"({"route":"reports","params":[]})");
+    EXPECT_EQ(bench.Run("page_point_to", R"({"anchor":"export-button"})").kind,
+        ToolOutcome::Kind::BrowserAction);
+}
+
+TEST(AssistantPageToolsTest, ChoicesAreTwoToSixShortDifferentLabels) {
+    PageBench bench;
+    EXPECT_EQ(bench.Run("page_show_choices", R"({"choices":["2 PM","3 PM"]})").action.ToString(),
+        R"({"choices":["2 PM","3 PM"],"type":"show_choices"})");
+    bench.Refusal("page_show_choices", R"({"choices":["2 PM"]})");
+    bench.Refusal("page_show_choices", R"({"choices":["1","2","3","4","5","6","7"]})");
+    bench.Refusal("page_show_choices", R"({"choices":["same","same"]})");
+    bench.Refusal("page_show_choices", R"({"choices":["ok"," "]})");
+    const std::string longLabel(41, 'x');
+    bench.Refusal("page_show_choices", (R"({"choices":["ok",")" + longLabel + R"("]})").c_str());
+}
+
+}  // namespace
+}  // namespace Assistant
