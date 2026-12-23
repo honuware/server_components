@@ -23,6 +23,9 @@ enum class EmailChangeRequestOutcome {
     Unchanged,
     // The current password was missing or wrong.
     WrongPassword,
+    // The current password was wrong, and this try is the one that locked the
+    // account. Answer it as WrongPassword, and log the lock.
+    WrongPasswordLockedAccount,
     // The account has no password to check (one made by a Google sign-in).
     // Forgot password sets one.
     NoPassword,

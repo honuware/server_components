@@ -295,6 +295,48 @@ TEST(SetUserInfoTest, PastTheSignInLimitEvenTheRightPasswordIsRefused) {
     Auth::ServerConfig::Shutdown();
 }
 
+TEST(SetUserInfoTest, TheGuessThatLocksTheAccountIsLoggedAsALock) {
+    Auth::ServerConfig::Shutdown();
+    Auth::ServerConfig::InitializeTestMode();
+
+    TestDatabaseUtil testDb;
+    testDb.RunInTransaction("SetUserInfoGuessLocks", [&](Transaction& transaction) {
+        EndpointTestHelper endpointHelper(transaction, testDb);
+        endpointHelper.GetSecretsHelper()->AddSecret(
+            transaction, Secrets::kAuthAccountLockoutAfterFailures, "2");
+        Auth::PersonInfo info{ "info_user@example.com", "First", "Last" };
+        const int64_t personId = SignIn(transaction, testDb, endpointHelper, info, "MyPassword!");
+        auto eventCount = [&](std::string_view kind) {
+            return transaction.RunSqlStatementReturningOneValue(
+                "SELECT COUNT(*) FROM auth_events WHERE kind = $1 AND person_id = $2 "
+                "AND ip = $3 AND user_agent = $4",
+                std::string(kind), std::to_string(personId),
+                std::string("10.0.0.1"), std::string("Guesser/1.0"));
+        };
+        auto guess = [&](const std::string& password) {
+            return AskToMove(
+                endpointHelper, "new_email@example.com", password, "Guesser/1.0", "10.0.0.1");
+        };
+
+        EXPECT_EQ(guess("guess").code, 401);
+        EXPECT_EQ(eventCount(DbSchema::kAuthEventsKindLoginFailure), "1");
+        EXPECT_EQ(eventCount(DbSchema::kAuthEventsKindAccountLocked), "0");
+
+        crow::response locking = guess("guess");
+        EXPECT_EQ(locking.code, 401);
+        EXPECT_EQ(TypeOf(locking), ErrorCodes::kInvalidCredentials);
+        EXPECT_EQ(eventCount(DbSchema::kAuthEventsKindLoginFailure), "2");
+        EXPECT_EQ(eventCount(DbSchema::kAuthEventsKindAccountLocked), "1");
+
+        // Locked: refused before the password is looked at, and not logged again.
+        EXPECT_EQ(guess("MyPassword!").code, 429);
+        EXPECT_EQ(eventCount(DbSchema::kAuthEventsKindLoginFailure), "2");
+        EXPECT_EQ(eventCount(DbSchema::kAuthEventsKindAccountLocked), "1");
+    });
+
+    Auth::ServerConfig::Shutdown();
+}
+
 TEST(SetUserInfoTest, GuessesCountAgainstTheAddressTheyComeFrom) {
     Auth::ServerConfig::Shutdown();
     Auth::ServerConfig::InitializeTestMode();

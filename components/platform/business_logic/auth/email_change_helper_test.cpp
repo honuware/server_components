@@ -243,10 +243,10 @@ TEST(EmailChangeHelperTest, WrongPasswordsLockTheAccountAsAtSignIn) {
         const int64_t personId = AddVerifiedPerson(tx, testDb, kOldEmail);
         EmailChangeHelper helper(testDb.GetDatabaseHelper());
 
-        for (int i = 0; i < 2; ++i) {
-            EXPECT_EQ(helper.RequestChange(tx, secrets, nullptr, personId, "guess", kNewEmail),
-                      RequestOutcome::WrongPassword);
-        }
+        EXPECT_EQ(helper.RequestChange(tx, secrets, nullptr, personId, "guess", kNewEmail),
+                  RequestOutcome::WrongPassword);
+        EXPECT_EQ(helper.RequestChange(tx, secrets, nullptr, personId, "guess", kNewEmail),
+                  RequestOutcome::WrongPasswordLockedAccount);
         EXPECT_EQ(helper.RequestChange(tx, secrets, nullptr, personId, kPassword, kNewEmail),
                   RequestOutcome::TooManyPasswordAttempts);
         EXPECT_EQ(LoginGate(testDb.GetDatabaseHelper()).CheckBeforeLogin(

@@ -171,11 +171,14 @@ EmailChangeRequestOutcome EmailChangeHelper::RequestChange(
     }
     TableHelpers::LoginAttempts attempts(databaseHelper_);
     PersonHelper personHelper(databaseHelper_);
-    if (!personHelper.LoginPerson(
-            transaction, secrets, currentEmail, currentPassword).success) {
+    const auto login = personHelper.LoginPerson(
+        transaction, secrets, currentEmail, currentPassword);
+    if (!login.success) {
         attempts.RecordAttempt(transaction, currentEmail, clientIp,
             DbSchema::kLoginAttemptsKindLogin, /*success=*/false);
-        return EmailChangeRequestOutcome::WrongPassword;
+        return login.justLocked
+            ? EmailChangeRequestOutcome::WrongPasswordLockedAccount
+            : EmailChangeRequestOutcome::WrongPassword;
     }
     if (!people_.LookupPersonByEmail(transaction, wanted).empty()) {
         return EmailChangeRequestOutcome::AddressTaken;
