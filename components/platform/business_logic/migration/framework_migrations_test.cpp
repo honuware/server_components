@@ -70,6 +70,16 @@ TEST(FrameworkMigrationsTest, EveryIdIsNamespacedAndUnique) {
     }
 }
 
+TEST(FrameworkMigrationsTest, IdsIncreaseInTheOrderTheyRun) {
+    // Two branches that each add a migration can merge in either order. Every
+    // app checks this order, so a mistake here would stop each app's own tests.
+    const std::vector<Migration> migrations = BuildFrameworkMigrations();
+    for (size_t i = 1; i < migrations.size(); ++i) {
+        EXPECT_LT(migrations[i - 1].id, migrations[i].id)
+            << migrations[i].id << " is listed after a later one";
+    }
+}
+
 TEST(FrameworkMigrationsTest, SiteAssetsMigrationCreatesTheTable) {
     // The bug this exists for: registering site_assets in MakeFrameworkTables
     // covers a database built from scratch and does nothing for one that
