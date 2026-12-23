@@ -365,6 +365,8 @@ TurnReply TurnRunner::AnswerCard(int64_t actionId, bool confirm, const PageConte
         if (confirm) {
             TableHelpers::AssistantActions(parts_.database)
                 .SetResult(transaction, actionId, turn.reply.cardStatus, result.text);
+            Limits(turn).RecordToolCall(transaction, Column(action, DbSchema::kAssistantActionsToolName),
+                outcome.kind == ToolOutcome::Kind::Refused);
         }
         Add(transaction, turn, DbSchema::kAssistantMessagesRoleUser, UserContent({result}, ""), "");
         LoadConversation(transaction, turn);

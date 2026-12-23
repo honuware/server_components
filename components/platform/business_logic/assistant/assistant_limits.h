@@ -100,7 +100,8 @@ public:
         Transaction& transaction, Tier tier, int64_t conversationId,
         const Claude::Usage& usage, int64_t costMicros, bool refused);
 
-    // Counts one call of a tool. `refused`: the site said no.
+    // Counts one call of a tool. `refused`: the site said no. A confirm tool is
+    // called to make its card, and again when the person confirms it.
     void RecordToolCall(Transaction& transaction, std::string_view toolName, bool refused);
 
 private:

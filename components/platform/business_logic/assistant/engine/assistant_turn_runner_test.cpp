@@ -108,6 +108,11 @@ struct TurnBench {
     }
 
     Claude::MessagesRequest LastRequest() { return claude->GetRequests().back(); }
+    // The tool's row for the month: "calls refusals".
+    std::string Uses(const std::string& tool) {
+        return txn.RunSqlStatementReturningOneValue(
+            "SELECT calls || ' ' || refusals FROM assistant_tool_usage_monthly WHERE tool_name = $1", tool);
+    }
     std::string LastContent() { return LastRequest().messages.back().contentJson; }
     std::string Status() { return Field(DbSchema::kAssistantConversationsStatus); }
     std::string Field(std::string_view column) {
@@ -266,6 +271,7 @@ TEST(AssistantTurnRunnerTest, NothingRunsAfterACardAndNothingChangesUntilConfirm
         EXPECT_THAT(done.steps, ElementsAre("Changed it"));
         EXPECT_THAT(bench.log->calls, Contains("thing_change a").Times(1));
         EXPECT_EQ(bench.ActionStatus(asked.card->actionId), "done");
+        EXPECT_EQ(bench.Uses("thing_change"), "2 0") << "its card, then the change";
         // Every call has its result, in one message.
         const std::string results = bench.LastContent();
         for (const char* id : {"t1", "t2", "t3"}) {
@@ -289,6 +295,7 @@ TEST(AssistantTurnRunnerTest, ACancelledCardChangesNothingAndTheTurnGoesOn) {
         EXPECT_EQ(reply.cardStatus, "cancelled");
         EXPECT_THAT(bench.log->calls, Not(Contains("thing_change a")));
         EXPECT_THAT(bench.LastContent(), HasSubstr("pressed Cancel"));
+        EXPECT_EQ(bench.Uses("thing_change"), "1 0") << "only its card";
     });
 }
 
@@ -337,6 +344,7 @@ TEST(AssistantTurnRunnerTest, APermissionTakenAwayBeforeConfirmStopsIt) {
         EXPECT_FALSE(reply.cardMessage.empty());
         EXPECT_THAT(bench.log->calls, Not(Contains("thing_change a")));
         EXPECT_EQ(bench.ActionStatus(asked.card->actionId), "failed");
+        EXPECT_EQ(bench.Uses("thing_change"), "2 1");
     });
 }
 
@@ -347,6 +355,7 @@ TEST(AssistantTurnRunnerTest, ARefusedConfirmSaysWhy) {
         const TurnReply reply = bench.Answer(asked.card->actionId, true);
         EXPECT_EQ(reply.cardStatus, "failed");
         EXPECT_EQ(reply.cardMessage, "It closed.");
+        EXPECT_EQ(bench.Uses("thing_change"), "2 1");
     });
 }
 
