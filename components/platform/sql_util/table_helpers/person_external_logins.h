@@ -56,6 +56,9 @@ public:
         int64_t personId,
         int64_t linkId);
 
+    // Removes every link the person has, and returns how many there were.
+    int64_t RemoveAllForPerson(Transaction& transaction, int64_t personId);
+
 private:
     DatabaseHelper databaseHelper_;
 };

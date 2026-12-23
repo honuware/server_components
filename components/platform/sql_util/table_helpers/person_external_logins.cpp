@@ -81,4 +81,12 @@ bool PersonExternalLogins::RemoveForPerson(
     return !removed.empty();
 }
 
+int64_t PersonExternalLogins::RemoveAllForPerson(
+    Transaction& transaction, int64_t personId) {
+    KeyValueTableArray removed = transaction.RunSqlStatementReturningKeyValueTableArray(
+        "DELETE FROM person_external_logins WHERE person_id = $1 RETURNING id",
+        StringFromInt(personId));
+    return static_cast<int64_t>(removed.size());
+}
+
 }  // namespace TableHelpers
