@@ -116,7 +116,7 @@ TEST(EmailChangeHelperTest, ARequestMailsTheNewAddressAndLeavesTheAccountsEmailA
         EXPECT_EQ(message.GetSubject(), "Confirm your new Test Studio email address");
         EXPECT_THAT(message.GetBodyHtml(), HasSubstr(
             "https://example.com/confirm-email-change?email=alice%40example.com"
-            "&new_email=alice.new%40example.org&secret="));
+            "&amp;new_email=alice.new%40example.org&amp;secret="));
         EXPECT_EQ(EmailOf(tx, testDb, personId), std::string(kOldEmail));
         EXPECT_FALSE(PersonHelper(testDb.GetDatabaseHelper()).IsPerson(tx, kNewEmail));
     });

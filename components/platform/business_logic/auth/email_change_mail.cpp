@@ -1,5 +1,6 @@
 #include "email_change_mail.h"
 
+#include "util/html_escape.h"
 #include "util/types.h"
 
 namespace Auth {
@@ -88,7 +89,7 @@ std::string GenerateEmailChangeConfirmMailBody(
         branding.websiteUrl, data.confirmPath,
         data.currentEmail, data.newEmail, data.secret);
     params["ttl_hours"] = std::to_string(data.ttlHours);
-    return NormalizeCrLf(FormatString(kConfirmBodyTemplate, params));
+    return NormalizeCrLf(FormatHtml(kConfirmBodyTemplate, params));
 }
 
 std::string GenerateEmailChangedNoticeSubject(
@@ -108,7 +109,7 @@ std::string GenerateEmailChangedNoticeBody(
     params["first_name"] = std::string(firstName);
     params["old_email"] = std::string(oldEmail);
     params["new_email"] = std::string(newEmail);
-    return NormalizeCrLf(FormatString(kNoticeBodyTemplate, params));
+    return NormalizeCrLf(FormatHtml(kNoticeBodyTemplate, params));
 }
 
 }  // namespace Mail
