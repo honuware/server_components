@@ -126,8 +126,9 @@ TEST(VideoSchemaTest, OnePrimarySourcePerVideoIsEnforcedByTheDatabase) {
 }
 
 TEST(VideoSchemaTest, APermissionIsListedOncePerVideo) {
-    const auto& uniques =
-        ComposedInfo().GetTableInfo(kVideoAccessPermissionsTable).GetTableUniqueValues();
+    // Kept, because the constraints are read out of it by reference.
+    const DatabaseInfo info = ComposedInfo();
+    const auto& uniques = info.GetTableInfo(kVideoAccessPermissionsTable).GetTableUniqueValues();
     ASSERT_EQ(uniques.size(), 1u);
     EXPECT_THAT(uniques[0].columns, ElementsAre("video_id", "permission_id"));
 
