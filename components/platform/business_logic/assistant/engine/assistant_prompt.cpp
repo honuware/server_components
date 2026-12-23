@@ -214,11 +214,14 @@ std::vector<Claude::SystemBlock> SystemBlocks(std::string_view systemJson) {
 PageContext ReadPageContext(const Json::Value& json, const AssistantCatalogs& mine) {
     PageContext page;
     const CatalogRoute* route = mine.FindRoute(TextMember(json, "route"));
-    const std::string path = TextMember(json, "path");
+    // Whole: an encoded address can be far longer than what it says.
+    const Json::Value* pathJson = Member(json, "path");
+    const std::string path =
+        pathJson && pathJson->Is<std::string>() ? pathJson->Get<std::string>() : "";
     if (route != nullptr && MatchesRoute(*route, path)) {
         page.route = route->name;
         page.title = TextMember(json, "title");
-        page.path = path.substr(0, path.find_first_of("?#"));
+        page.path = FirstCharacters(path.substr(0, path.find_first_of("?#")), kLongestValue);
         const CatalogForm* form = mine.FindForm(TextMember(json, "form"));
         if (form != nullptr && form->route == route->name) {
             page.form = form->name;

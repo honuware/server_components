@@ -81,5 +81,23 @@ TEST(AssistantCatalogsTest, ARouteKnowsItsOwnAddresses) {
     EXPECT_TRUE(MatchesRoute(*catalogs.FindRoute("home"), "/"));
 }
 
+TEST(AssistantCatalogsTest, ARouteKnowsAnAddressBuildPathEncoded) {
+    CatalogRoute tag;
+    tag.name = "tag";
+    tag.path = "/tags/:name";
+    tag.parameters = {
+        {{"name", ValueType::Choice, {"Hot Yoga", "a/b c?", "50%", "a+b"}}, CatalogParameter::Place::Path, true}};
+    for (const std::string& name : tag.parameters[0].value.choices) {
+        const std::optional<std::string> path = BuildPath(tag, {{"name", name}}, nullptr);
+        ASSERT_TRUE(path) << name;
+        EXPECT_TRUE(MatchesRoute(tag, *path)) << *path;
+    }
+    EXPECT_TRUE(MatchesRoute(tag, "/tags/a+b")) << "a browser may leave a + as it is";
+    EXPECT_FALSE(MatchesRoute(tag, "/tags/Cold%20Yoga"));
+    for (const char* broken : {"/tags/50%", "/tags/50%2", "/tags/50%zz"}) {
+        EXPECT_FALSE(MatchesRoute(tag, broken)) << broken;
+    }
+}
+
 }  // namespace
 }  // namespace Assistant

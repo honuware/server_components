@@ -1,10 +1,12 @@
 #include "business_logic/assistant/engine/assistant_catalogs.h"
 
 #include <algorithm>
+#include <exception>
 #include <sstream>
 
 #include "business_logic/assistant/engine/assistant_tool.h"
 #include "business_logic/assistant/engine/assistant_text.h"
+#include "util/types.h"
 
 namespace Assistant {
 
@@ -74,6 +76,16 @@ std::string UrlEncode(std::string_view text) {
         }
     }
     return encoded;
+}
+
+// An address's segment as it was before UrlEncode, or std::nullopt when it isn't
+// properly encoded.
+std::optional<std::string> Decoded(const std::string& segment) {
+    try {
+        return URLDecode(segment);
+    } catch (const std::exception&) {
+        return std::nullopt;
+    }
 }
 
 std::vector<std::string> Segments(std::string_view path) {
@@ -227,7 +239,9 @@ bool MatchesRoute(const CatalogRoute& route, std::string_view path) {
         }
         const CatalogParameter* parameter =
             FindParameter(route, std::string_view(expected[i]).substr(1));
-        if (parameter == nullptr || !FitsType(parameter->value, actual[i])) return false;
+        // The browser gives the address as BuildPath wrote it, encoded.
+        const std::optional<std::string> value = Decoded(actual[i]);
+        if (parameter == nullptr || !value || !FitsType(parameter->value, *value)) return false;
     }
     return true;
 }

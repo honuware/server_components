@@ -106,6 +106,15 @@ TEST(AssistantPromptTest, OnlyWhatTheCatalogsKnowIsKeptOfThePage) {
     EXPECT_EQ(page.cart[0].what, "Mat");
     ASSERT_EQ(page.failures.size(), 1u);
 
+    AssistantCatalogs tags;
+    tags.routes = {{.name = "tag", .path = "/tags/:name",
+        .parameters = {{{"name", ValueType::Text, {}}, CatalogParameter::Place::Path, true}}}};
+    std::string accents;
+    for (int i = 0; i < 200; ++i) accents += "\xC3\xA9";
+    const std::string address = *BuildPath(tags.routes[0], {{"name", accents}}, nullptr);
+    EXPECT_EQ(ReadPageContext(Json::Value(Json::JsonObject{{"route", "tag"}, {"path", address}}), tags).route,
+        "tag") << "an encoded address is longer than what it says";
+
     const auto route = [&](const char* json) {
         return ReadPageContext(Json::Value::FromText(json), mine).route;
     };
