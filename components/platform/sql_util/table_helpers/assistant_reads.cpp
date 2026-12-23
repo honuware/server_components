@@ -28,6 +28,15 @@ constexpr std::string_view kSqlGetAnsweringConversation =
     "WHERE person_id = $1 AND turn_started_us IS NOT NULL "
     "ORDER BY turn_started_us DESC, id DESC LIMIT 1), 0)";
 
+// By the name's text, which can also match a reply that only mentions it: the
+// caller reads the blocks.
+constexpr std::string_view kSqlGetEarlierRepliesCalling =
+    "SELECT m.* FROM assistant_conversations this "
+    "JOIN assistant_conversations c ON c.person_id = this.person_id AND c.id < this.id "
+    "JOIN assistant_messages m ON m.conversation_id = c.id "
+    "WHERE this.id = $1 AND m.role = 'assistant' AND STRPOS(m.content_json, $2) > 0 "
+    "ORDER BY m.id";
+
 constexpr std::string_view kSqlGetConfirmedAction =
     "SELECT * FROM assistant_actions "
     "WHERE conversation_id = $1 AND tool_name = $2 AND status = 'confirmed' "
@@ -68,6 +77,12 @@ KeyValueTable AssistantReads::GetFlaggedConversation(
 int64_t AssistantReads::GetAnsweringConversation(Transaction& transaction, int64_t personId) const {
     return std::stoll(transaction.RunSqlStatementReturningOneValue(
         kSqlGetAnsweringConversation, StringFromInt(personId)));
+}
+
+KeyValueTableArray AssistantReads::GetEarlierRepliesCalling(
+    Transaction& transaction, int64_t conversationId, std::string_view toolName) const {
+    return transaction.RunSqlStatementReturningKeyValueTableArray(
+        kSqlGetEarlierRepliesCalling, StringFromInt(conversationId), toolName);
 }
 
 KeyValueTable AssistantReads::GetConfirmedAction(

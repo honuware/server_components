@@ -46,6 +46,12 @@ public:
     // at most; one left behind by a server that stopped is older.
     int64_t GetAnsweringConversation(Transaction& transaction, int64_t personId) const;
 
+    // The replies whose content names this tool in the same person's conversations begun
+    // before this one, oldest first. A message sent to a conversation that is over
+    // starts another, so what it answers can be in an earlier one.
+    KeyValueTableArray GetEarlierRepliesCalling(
+        Transaction& transaction, int64_t conversationId, std::string_view toolName) const;
+
     // The card of this tool the person has just confirmed and that is running
     // now. Empty when there is none.
     KeyValueTable GetConfirmedAction(

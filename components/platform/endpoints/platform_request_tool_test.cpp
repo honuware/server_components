@@ -11,6 +11,7 @@
 #include "business_logic/assistant/assistant_tier.h"
 #include "business_logic/assistant/engine/assistant_engine_test_util.h"
 #include "business_logic/assistant/engine/assistant_prompt.h"
+#include "business_logic/assistant/engine/assistant_turn_runner.h"
 #include "business_logic/assistant/engine/assistant_worker_pool.h"
 #include "db_schema/roles.h"
 #include "endpoints/endpoint_test_helper.h"
@@ -182,6 +183,35 @@ TEST(PlatformRequestToolTest, AChoiceTheyTappedIsNotTheirWords) {
     });
 }
 
+// A conversation that grew too long is over with its buttons still showing, so the
+// tap is the first message of a new one, which never offered them.
+TEST(PlatformRequestToolTest, AChoiceTappedAfterItsConversationEndedIsNotTheirWords) {
+    WithSite("PlatformToolChoicesCapped", [](Site& site) {
+        site.Start();
+        site.claude->QueueToolUse(
+            "t1", "page_show_choices", R"({"choices":["Mia Member \u2013 2 PM","Someone else"]})");
+        site.claude->QueueResponse(Assistant::Test::ResponseJson(R"([{"type":"text","text":"Which one?"}])",
+            "end_turn", Assistant::kLongestConversationTokens + 1));
+        EXPECT_TRUE(site.Say("Move a booking")["conversation_over"].Get<bool>());
+
+        site.QueueSend("question", "[1]");
+        site.claude->QueueText("Tell me in your own words.");
+        const Json::Value tapped = site.Say("Mia Member \xE2\x80\x93 2 PM");
+        ASSERT_TRUE(tapped["new_conversation"].Get<bool>());
+        EXPECT_TRUE(tapped["card"].IsNull());
+        EXPECT_THAT(site.LastToolResult(), HasSubstr("nothing_typed"));
+
+        site.conversation = std::to_string(tapped["conversation_id"].Get<int64_t>());
+        site.QueueSend("question", "[1,2]");
+        const Json::Value asked = site.Say("How do I move it?");
+        EXPECT_EQ(asked["card"]["card"]["request"]["words"].Get<std::string>(), "How do I move it?");
+        site.Confirm(asked);
+        const KeyValueTableArray requests = site.Requests();
+        ASSERT_EQ(requests.size(), 1u);
+        EXPECT_EQ(requests[0].at("words"), "How do I move it?");
+    });
+}
+
 TEST(PlatformRequestToolTest, TypedWordsCountBackAndKeepTheOrderTheyWereTypedIn) {
     const auto row = [](const char* role, const char* content, const char* text) {
         return KeyValueTable{{"role", role}, {"content_json", content}, {"display_text", text}};
@@ -196,11 +226,15 @@ TEST(PlatformRequestToolTest, TypedWordsCountBackAndKeepTheOrderTheyWereTypedIn)
         row("assistant", "not json", "All right"),
         row("user", "[]", "Last"),
     };
-    EXPECT_EQ(TypedWords(rows, {1}), "Last");
-    EXPECT_EQ(TypedWords(rows, {1, 3, 1}), "First\n\nLast") << "a tool's result isn't counted";
-    EXPECT_EQ(TypedWords(rows, {2}), "") << "a button, whatever the spaces around its label";
-    EXPECT_EQ(TypedWords(rows, {0, 4, -1}), "");
-    EXPECT_EQ(TypedWords({}, {1}), "");
+    EXPECT_EQ(TypedWords(rows, {}, {1}), "Last");
+    EXPECT_EQ(TypedWords(rows, {}, {1, 3, 1}), "First\n\nLast") << "a tool's result isn't counted";
+    EXPECT_EQ(TypedWords(rows, {}, {2}), "") << "a button, whatever the spaces around its label";
+    EXPECT_EQ(TypedWords(rows, {}, {0, 4, -1}), "");
+    EXPECT_EQ(TypedWords({}, {}, {1}), "");
+
+    const KeyValueTableArray earlier = {row("assistant",
+        R"([{"type":"tool_use","name":"page_show_choices","input":{"choices":["First","No"]}}])", "")};
+    EXPECT_EQ(TypedWords(rows, earlier, {1, 3}), "Last") << "a button from an earlier conversation";
 }
 
 TEST(PlatformRequestToolTest, MessagesThatArentThereOrAreTooLongAreRefused) {

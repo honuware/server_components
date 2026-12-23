@@ -29,6 +29,8 @@ namespace {
 
 using namespace Assistant;
 
+constexpr std::string_view kShowChoices = "page_show_choices";
+
 // What the route takes.
 constexpr size_t kLongestWords = 4000;  // characters
 
@@ -50,13 +52,13 @@ bool WorksHere(const AssistantPerson& person) {
 }
 
 // The buttons a reply offered with page_show_choices.
-void AddOfferedChoices(const std::string& contentJson, std::set<std::string>& offered) {
-    const auto blocks = Claude::RawElements(contentJson);
+void AddOfferedChoices(const KeyValueTable& reply, std::set<std::string>& offered) {
+    const auto blocks = Claude::RawElements(Column(reply, DbSchema::kAssistantMessagesContentJson));
     if (!blocks) return;
     for (std::string_view block : *blocks) {
         const auto name = Claude::RawMember(block, "name");
         const auto input = Claude::RawMember(block, "input");
-        if (!name || !input || Claude::StringFromJson(*name) != "page_show_choices") continue;
+        if (!name || !input || Claude::StringFromJson(*name) != kShowChoices) continue;
         const auto choices = Claude::RawMember(*input, "choices");
         const auto labels = choices ? Claude::RawElements(*choices) : std::nullopt;
         if (!labels) continue;
@@ -102,10 +104,11 @@ ToolOutcome BuildCard(const LiveRequestPtr& live, const AssistantPerson& person,
     std::string words;
     std::string sender;
     helper.GetTransactionProvider()->RunInTransaction([&](Transaction& transaction) {
-        const int64_t conversation =
-            TableHelpers::AssistantReads().GetAnsweringConversation(transaction, person.id);
+        const TableHelpers::AssistantReads reads;
+        const int64_t conversation = reads.GetAnsweringConversation(transaction, person.id);
         words = TypedWords(TableHelpers::AssistantMessages(helper.GetDatabaseHelper())
-                               .GetMessages(transaction, conversation), countingBack);
+                               .GetMessages(transaction, conversation),
+            reads.GetEarlierRepliesCalling(transaction, conversation, kShowChoices), countingBack);
         const KeyValueTable row =
             TableHelpers::People(helper.GetDatabaseHelper()).GetPersonById(transaction, person.id);
         sender = Column(row, DbSchema::kPeopleFirstName) + " " + Column(row, DbSchema::kPeopleLastName)
@@ -231,17 +234,19 @@ AssistantParts WithPlatformRequests(AssistantParts parts) {
     return parts;
 }
 
-std::string TypedWords(const KeyValueTableArray& rows, const std::vector<int64_t>& countingBack) {
+std::string TypedWords(const KeyValueTableArray& rows, const KeyValueTableArray& earlierReplies,
+    const std::vector<int64_t>& countingBack) {
     struct Said {
         std::string text;
         bool typed;
     };
     std::vector<Said> said;
     std::set<std::string> offered;
+    for (const KeyValueTable& reply : earlierReplies) AddOfferedChoices(reply, offered);
     for (const KeyValueTable& row : rows) {
         const std::string& role = Column(row, DbSchema::kAssistantMessagesRole);
         if (role == DbSchema::kAssistantMessagesRoleAssistant) {
-            AddOfferedChoices(Column(row, DbSchema::kAssistantMessagesContentJson), offered);
+            AddOfferedChoices(row, offered);
         } else if (role == DbSchema::kAssistantMessagesRoleUser) {
             // What they sent. Tools' results are stored as a user message too,
             // with nothing here.

@@ -35,6 +35,9 @@ AssistantParts WithPlatformRequests(AssistantParts parts);
 // in the order they typed them. `rows` is the conversation, in order. A message
 // that only repeats a button the assistant offered (page_show_choices) is left
 // out: its words are the assistant's, and may have come from a tool's result.
-std::string TypedWords(const KeyValueTableArray& rows, const std::vector<int64_t>& countingBack);
+// `earlierReplies` are replies from the person's earlier conversations, whose
+// buttons count too: tapping one after its conversation is over starts a new one.
+std::string TypedWords(const KeyValueTableArray& rows, const KeyValueTableArray& earlierReplies,
+    const std::vector<int64_t>& countingBack);
 
 }  // namespace Endpoints

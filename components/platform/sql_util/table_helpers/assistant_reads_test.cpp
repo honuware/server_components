@@ -120,5 +120,43 @@ TEST(AssistantReadsTableTest, TheTurnBeingAnsweredAndItsConfirmedCardAreFound) {
     });
 }
 
+TEST(AssistantReadsTableTest, EarlierRepliesCallingAToolAreTheSamePersonsFromBeforeThisConversation) {
+    TestDatabaseUtil testDb;
+    testDb.RunInTransaction("AssistantReadsEarlier", [&](Transaction& transaction) {
+        AssistantConversations conversations(testDb.GetDatabaseHelper());
+        AssistantMessages messages(testDb.GetDatabaseHelper());
+        const int64_t person = testDb.AddPerson(transaction, "a@example.com", "A", "A", "h");
+        const int64_t other = testDb.AddPerson(transaction, "b@example.com", "B", "B", "h");
+        const std::string calls = R"([{"type":"tool_use","name":"pick","input":{}}])";
+        const auto conversation = [&](int64_t whose) {
+            const int64_t id = conversations.AddConversation(transaction, whose, "staff", "t", "s");
+            int position = 0;
+            const auto add = [&](const std::string& role, const std::string& content) {
+                messages.AddMessage(transaction, {.conversationId = id, .position = position++,
+                    .role = role, .contentJson = content, .displayText = "Hi"});
+            };
+            add("user", calls);
+            add("assistant", "[]");
+            add("assistant", calls);
+            return id;
+        };
+        const int64_t first = conversation(person);
+        const int64_t second = conversation(person);
+        conversation(other);
+        const int64_t current = conversation(person);
+        conversation(person);
+
+        const AssistantReads reads;
+        const KeyValueTableArray found = reads.GetEarlierRepliesCalling(transaction, current, "pick");
+        ASSERT_EQ(found.size(), 2u);
+        EXPECT_EQ(found[0].at("conversation_id"), std::to_string(first));
+        EXPECT_EQ(found[1].at("conversation_id"), std::to_string(second));
+        EXPECT_EQ(found[0].at("role"), "assistant");
+        EXPECT_EQ(found[0].at("content_json"), calls);
+        EXPECT_TRUE(reads.GetEarlierRepliesCalling(transaction, first, "pick").empty());
+        EXPECT_TRUE(reads.GetEarlierRepliesCalling(transaction, current, "other").empty());
+    });
+}
+
 }  // namespace
 }  // namespace TableHelpers
