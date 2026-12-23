@@ -109,6 +109,18 @@ std::string ShownName(const std::string& header, const std::string& address) {
     return name;
 }
 
+// Checks that every line of a header, the last one too, is within the 76
+// characters RFC 2047 allows a line with an encoded word.
+void ExpectLinesWithinLimit(const std::string& headerName, const std::string& header) {
+    const std::string lines = headerName + ": " + header;
+    size_t start = 0;
+    while (start < lines.size()) {
+        const size_t end = (std::min)(lines.find("\r\n", start), lines.size());
+        EXPECT_LE(end - start, 76u) << lines.substr(start, end - start);
+        start = end + 2;
+    }
+}
+
 MailMessage MessageBetween(const std::string& fromName, const std::string& toName) {
     MailMessage message(MailAddress{ fromName, "from@example.com" },
                         MailAddress{ toName, "to@example.com" });
@@ -179,16 +191,43 @@ TEST(MailHelperTest, LongNameIsCutBetweenCharacters) {
             ASSERT_NO_THROW(header = SenderHeader(name));
             EXPECT_EQ(ShownName(header, "from@example.com"), name);
 
-            const std::string lines = "From: " + header;
-            size_t lineStart = 0;
-            size_t lineEnd = 0;
-            while ((lineEnd = lines.find("\r\n", lineStart)) != std::string::npos) {
-                EXPECT_LE(lineEnd - lineStart, 76u);
-                lineStart = lineEnd + 2;
-            }
-            EXPECT_GT(lineStart, 0u) << "the name was not folded";
+            ExpectLinesWithinLimit("From", header);
+            EXPECT_NE(header.find("\r\n"), std::string::npos)
+                << "the name was not folded";
         }
     }
+}
+
+// The address goes on the line of the last encoded word only when it fits.
+TEST(MailHelperTest, AddressAfterEncodedNameKeepsLinesWithinLimit) {
+    for (size_t letters = 1; letters <= 43; ++letters) {
+        std::string name;
+        for (size_t i = 0; i < letters; ++i) name += "\xD7\xA9";
+        for (size_t addressSize = 13; addressSize <= 60; ++addressSize) {
+            SCOPED_TRACE(testing::Message() << letters << " letters, address of " << addressSize);
+            const std::string address =
+                std::string(addressSize - 12, 'a') + "@example.com";
+            MailMessage message(MailAddress{ name, address },
+                MailAddressList{ { name, address }, { name, address } });
+            message.SetSubject("Hello");
+            message.SetBodyText("The body");
+            std::string text;
+            ASSERT_NO_THROW(text = MailMessageText(message));
+
+            const std::string from = HeaderValue(text, "From");
+            ExpectLinesWithinLimit("From", from);
+            EXPECT_EQ(ShownName(from, address), name);
+
+            const std::string to = HeaderValue(text, "To");
+            ExpectLinesWithinLimit("To", to);
+            const size_t comma = to.find(',');
+            ASSERT_NE(comma, std::string::npos) << to;
+            EXPECT_EQ(ShownName(to.substr(0, comma), address), name);
+            EXPECT_EQ(ShownName(to.substr(comma + 1), address), name);
+        }
+    }
+    EXPECT_EQ(RecipientHeader("Jos\xC3\xA9 Lee").find("\r\n"), std::string::npos)
+        << "a short name and its address belong on one line";
 }
 
 // A name can't start another header: each run of line breaks and NULs in it is

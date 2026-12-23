@@ -122,15 +122,18 @@ std::string Base64Encode(std::string_view text) {
     return encoded;
 }
 
-// The name as RFC 2047 encoded words, each on a line of its own. mailio can
-// encode a name too, but it cuts a long one after a number of bytes, which can
-// be inside a character; the RFC wants whole characters in each word.
-std::string EncodedWords(std::string_view name) {
+// The name as RFC 2047 encoded words, each on a line of its own, to go before an
+// address of `addressSize` characters. mailio can encode a name too, but it cuts
+// a long one after a number of bytes, which can be inside a character; the RFC
+// wants whole characters in each word.
+std::string EncodedWords(std::string_view name, size_t addressSize) {
     // 42 bytes are 56 characters of base64 and make a word of 68, which with
     // "From: " before it stays within the RFC's 76 characters to a line.
     constexpr size_t kMaxBytesInWord = 42;
     constexpr size_t kMaxBytesInCharacter = 4;
+    constexpr size_t kMaxLine = 76;
     std::string words;
+    size_t lastWordSize = 0;
     while (!name.empty()) {
         size_t length = (std::min)(name.size(), kMaxBytesInWord);
         // Back to the start of a character, if this would cut one. Bytes that
@@ -142,8 +145,18 @@ std::string EncodedWords(std::string_view name) {
         if (!words.empty()) {
             words += " \r\n";  // mailio folds the header here.
         }
-        words += "=?UTF-8?B?" + Base64Encode(name.substr(0, length)) + "?=";
+        const std::string word =
+            "=?UTF-8?B?" + Base64Encode(name.substr(0, length)) + "?=";
+        words += word;
+        lastWordSize = word.size();
         name.remove_prefix(length);
+    }
+    // mailio puts the address after the last word, however long that makes the
+    // line. The most there can be on it: "From: ", the word, a space, the address
+    // in its brackets, and the comma before the next recipient.
+    if (std::string_view("From: ").size() + lastWordSize + 1 + addressSize + 2 + 1 >
+        kMaxLine) {
+        words += " \r\n ";  // A last line of only a space, for the address.
     }
     return words;
 }
@@ -157,7 +170,8 @@ mailio::mail_address ToMailioAddress(const MailAddress& address) {
     // mailio writes a name marked UTF8 as it is given, without quotes around
     // it: in quotes, encoded words would be shown undecoded.
     return mailio::mail_address(
-        mailio::string_t(EncodedWords(name), "UTF-8", mailio::codec::codec_t::UTF8),
+        mailio::string_t(EncodedWords(name, address.address.size()), "UTF-8",
+                         mailio::codec::codec_t::UTF8),
         address.address);
 }
 
