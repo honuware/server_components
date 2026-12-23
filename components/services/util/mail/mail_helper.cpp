@@ -161,8 +161,24 @@ std::string EncodedWords(std::string_view name, size_t addressSize) {
     return words;
 }
 
+// Whether the address holds only the ASCII characters mailio takes in one, and any
+// that aren't ASCII. mailio skips its own check when one isn't, and writes the
+// address into the headers and the SMTP commands as it is: a line break or a ">"
+// in it could start another header, or name another recipient.
+bool IsSafeAddress(std::string_view address) {
+    constexpr std::string_view kSigns = "!#$%&'*+-.@/=?^_`{|}~";
+    return std::all_of(address.begin(), address.end(), [&](char c) {
+        return static_cast<unsigned char>(c) >= 0x80 || (c >= 'a' && c <= 'z') ||
+               (c >= 'A' && c <= 'Z') || (c >= '0' && c <= '9') ||
+               kSigns.find(c) != std::string_view::npos;
+    });
+}
+
 // The address with its name as a mail program needs it to show what was typed.
 mailio::mail_address ToMailioAddress(const MailAddress& address) {
+    if (!IsSafeAddress(address.address)) {
+        throw std::invalid_argument("Address format error.");  // mailio's own words.
+    }
     const std::string name = OneLineName(address.name);
     if (IsPlainName(name)) {
         return mailio::mail_address(name, address.address);

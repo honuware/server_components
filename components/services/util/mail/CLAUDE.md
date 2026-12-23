@@ -44,7 +44,9 @@ When the code is extracted into components, this directory becomes part of
 ## Names
 
 A sender or recipient may have any name. `ToMailioAddress` in `mail_helper.cpp`
-puts it on one line and, when mailio would refuse it, encodes it (RFC 2047).
+puts it on one line and, when mailio would refuse it, encodes it (RFC 2047). It
+refuses an address with a line break, a space or a bracket in it, as mailio checks
+only an address that is all ASCII.
 `TestMailHelper` only stores messages: to test what is really sent, or that mailio
 takes it, use `MailMessageText`.
 

@@ -230,6 +230,45 @@ TEST(MailHelperTest, AddressAfterEncodedNameKeepsLinesWithinLimit) {
         << "a short name and its address belong on one line";
 }
 
+// An address can't start another header or SMTP command. mailio checks only an
+// address that is all ASCII, so each of these has a letter that isn't.
+TEST(MailHelperTest, AddressThatCouldEndItselfIsRefused) {
+    const std::string start = "\xC3\xA9@example.com";
+    for (const std::string& address : {
+             start + ">\r\nBcc: <all@example.com", start + "\r\nDATA",
+             start + "\n", start + "\r", start + std::string("\0", 1),
+             start + ">", "<" + start, start + " x", start + "\t",
+             start + ",all@example.com", start + "\x7F" }) {
+        SCOPED_TRACE(testing::PrintToString(address));
+        MailMessage toIt(MailAddress{ "Studio", "from@example.com" },
+                         MailAddress{ "Pat", address });
+        toIt.SetSubject("Hello");
+        toIt.SetBodyText("The body");
+        EXPECT_THROW(MailMessageText(toIt), std::invalid_argument);
+
+        MailMessage fromIt(MailAddress{ "Studio", address },
+                           MailAddress{ "Pat", "to@example.com" });
+        fromIt.SetSubject("Hello");
+        fromIt.SetBodyText("The body");
+        EXPECT_THROW(MailMessageText(fromIt), std::invalid_argument);
+    }
+}
+
+// An address with an accent, and every sign mailio takes in one, goes out as it is.
+TEST(MailHelperTest, AddressMailioTakesIsUnchanged) {
+    for (const std::string address :
+         { "jos\xC3\xA9@example.com", "a!#$%&'*+-./=?^_`{|}~Z9@example.com" }) {
+        SCOPED_TRACE(address);
+        MailMessage message(MailAddress{ "Studio", "from@example.com" },
+                            MailAddress{ "Pat", address });
+        message.SetSubject("Hello");
+        message.SetBodyText("The body");
+        std::string text;
+        ASSERT_NO_THROW(text = MailMessageText(message));
+        EXPECT_EQ(HeaderValue(text, "To"), "Pat <" + address + ">");
+    }
+}
+
 // A name can't start another header: each run of line breaks and NULs in it is
 // one space, whether or not the rest of the name needs encoding.
 TEST(MailHelperTest, LineBreakInNameBecomesASpace) {
