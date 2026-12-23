@@ -149,6 +149,8 @@ target_sources(honuware_platform
     admin_cleanup_login_attempts.cpp
     admin_cleanup_scaled_photos.h
     admin_cleanup_scaled_photos.cpp
+    deferred_response.h
+    deferred_response.cpp
     admin_assistant_retention.h
     admin_assistant_retention.cpp
     admin_cleanup_idempotency_keys.h
@@ -234,6 +236,7 @@ target_sources(${HONUWARE_TESTS_TARGET}
     admin_cleanup_login_attempts_test.cpp
     admin_cleanup_scaled_photos_test.cpp
     admin_assistant_retention_test.cpp
+    deferred_response_test.cpp
     assistant_tables_access_test.cpp
     admin_cleanup_idempotency_keys_test.cpp
     admin_notify_admin_alerts_test.cpp
