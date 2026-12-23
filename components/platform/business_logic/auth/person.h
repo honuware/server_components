@@ -47,6 +47,11 @@ public:
         const PersonInfo& personInfo, 
         std::string_view password, 
         bool sendEmail = true);
+    // Follows the activation link: verifies the address, and takes away every
+    // Google and Microsoft link and every session made before that, because
+    // whoever made the account may not own the address. The password stays.
+    // Throws, changing none of that, when the secret is wrong or expired or
+    // the account is already verified.
     void VerifyPersonEmail(
         Transaction& transaction,
         Secrets::SecretsHelperPtr secrets,

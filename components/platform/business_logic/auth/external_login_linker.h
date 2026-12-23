@@ -27,8 +27,10 @@ enum class ExternalSignInOutcome {
     // provider gave) and call Finish again with it.
     NameRequired,
     // A new account was made and the link saved, but its address isn't
-    // verified, so there is no session: a verification email was sent, and
-    // the next sign-in through the same account works once it is followed.
+    // verified, so there is no session: a verification email was sent. Once it
+    // is followed the link is gone, because whoever made it may not own the
+    // address: the owner sets a password with Forgot password, and a sign-in
+    // through the provider then links again after that password.
     VerifyEmail,
     // The password was wrong (or the account is locked), the account may not
     // sign in, or the provider gave no usable address. One answer for all of

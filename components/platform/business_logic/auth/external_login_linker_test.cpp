@@ -1,10 +1,14 @@
 #include "business_logic/auth/external_login_linker.h"
 
+#include <regex>
+
 #include <gtest/gtest.h>
 #include <gmock/gmock.h>
 
 #include "business_logic/auth/auth_helper.h"
+#include "business_logic/auth/password_reset_helper.h"
 #include "business_logic/auth/person.h"
+#include "business_logic/auth/person_verify_mail_test_util.h"
 #include "db_schema/people.h"
 #include "sql_util/table_helpers/external_login_codes.h"
 #include "sql_util/table_helpers/people.h"
@@ -13,6 +17,7 @@
 #include "util/mail/mail_helper_test_util.h"
 #include "util/secrets/secret_keys.h"
 #include "util/secrets/secrets_helper_test_util.h"
+#include "util/thread_pool.h"
 
 // VAMP Phase 22.4. The rule under test: an existing account is signed into on
 // a matching email alone only when Google vouched for that email. A Microsoft
@@ -31,7 +36,7 @@ struct Fixture {
     TestDatabaseUtil& testDb;
     Transaction& transaction;
     Secrets::Test::SecretsHelperTestPtr secrets = Secrets::Test::MakeTestSecretsHelper();
-    Mail::Test::TestMailHelperPtr mail = Mail::Test::MakeTestMailHelper();
+    ::Mail::Test::TestMailHelperPtr mail = ::Mail::Test::MakeTestMailHelper();
     ExternalLoginLinker linker;
     TableHelpers::People people;
     TableHelpers::PersonExternalLogins logins;
@@ -451,12 +456,68 @@ TEST(ExternalLoginLinkerTest, AMicrosoftNewAccountGetsTheUsualVerificationEmailA
             f.Finish(f.MakeCode("microsoft", "tid.oid", "new@example.com", false));
         EXPECT_EQ(again.outcome, Outcome::VerifyEmail);
         EXPECT_FALSE(again.newAccount);
+    });
+}
 
-        // Once it is followed, the link signs in.
-        f.people.VerifyPersonEmail(f.transaction, "new@example.com");
+TEST(ExternalLoginLinkerTest, ActivatingAnAccountTakesAwayTheMicrosoftLinkItWasMadeWith) {
+    WithFixture("LinkerMicrosoftActivated", [](Fixture& f) {
+        // A Microsoft tenant's admin claimed the owner's address and gave a
+        // name. The owner gets the activation mail, and follows it.
+        ExternalSignInResult made = f.Finish(
+            f.MakeCode("microsoft", "tid.squatter", "owner@example.com", false),
+            "", "Mallory", "Squat");
+        ASSERT_EQ(made.outcome, Outcome::VerifyEmail);
+        ASSERT_EQ(f.LinkCount(made.personId), 1);
+        ASSERT_EQ(f.mail->GetMessages().size(), 1u);
+        const std::string secret = Auth::Mail::Test::GetEncodedToken(
+            f.secrets, "owner@example.com", "Mallory", "Squat",
+            f.mail->GetMessages()[0].GetBodyHtml());
+
+        f.personHelper.VerifyPersonEmail(f.transaction, f.secrets, "owner@example.com", secret);
+
+        EXPECT_TRUE(f.personHelper.IsPerson(f.transaction, "owner@example.com"));
+        EXPECT_TRUE(f.logins.ListForPerson(f.transaction, made.personId).empty());
+        // The maker is asked for a password the account doesn't have.
+        const std::string again =
+            f.MakeCode("microsoft", "tid.squatter", "owner@example.com", false);
+        EXPECT_EQ(f.Finish(again).outcome, Outcome::PasswordRequired);
+        EXPECT_EQ(f.Finish(again, "a guess").outcome, Outcome::Refused);
+        EXPECT_EQ(f.LinkCount(made.personId), 0);
+    });
+}
+
+TEST(ExternalLoginLinkerTest, ResettingThePasswordTakesAwayTheMicrosoftLinkTheAccountWasMadeWith) {
+    WithFixture("LinkerMicrosoftReset", [](Fixture& f) {
+        ExternalSignInResult made = f.Finish(
+            f.MakeCode("microsoft", "tid.squatter", "owner@example.com", false),
+            "", "Mallory", "Squat");
+        ASSERT_EQ(made.outcome, Outcome::VerifyEmail);
+
+        // The owner can't register the taken address, so uses Forgot password.
+        PasswordResetHelper reset(f.testDb.GetDatabaseHelper());
+        auto resetMail = ::Mail::Test::MakeTestMailHelper();
+        ASSERT_EQ(reset.RequestReset(f.transaction, f.secrets, resetMail, "owner@example.com"),
+                  made.personId);
+        ThreadPool::GetInstance().Shutdown();
+        ASSERT_EQ(resetMail->GetMessages().size(), 1u);
+        const std::string body = resetMail->GetMessages()[0].GetBodyHtml();
+        std::smatch match;
+        ASSERT_TRUE(std::regex_search(body, match, std::regex("secret=([A-Za-z0-9_-]+)")));
+        ASSERT_EQ(reset.CompleteReset(f.transaction, f.secrets, "owner@example.com",
+                                      match[1].str(), "owners-password").outcome,
+                  PasswordResetOutcome::Success);
+
+        EXPECT_TRUE(f.logins.ListForPerson(f.transaction, made.personId).empty());
         EXPECT_EQ(
-            f.Finish(f.MakeCode("microsoft", "tid.oid", "new@example.com", false)).outcome,
-            Outcome::SignedIn);
+            f.Finish(f.MakeCode("microsoft", "tid.squatter", "owner@example.com", false)).outcome,
+            Outcome::PasswordRequired);
+
+        // The owner's own Microsoft account links with the password they set.
+        ExternalSignInResult owner = f.Finish(
+            f.MakeCode("microsoft", "tid.owner", "owner@example.com", false), "owners-password");
+        EXPECT_EQ(owner.outcome, Outcome::SignedIn);
+        EXPECT_EQ(owner.personId, made.personId);
+        EXPECT_TRUE(owner.linkedNow);
     });
 }
 

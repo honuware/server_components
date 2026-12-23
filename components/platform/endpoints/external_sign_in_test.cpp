@@ -8,6 +8,7 @@
 #include "business_logic/auth/external_sign_in_helper.h"
 #include "business_logic/auth/form_encoding.h"
 #include "business_logic/auth/person.h"
+#include "business_logic/auth/person_verify_mail_test_util.h"
 #include "business_logic/auth/server_config.h"
 #include "business_logic/auth/stand_in_identity_provider.h"
 #include "business_logic/tenancy/tenant_header.h"
@@ -573,6 +574,33 @@ TEST(ExternalSignInEndpointTest, AMicrosoftNewAccountGetsAVerificationEmailAndNo
         EXPECT_FALSE(f.SignedIn());
         ASSERT_EQ(f.helper.GetMailHelper()->GetMessages().size(), 1u);
         EXPECT_EQ(f.helper.GetMailHelper()->GetMessages()[0].GetTo()[0].address, "new@example.com");
+    });
+}
+
+TEST(ExternalSignInEndpointTest, FollowingTheActivationLinkTakesAwayTheMicrosoftSignInThatMadeTheAccount) {
+    WithFixture("ExternalFinishMicrosoftActivated", [](Fixture& f) {
+        const std::string email = "owner@example.com";
+        crow::response made = f.Finish(Body({
+            {"code", Json::Value(f.AddCode("microsoft", "tid.squatter", email, false))},
+            {"first_name", Json::Value("Mallory")},
+            {"last_name", Json::Value("Squat")} }));
+        ASSERT_EQ(StringIn(BodyOf(made), "status"), "verify_email") << made.body;
+        ASSERT_EQ(f.helper.GetMailHelper()->GetMessages().size(), 1u);
+        const std::string secret = Auth::Mail::Test::GetEncodedToken(
+            f.helper.GetSecretsHelper(), email, "Mallory", "Squat",
+            f.helper.GetMailHelper()->GetMessages()[0].GetBodyHtml());
+
+        crow::response verified = f.Send(
+            crow::HTTPMethod::Post, "/api/verify", "",
+            Json::Value(Body({ {"email", Json::Value(email)},
+                               {"secret", Json::Value(secret)} })).ToString());
+        ASSERT_EQ(verified.code, 200) << verified.body;
+
+        crow::response again = f.Finish(Body({
+            {"code", Json::Value(f.AddCode("microsoft", "tid.squatter", email, false))} }));
+        ASSERT_EQ(again.code, 200) << again.body;
+        EXPECT_EQ(StringIn(BodyOf(again), "status"), "password_required");
+        EXPECT_FALSE(f.SignedIn());
     });
 }
 

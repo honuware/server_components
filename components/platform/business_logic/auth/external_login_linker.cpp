@@ -182,7 +182,8 @@ ExternalSignInResult ExternalLoginLinker::Finish(
         result.email = Column(person, DbSchema::kPeopleEmail);
         logins_.RecordUse(transaction, linkId, email);
         // An account made by a Microsoft sign-in whose address was never
-        // verified can't start a session until it is.
+        // verified can't start a session. Verifying it takes this link away
+        // (PersonHelper::VerifyPersonEmail).
         result.outcome = Column(person, DbSchema::kPeopleEmailVerifiedAt).empty()
             ? ExternalSignInOutcome::VerifyEmail
             : ExternalSignInOutcome::SignedIn;
@@ -220,11 +221,7 @@ ExternalSignInResult ExternalLoginLinker::Finish(
                 // much the squatter's way back in as the password.
                 people_.UpdatePassword(transaction, personId, "");
                 personHelper.LogoutPerson(transaction, personId);
-                for (const KeyValueTable& old : logins_.ListForPerson(transaction, personId)) {
-                    logins_.RemoveForPerson(
-                        transaction, personId,
-                        std::stoll(Column(old, DbSchema::kPersonExternalLoginsId)));
-                }
+                logins_.RemoveAllForPerson(transaction, personId);
                 people_.VerifyPersonEmail(transaction, email);
             }
             logins_.AddLink(transaction, personId, provider, subject, email);

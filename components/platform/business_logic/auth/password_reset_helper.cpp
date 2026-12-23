@@ -11,6 +11,7 @@
 #include "business_logic/auth/password_reset_mail.h"
 #include "db_schema/password_reset_tokens.h"
 #include "db_schema/people.h"
+#include "sql_util/table_helpers/person_external_logins.h"
 #include "util/logging.h"
 #include "util/mail/tenant_branding.h"
 #include "util/secrets/secret_keys.h"
@@ -187,6 +188,9 @@ PasswordResetResult PasswordResetHelper::CompleteReset(
     // Whoever knew the old password is signed out everywhere: every session
     // and every remember-me device token goes.
     personHelper.LogoutPerson(transaction, personId);
+    // So does every linked Google and Microsoft sign-in: the person resetting
+    // is the inbox's owner, and the links may be someone else's.
+    TableHelpers::PersonExternalLogins(databaseHelper_).RemoveAllForPerson(transaction, personId);
 
     result.outcome = PasswordResetOutcome::Success;
     result.personId = personId;
