@@ -38,6 +38,8 @@ target_sources(honuware_foundation
     types.cpp
     thread_pool.h
     thread_pool.cpp
+    web_origin.h
+    web_origin.cpp
 )
 
 # Makes the crafted image files the upload tests send. In honuware_testing, as
@@ -70,6 +72,7 @@ target_sources(${HONUWARE_TESTS_TARGET}
     types_test.cpp
     types_property_test.cpp
     thread_pool_test.cpp
+    web_origin_test.cpp
 )
 
 # Phase 3.1: mail/, secrets/ (honuware_services) and square/ (honuware_square)
