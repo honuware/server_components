@@ -49,6 +49,10 @@ Layer intent:
   admins write to the platform team; the requests are kept on the site
   `HONUWARE_PLATFORM_SITE_KEY` names (`endpoints/platform_requests.h`). Never open
   a transaction there inside one of the studio's: they may be the same site.
+- **video** — `components/video`, one layer above `platform`: the video catalog's
+  tables, access rules, share links and `/api/video*` routes. **Opt-in**: nothing
+  below it may name it, and its tests go to `${HONUWARE_VIDEO_TESTS_TARGET}`, never
+  `${HONUWARE_TESTS_TARGET}`, which runs in every app (README, "Video").
 - **claude** — `util/claude`, the client for Claude (Amazon Bedrock, Claude
   Platform on AWS or the Claude API), its prices, and the stand-in models that
   tests and walkthroughs use. It knows nothing of an assistant or a database.

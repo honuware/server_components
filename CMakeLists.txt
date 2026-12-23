@@ -141,6 +141,11 @@ include(${CMAKE_CURRENT_LIST_DIR}/cmake/honuware_layering.cmake)
 #                         test helper, service doubles); links platform + square
 #   honuware_tests      = the component test-case bag (every *_test.cpp); the
 #                         component CMakeLists add their tests into this target.
+#   honuware_video      = the video catalog (tables, access rules, share links,
+#                         routes); links platform. An app OPTS IN by linking it
+#                         and calling its functions (README, "Video").
+#   honuware_video_tests = that component's own test-case bag, linked only by a
+#                         test executable whose app uses video.
 honuware_add_component(NAME honuware_foundation)
 honuware_add_component(NAME honuware_data)
 honuware_add_component(NAME honuware_services)
@@ -154,6 +159,8 @@ honuware_add_component(NAME honuware_scheduler)
 honuware_add_component(NAME honuware_platform)
 honuware_add_component(NAME honuware_testing)
 honuware_add_component(NAME honuware_tests)
+honuware_add_component(NAME honuware_video)
+honuware_add_component(NAME honuware_video_tests)
 
 # The shared component CMakeLists register their *_test.cpp into
 # ${HONUWARE_TESTS_TARGET}. Set it BEFORE the component add_subdirectory() calls
@@ -163,6 +170,9 @@ honuware_add_component(NAME honuware_tests)
 # from the app test lib". (The app stops setting HONUWARE_TESTS_TARGET so it
 # inherits this value in our scope.)
 set(HONUWARE_TESTS_TARGET honuware_tests)
+# The opt-in video component's tests go to a bag of their own: honuware_tests
+# runs in every app, and an app without the video tables would fail them.
+set(HONUWARE_VIDEO_TESTS_TARGET honuware_video_tests)
 
 if(PROJECT_IS_TOP_LEVEL)
     # ===== STANDALONE-ONLY: Conan =========================================
@@ -233,6 +243,7 @@ add_subdirectory(components/claude)
 add_subdirectory(components/scheduler)
 add_subdirectory(components/platform)
 add_subdirectory(components/testing)
+add_subdirectory(components/video)
 
 # Two inter-component link edges lived APP-SIDE in knottyyoga (in src/CMakeLists.txt
 # and test/CMakeLists.txt), so they were never in the shared component CMakeLists
@@ -271,6 +282,11 @@ target_link_libraries(honuware_testing PUBLIC
 # job_scheduler / scheduler tests live in the bag but exercise the side-branch
 # engine target).
 target_link_libraries(honuware_tests PUBLIC honuware_testing honuware_scheduler)
+
+# The opt-in video catalog sits one layer above the platform, and its test bag is
+# linked the same way as honuware_tests.
+target_link_libraries(honuware_video PUBLIC honuware_platform)
+target_link_libraries(honuware_video_tests PUBLIC honuware_video honuware_testing)
 
 # Property-based tests (Better using Claude for Agentic development, 6d.1):
 # RapidCheck, whose RC_GTEST_PROP turns a property into a Google Test that runs
@@ -315,7 +331,7 @@ if(PROJECT_IS_TOP_LEVEL)
     if(WIN32)
         set_target_properties(honuware_test_runner PROPERTIES LINK_FLAGS "/PDB:honuware_test_runner.pdb")
     endif()
-    target_link_libraries(honuware_test_runner ${GTEST_LIB} honuware_testing honuware_tests)
+    target_link_libraries(honuware_test_runner ${GTEST_LIB} honuware_testing honuware_tests honuware_video_tests)
 
     # Copy the CA certificate bundle to the build output for SSL verification (the
     # Square/HTTP clients read it); keeps parity with the app build.

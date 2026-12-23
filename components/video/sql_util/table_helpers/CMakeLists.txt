@@ -1,0 +1,21 @@
+target_sources(honuware_video
+    PRIVATE
+    video_access_permissions.h
+    video_access_permissions.cpp
+    video_share_links.h
+    video_share_links.cpp
+    video_sources.h
+    video_sources.cpp
+    videos.h
+    videos.cpp
+)
+
+target_sources(${HONUWARE_VIDEO_TESTS_TARGET}
+    PUBLIC
+    video_access_permissions_test.cpp
+    video_share_links_test.cpp
+    video_sources_test.cpp
+    videos_test.cpp
+    video_table_test_support.h
+    video_table_test_support.cpp
+)

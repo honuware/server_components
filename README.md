@@ -33,7 +33,8 @@ honuware_foundation   util core (types, json_value, logging, thread_pool,
 `honuware_foundation` only — the platform layer deliberately may not link it;
 only a consuming app's payment logic does. `honuware_claude` (the client for
 Claude, Anthropic's model) is a side branch on `honuware_foundation` too, and the
-platform layer links it.
+platform layer links it. `honuware_video` (a video catalog) sits one layer above
+the platform and is opt-in: see [Video](#video).
 
 ## What is NOT here
 
@@ -541,9 +542,50 @@ consumers built so far). Each step names the seam it plugs into:
    your app endpoint TUs) and your `RegisterAppSecretDefaults`. Note the harness
    builds the schema from the `DatabaseInfo` but does **not** run your
    `create_database` seed — gate the seed itself with a live `--recreate_database`.
-8. **Co-dev loop.** Mirror `docker/` here + the app's docker client; build against
+8. **Optional components.** For a video catalog, see [Video](#video).
+9. **Co-dev loop.** Mirror `docker/` here + the app's docker client; build against
    a local honuware tree with `-DFETCHCONTENT_SOURCE_DIR_HONUWARE`, gate both
    suites with a test-count floor, then re-pin the SHA.
+
+## Video
+
+`honuware_video` is a video catalog: YouTube links and video files, who can watch
+each one, and links that share one. It sits one layer above `honuware_platform`
+and is **opt-in**: the framework never mentions it, and an app gets each part only
+by asking for it. To use it:
+
+1. **Link** `honuware_video`, and `honuware_video_tests` into your test program.
+   (`honuware_tests` runs in every app and has no video test in it.)
+2. **Schema.** Call `DbSchema::MakeVideoTables(databaseInfo)` after
+   `MakeFrameworkTables`.
+3. **Database.** In your `create_database`, after the framework's calls:
+   `CreateVideoTables`, `PopulateVideoSeedData` (the `manage_videos` permission,
+   which no role has until you grant it) and `PopulateVideoAdminMetadata`.
+4. **Migrations.** Put `Migration::BuildVideoMigrations()` in your
+   `BuildAllMigrations`, between the framework's stream and your own. Its
+   namespace is `honuware_video`, so it takes no number from either.
+5. **Routes.** Call `Endpoints::RegisterVideoEndpoints()` beside
+   `RegisterFrameworkEndpoints()`. The routes and their bodies are described in
+   `endpoints/watch_videos.h` and `endpoints/manage_videos.h`.
+6. **Permissions, if roles aren't the whole story.** A video can be open to the
+   holders of a permission. By default those are the permissions of the person's
+   roles. An app that grants some another way, a paid membership for example,
+   registers its own `Video::EffectivePermissionsProvider` with `SetService`.
+7. **Posters.** A video's poster is its photo in the framework's photo tables
+   (table name `videos`). To show posters to visitors, add `videos` to your
+   `PublicPhotoTables`, with a rule for which rows are public.
+
+Things to know:
+
+- `video_share_links` holds hashes of credentials. Like `password_reset_tokens`,
+  never register it for the admin tables. A link's token is in the answer that
+  creates it and nowhere else.
+- Wrong share-link tokens are counted per address in `login_attempts` (kind
+  `video_share_link`): 30 in 15 minutes, then 429. Two optional `config_secrets`
+  rows change that, named in `business_logic/video/share_link_gate.h`.
+- Deleting a person deletes the videos they own. Merging two accounts moves them.
+- The rules for a pasted address are `Util::ParseVideoAddress`, in the
+  foundation, for an app that wants them without the rest.
 
 ## License
 

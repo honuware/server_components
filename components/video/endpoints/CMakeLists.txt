@@ -1,0 +1,20 @@
+target_sources(honuware_video
+    PRIVATE
+    manage_videos.h
+    manage_videos.cpp
+    register_video_endpoints.h
+    register_video_endpoints.cpp
+    video_endpoint_helper.h
+    video_endpoint_helper.cpp
+    watch_videos.h
+    watch_videos.cpp
+)
+
+target_sources(${HONUWARE_VIDEO_TESTS_TARGET}
+    PUBLIC
+    manage_videos_test.cpp
+    video_route_census_rows_test.cpp
+    watch_videos_test.cpp
+    video_endpoint_test_support.h
+    video_endpoint_test_support.cpp
+)
