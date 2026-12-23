@@ -229,23 +229,17 @@ namespace ImageResize {
         }
 
         // The size a BMP declares. read_image_info stops at the header.
-        ImageDimensions ReadBmpDimensions(const std::vector<char>& srcImage) {
-            // GIL's reader checks neither of these: it takes bytes that aren't
-            // a BMP, and reads on past the end of a short file. The width and
-            // height end at byte 26.
-            constexpr size_t kSizeEnd = 26;
-            if (srcImage.size() < kSizeEnd || srcImage[0] != 'B' || srcImage[1] != 'M') {
-                throw std::runtime_error("Not a readable BMP: it has no BMP header");
-            }
+        template <typename FormatTag>
+        ImageDimensions ReadHeaderDimensions(
+            const std::vector<char>& srcImage, const FormatTag& formatTag) {
             ArraySource source(srcImage.data(), srcImage.size());
             ArrayStream inputStream(source);
-            const auto header =
-                boost::gil::read_image_info(inputStream, boost::gil::bmp_tag());
+            const auto header = boost::gil::read_image_info(inputStream, formatTag);
             const ImageDimensions dimensions{
                 static_cast<int>(header._info._width),
                 static_cast<int>(header._info._height) };
             if (dimensions.width < 1 || dimensions.height < 1) {
-                throw std::runtime_error("Not a readable BMP: its size is not valid");
+                throw std::runtime_error("Not a readable image: its size is not valid");
             }
             return dimensions;
         }
@@ -270,8 +264,16 @@ namespace ImageResize {
     ImageDimensions GetImageDimensions(
         const std::vector<char>& srcImage, ImageType imageType) {
         switch (imageType) {
-        case IMAGE_TYPE_BMP:
-            return ReadBmpDimensions(srcImage);
+        case IMAGE_TYPE_BMP: {
+            // GIL's reader checks neither of these: it takes bytes that aren't
+            // a BMP, and reads on past the end of a short file. The width and
+            // height end at byte 26.
+            constexpr size_t kSizeEnd = 26;
+            if (srcImage.size() < kSizeEnd || srcImage[0] != 'B' || srcImage[1] != 'M') {
+                throw std::runtime_error("Not a readable BMP: it has no BMP header");
+            }
+            return ReadHeaderDimensions(srcImage, boost::gil::bmp_tag());
+        }
         case IMAGE_TYPE_JPEG:
             return ReadJpegDimensions(srcImage);
         case IMAGE_TYPE_PNG:
