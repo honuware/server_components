@@ -10,6 +10,11 @@ target_sources(honuware_platform
     auth_cookies.cpp
     auth_helper.h
     auth_helper.cpp
+    # Security finding S3: changing a member's email address.
+    email_change_helper.h
+    email_change_helper.cpp
+    email_change_mail.h
+    email_change_mail.cpp
     # VAMP Phase 22: sign in with Google and Microsoft.
     external_login_linker.h
     external_login_linker.cpp
@@ -73,6 +78,8 @@ target_sources(${HONUWARE_TESTS_TARGET}
     PUBLIC
     auth_cookies_test.cpp
     auth_helper_test.cpp
+    email_change_helper_test.cpp
+    email_change_mail_test.cpp
     external_login_linker_test.cpp
     external_sign_in_helper_test.cpp
     form_encoding_test.cpp

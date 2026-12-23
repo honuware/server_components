@@ -1,8 +1,12 @@
 #include "set_user_info.h"
 
 #include "endpoints/endpoint_auth_helper.h"
+#include "business_logic/auth/email_change_helper.h"
 #include "business_logic/auth/person.h"
+#include "business_logic/auth/proxy_trust.h"
 #include "business_logic/auth/session.h"
+#include "db_schema/auth_events.h"
+#include "sql_util/table_helpers/auth_events.h"
 #include "util/error_response.h"
 #include "util/json_value.h"
 
@@ -46,7 +50,7 @@ public:
 
 void SetUserInfo(
     EndpointAuthHelper& endpointAuthHelper,
-    const crow::request&,
+    const crow::request& req,
     crow::response& resp,
     const Json::Value& message) {
     auto tp = endpointAuthHelper.GetTransactionProvider();
@@ -89,24 +93,82 @@ void SetUserInfo(
             const auto& obj = message.GetChildren();
 
             // Missing fields are NOT an error.
-            auto itEmail = obj.find("email");
-            if (itEmail != obj.end() && itEmail->second.Is<std::string>()) {
-                info.email = itEmail->second.Get<std::string>();
+            auto readString = [&](const char* field, std::string& out) {
+                auto it = obj.find(field);
+                if (it != obj.end() && it->second.Is<std::string>()) {
+                    out = it->second.Get<std::string>();
+                    return true;
+                }
+                return false;
+            };
+
+            // Security finding S3: a new address is never written here. With
+            // the current password, a confirmation link goes to it, and the
+            // account keeps its old address until the link is followed. The
+            // account's own address (as the account page always sends it) is
+            // no change and needs no password. A refused change changes
+            // nothing, the names included.
+            std::string newEmail;
+            bool emailChangePending = false;
+            // An empty email, like a missing one, is not a change.
+            if (readString("email", newEmail) && !newEmail.empty()) {
+                std::string currentPassword;
+                readString("current_password", currentPassword);
+                Auth::EmailChangeHelper emailChangeHelper(
+                    endpointAuthHelper.GetDatabaseHelper());
+                switch (emailChangeHelper.RequestChange(
+                        transaction,
+                        endpointAuthHelper.GetSecretsHelper(),
+                        endpointAuthHelper.GetMailHelper(),
+                        personId, currentPassword, newEmail)) {
+                case Auth::EmailChangeRequestOutcome::Unchanged:
+                    break;
+                case Auth::EmailChangeRequestOutcome::Mailed:
+                    emailChangePending = true;
+                    break;
+                case Auth::EmailChangeRequestOutcome::WrongPassword:
+                    resp = ErrorResponse::InvalidCredentials(
+                        "The current password you entered is incorrect");
+                    return;
+                case Auth::EmailChangeRequestOutcome::NoPassword:
+                    resp = ErrorResponse::ValidationError(
+                        "This account has no password. Set one with Forgot password, "
+                        "then change the email address.");
+                    return;
+                case Auth::EmailChangeRequestOutcome::InvalidAddress:
+                    resp = ErrorResponse::ValidationError(
+                        "That email address can't be used.");
+                    return;
+                case Auth::EmailChangeRequestOutcome::AddressTaken:
+                    resp = ErrorResponse::ValidationError(
+                        "Another account already uses that email address.");
+                    return;
+                }
             }
 
-            auto itFirst = obj.find("first_name");
-            if (itFirst != obj.end() && itFirst->second.Is<std::string>()) {
-                info.firstName = itFirst->second.Get<std::string>();
-            }
-
-            auto itLast = obj.find("last_name");
-            if (itLast != obj.end() && itLast->second.Is<std::string>()) {
-                info.lastName = itLast->second.Get<std::string>();
-            }
-
+            // UpdateInfo changes the names only.
+            info.email.clear();
+            readString("first_name", info.firstName);
+            readString("last_name", info.lastName);
             personHelper.UpdateInfo(transaction, email, info);
 
+            if (emailChangePending) {
+                TableHelpers::AuthEvents authEvents(
+                    endpointAuthHelper.GetDatabaseHelper());
+                authEvents.RecordEvent(transaction,
+                    DbSchema::kAuthEventsKindEmailChangeRequested,
+                    personId, Auth::ResolveClientIp(req),
+                    req.get_header_value("User-Agent"), /*detailJson=*/"");
+            }
+
+            // email_change: "pending" when a confirmation link went to the
+            // new address, "none" otherwise.
             resp = crow::response(200);
+            resp.set_header("Content-Type", "application/json");
+            resp.write(Json::Value(Json::JsonObject{
+                { "email_change", Json::Value(std::string(
+                    emailChangePending ? "pending" : "none")) },
+            }).ToString());
         });
     }
     catch (...) {

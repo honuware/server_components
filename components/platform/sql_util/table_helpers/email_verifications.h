@@ -68,6 +68,41 @@ public:
         std::string_view tokenHash,
         const TokenComparator& compareTokens);
 
+    // A change of email address (security finding S3). For a VERIFIED person
+    // this table's one row is their pending change, and its new_email is the
+    // address the confirmation link was mailed to (an activation row has
+    // none). The token hash is taken over the link's secret AND the new
+    // address, so the link can't be pointed at another one. A verified person
+    // has no activation row to collide with. Auth::EmailChangeHelper makes
+    // the hash and compares it; these only read and write the row, with the
+    // caller's expiry rather than the activation window.
+
+    // Stores the person's pending change to `newEmail`, deleting any row they
+    // already had first, so asking twice leaves only the second link working.
+    // Returns the new row's id.
+    int64_t ReplaceForPerson(
+        Transaction& transaction,
+        int64_t personId,
+        std::string_view newEmail,
+        std::string_view tokenHash,
+        int64_t expiresAtUs);
+
+    // The address the person's pending change is waiting on; "" when they
+    // have none, it has expired, or their row is an activation.
+    std::string GetPendingNewEmail(Transaction& transaction, int64_t personId);
+
+    // The person's row if it has not expired (token_hash included, for the
+    // caller to compare), locked FOR UPDATE until the transaction ends, so two
+    // presentations of one link can't both use it. Empty when there is no
+    // row or it has expired. Reading it counts nothing: the confirmation
+    // endpoint is public, and a count anyone could run up would let a
+    // stranger who knows the member's address spend their link.
+    KeyValueTable LockLiveForPerson(
+        Transaction& transaction,
+        int64_t personId);
+
+    void DeleteForPerson(Transaction& transaction, int64_t personId);
+
 private:
     int64_t LookupExpirationWindowMicros(Transaction& transaction) const;
     int LookupAttemptLimit(Transaction& transaction) const;

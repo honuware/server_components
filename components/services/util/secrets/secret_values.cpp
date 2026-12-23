@@ -79,6 +79,10 @@ inline constexpr std::string_view kWebsiteLoginLinkValue = "login/";
 // (AUTH_ROUTES.resetPasswordPath). Like verify, the SPA reads the email and
 // secret from the query string and POSTs them; the API never sees a GET.
 inline constexpr std::string_view kWebsitePasswordResetLinkValue = "reset-password";
+// Security finding S3: the route the email-change confirmation link opens. The
+// SPA reads the current address, the new one and the secret from the query
+// string and POSTs them to /api/confirm_email_change.
+inline constexpr std::string_view kWebsiteEmailChangeLinkValue = "confirm-email-change";
 
 // Auth related values
 // This value is a week in microseconds
@@ -188,6 +192,7 @@ void FillInSecretsStringView(std::function<void(std::string_view, std::string_vi
     addSecret(kWebsiteApiLinkPrefix, kWebsiteApiLinkPrefixValue);
     addSecret(kWebsiteActivationLink, kWebsiteActivationLinkValue);
     addSecret(kWebsitePasswordResetLink, kWebsitePasswordResetLinkValue);
+    addSecret(kWebsiteEmailChangeLink, kWebsiteEmailChangeLinkValue);
     addSecret(kSiteLogoUrl, kSiteLogoUrlValue);
     addSecret(kSiteFaviconUrl, kSiteFaviconUrlValue);
     addSecret(kSiteHeroImageUrl, kSiteHeroImageUrlValue);

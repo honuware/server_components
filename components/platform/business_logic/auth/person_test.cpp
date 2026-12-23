@@ -129,7 +129,9 @@ TEST(PersonHelperTest, VerifyPersonEmailBasic) {
         KeyValueTable kvVerify = emailVerifications.GetEmailVerificationInfoByEmail(
             transaction, info.email);
 
-        ASSERT_EQ(kvVerify.size(), 5);
+        // Six columns, new_email among them (empty: this is an activation).
+        ASSERT_EQ(kvVerify.size(), 6);
+        EXPECT_EQ(kvVerify[std::string(DbSchema::kEmailVerificationsNewEmail)], "");
         ASSERT_EQ(kvVerify[std::string(DbSchema::kEmailVerificationsPersonId)], std::to_string(id));
 
         helper.VerifyPersonEmail(transaction, secrets, info.email, encodedSecret);
@@ -148,6 +150,38 @@ TEST(PersonHelperTest, VerifyPersonEmailBasic) {
         catch (std::runtime_error& e) {
             ASSERT_EQ(std::string(e.what()), "EmailVerifications::GetEmailVerificationInfoByEmail - verification not found");
         }
+        });
+}
+
+// Security finding S3: a verified account's email_verifications row is a
+// pending change of address. An activation attempt against the account is
+// refused before it can spend one of that link's tries.
+TEST(PersonHelperTest, VerifyPersonEmailOnAVerifiedAccountLeavesItsPendingChangeAlone) {
+    TestDatabaseUtil testDb;
+    testDb.RunInTransaction("VerifyPersonEmailVerifiedAccount", [&](Transaction& transaction) {
+        auto secrets = Secrets::Test::MakeTestSecretsHelper();
+        PersonHelper helper = MakePersonHelper(transaction, testDb.GetDatabaseHelper());
+        PersonInfo info{ "verified-already@example.com", "first", "last" };
+        helper.CreateFullyValidatedUser(transaction, info, "Pass123!");
+        TableHelpers::People people(testDb.GetDatabaseHelper());
+        const int64_t id = std::stoll(
+            people.LookupPersonByEmail(transaction, info.email).at(std::string(DbSchema::kPeopleId)));
+        TableHelpers::EmailVerifications emailVerifications(testDb.GetDatabaseHelper(), secrets);
+        const int64_t farFuture = std::stoll(
+            transaction.RunSqlStatementReturningOneValue("SELECT now_us()")) + 3600LL * 1000000LL;
+        emailVerifications.ReplaceForPerson(
+            transaction, id, "pending@example.org", "pending-change-hash", farFuture);
+
+        AuthHelper auth;
+        const std::string someSecret = auth.Base64Encode(auth.RandomBytes(64));
+        EXPECT_THROW(helper.VerifyPersonEmail(transaction, secrets, info.email, someSecret),
+                     std::runtime_error);
+
+        KeyValueTable row = emailVerifications.LockLiveForPerson(transaction, id);
+        ASSERT_FALSE(row.empty()) << "the activation attempt left the pending change alone";
+        EXPECT_EQ(row.at(std::string(DbSchema::kEmailVerificationsTokenHash)),
+                  "pending-change-hash");
+        EXPECT_TRUE(helper.IsPerson(transaction, info.email));
         });
 }
 
@@ -994,6 +1028,33 @@ TEST(PersonHelperTest, UpdateInfoBasic) {
         ASSERT_TRUE(helper.LookupPerson(transaction, info.email, out, id));
         EXPECT_EQ(out.firstName, "UpdatedFirst");
         EXPECT_EQ(out.lastName, "UpdatedLast");
+        });
+}
+
+// Security finding S3: UpdateInfo used to write the email too, so any unused
+// address went straight onto a verified account. Only EmailChangeHelper may
+// change it now.
+TEST(PersonHelperTest, UpdateInfoNeverChangesTheEmail) {
+    TestDatabaseUtil testDb;
+    testDb.RunInTransaction("UpdateInfoNeverChangesTheEmail", [&](Transaction& transaction) {
+        PersonHelper helper = MakePersonHelper(transaction, testDb.GetDatabaseHelper());
+
+        PersonInfo info{ "updkeep@example.com", "Up", "Keep" };
+        helper.CreateFullyValidatedUser(transaction, info, "pw");
+        PersonInfo changes{ "someone-else@example.com", "NewFirst", "" };
+        ASSERT_TRUE(helper.UpdateInfo(transaction, info.email, changes));
+
+        PersonInfo out;
+        int64_t id = -1;
+        ASSERT_TRUE(helper.LookupPerson(transaction, info.email, out, id));
+        EXPECT_EQ(out.email, "updkeep@example.com");
+        EXPECT_EQ(out.firstName, "NewFirst");
+        EXPECT_EQ(out.lastName, "Keep");
+        EXPECT_FALSE(helper.IsPerson(transaction, "someone-else@example.com"));
+
+        // An email alone is nothing to update.
+        PersonInfo emailOnly{ "someone-else@example.com", "", "" };
+        EXPECT_FALSE(helper.UpdateInfo(transaction, info.email, emailOnly));
         });
 }
 

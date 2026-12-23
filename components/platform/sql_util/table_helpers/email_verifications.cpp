@@ -20,6 +20,19 @@ constexpr const char* kSelectExpiredSql =
 constexpr const char* kSelectAttemptsOverSql =
     "SELECT id FROM email_verifications "
     "WHERE attempts > $1 ORDER BY id ASC";
+
+// FOR UPDATE: a second presentation of the same link waits for the first to
+// commit, then finds the row gone.
+constexpr const char* kLockLiveForPersonSql =
+    "SELECT id, person_id, new_email, token_hash, expires_at, attempts "
+    "FROM email_verifications "
+    "WHERE person_id = $1 "
+    "  AND expires_at > now_us() "
+    "FOR UPDATE";
+
+constexpr const char* kSelectPendingNewEmailSql =
+    "SELECT COALESCE(new_email, '') AS new_email FROM email_verifications "
+    "WHERE person_id = $1 AND expires_at > now_us()";
 } // namespace
 
 EmailVerifications::EmailVerifications(
@@ -276,6 +289,62 @@ bool EmailVerifications::DoEmailVerification(
     }
 
     return false;
+}
+
+int64_t EmailVerifications::ReplaceForPerson(
+    Transaction& transaction,
+    int64_t personId,
+    std::string_view newEmail,
+    std::string_view tokenHash,
+    int64_t expiresAtUs) {
+    DeleteForPerson(transaction, personId);
+    KeyValueTable kv = {
+        { std::string(DbSchema::kEmailVerificationsPersonId), StringFromInt(personId) },
+        { std::string(DbSchema::kEmailVerificationsNewEmail), std::string(newEmail) },
+        { std::string(DbSchema::kEmailVerificationsTokenHash), std::string(tokenHash) },
+        { std::string(DbSchema::kEmailVerificationsExpiresAt), StringFromInt(expiresAtUs) }
+    };
+    return DbCrud::AddRowToTableFetchInt64PrimaryKey(
+        transaction,
+        databaseHelper_,
+        DbSchema::kEmailVerificationsTable,
+        kv);
+}
+
+KeyValueTable EmailVerifications::LockLiveForPerson(
+    Transaction& transaction,
+    int64_t personId) {
+    KeyValueTableArray rows = transaction.RunSqlStatementReturningKeyValueTableArray(
+        kLockLiveForPersonSql,
+        StringFromInt(personId));
+    if (rows.empty()) {
+        return {};
+    }
+    return rows[0];
+}
+
+std::string EmailVerifications::GetPendingNewEmail(
+    Transaction& transaction,
+    int64_t personId) {
+    KeyValueTableArray rows = transaction.RunSqlStatementReturningKeyValueTableArray(
+        kSelectPendingNewEmailSql,
+        StringFromInt(personId));
+    if (rows.empty()) {
+        return {};
+    }
+    auto it = rows[0].find("new_email");
+    return (it == rows[0].end()) ? std::string() : it->second;
+}
+
+void EmailVerifications::DeleteForPerson(
+    Transaction& transaction,
+    int64_t personId) {
+    DbCrud::DeleteRow(
+        transaction,
+        databaseHelper_,
+        DbSchema::kEmailVerificationsTable,
+        DbSchema::kEmailVerificationsPersonId,
+        StringFromInt(personId));
 }
 
 } // namespace TableHelpers
