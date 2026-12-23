@@ -82,6 +82,7 @@ const RouteCensus::MatrixRowRegistrar g_liveMatrixRows({
     Row("POST", "/api/live_view_signal", kViewAccess, kViewKey),
     Row("GET", "/api/live_view_signals", kViewAccess, kViewKey),
     Row("GET", "/api/live_view_connection_settings", kViewAccess, kViewKey),
+    Row("POST", "/api/admin/cleanup_live_signals", kAdminAccess),
 });
 
 }  // namespace
@@ -100,11 +101,12 @@ TEST(LiveRouteCensusRowsTest, EveryRowIsARegisteredRoute) {
         }
         int rows = 0;
         for (const RouteCensus::MatrixRow& row : RouteCensus::MatrixRows()) {
-            if (row.rule.rfind("/api/live_", 0) == 0 || row.rule == "/api/manage_live_sessions") {
+            if (row.rule.rfind("/api/live_", 0) == 0 || row.rule == "/api/manage_live_sessions"
+                || row.rule == "/api/admin/cleanup_live_signals") {
                 ++rows;
                 EXPECT_EQ(served.count(row.method + " " + row.rule), 1u) << row.method << " " << row.rule;
             }
         }
-        EXPECT_EQ(rows, 26);
+        EXPECT_EQ(rows, 27);
     });
 }

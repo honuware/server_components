@@ -167,6 +167,26 @@ TEST(LiveSignalServiceTest, OldMessagesGoAtTheNextRead) {
     });
 }
 
+TEST(LiveSignalServiceTest, TheJobDeletesOldMessagesWithNoRead) {
+    TestDatabaseUtil testDb;
+    testDb.RunInTransaction("SignalServiceJob", [&](Transaction& transaction) {
+        Mailbox box(transaction, testDb);
+        {
+            ScopedTestClock clock(transaction, kStart);
+            box.Send(transaction, box.ana, "guest", "host", "old");
+        }
+        {
+            ScopedTestClock clock(transaction, kStart + LiveSignalService::kCleanupAgeUs - 60LL * 1000000);
+            EXPECT_EQ(box.service.DeleteOld(transaction), 0);
+        }
+        // Two runs a minute apart still come before the ten minutes are up.
+        static_assert(LiveSignalService::kCleanupAgeUs + 120LL * 1000000 <= LiveSignalService::kMaxAgeUs);
+        ScopedTestClock clock(transaction, kStart + LiveSignalService::kCleanupAgeUs + 1000000);
+        EXPECT_EQ(box.service.DeleteOld(transaction), 1);
+        EXPECT_EQ(CountRows(transaction, "live_signals"), 0);
+    });
+}
+
 TEST(LiveSignalServiceTest, ThreeHundredAMinuteAndThreeHundredWaiting) {
     TestDatabaseUtil testDb;
     testDb.RunInTransaction("SignalServiceLimits", [&](Transaction& transaction) {

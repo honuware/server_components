@@ -46,6 +46,9 @@ public:
     static constexpr int64_t kMaxPerMinute = 300;
     static constexpr int64_t kMaxWaiting = 300;
     static constexpr int64_t kMaxAgeUs = 10LL * 60 * 1000000;
+    // What the scheduled job deletes. Younger than kMaxAgeUs, so that a job run every
+    // minute has cleared each message by then, even when one run is missed.
+    static constexpr int64_t kCleanupAgeUs = 8LL * 60 * 1000000;
     // Messages in one answer; the reader asks again after the last one's ID.
     static constexpr int64_t kMaxPerRead = 100;
 
@@ -72,6 +75,11 @@ public:
     // or there's none.
     std::optional<std::vector<SignalRecord>> ReadForHost(
         Transaction& transaction, int64_t sessionId, int64_t afterId);
+
+    // For the scheduled job: deletes the messages over kCleanupAgeUs old, in every
+    // session, and returns how many. Send and the reads clear old ones too, but only
+    // when somebody uses the mailbox.
+    int64_t DeleteOld(Transaction& transaction);
 
 private:
     // The guest, when they're with the host in a session that isn't over.

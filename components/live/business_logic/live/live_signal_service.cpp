@@ -163,4 +163,8 @@ std::optional<std::vector<SignalRecord>> LiveSignalService::ReadForHost(
     return Read(transaction, sessionId, std::nullopt, kSignalPartyHost, afterId);
 }
 
+int64_t LiveSignalService::DeleteOld(Transaction& transaction) {
+    return TableHelpers::LiveSignals(databaseHelper_).DeleteOlderThan(transaction, kCleanupAgeUs);
+}
+
 }  // namespace Live

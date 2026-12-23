@@ -58,9 +58,12 @@ void LiveSignals::DeleteForSession(Transaction& transaction, int64_t sessionId) 
         "DELETE FROM live_signals WHERE live_session_id = $1::bigint", StringFromInt(sessionId));
 }
 
-void LiveSignals::DeleteOlderThan(Transaction& transaction, int64_t ageUs) {
-    transaction.RunSqlStatement(
-        "DELETE FROM live_signals WHERE created_at <= now_us() - $1::bigint", StringFromInt(ageUs));
+int64_t LiveSignals::DeleteOlderThan(Transaction& transaction, int64_t ageUs) {
+    return std::stoll(transaction.RunSqlStatementReturningOneValue(
+        "WITH deleted AS (DELETE FROM live_signals WHERE id IN ("
+        "SELECT id FROM live_signals WHERE created_at <= now_us() - $1::bigint "
+        "FOR UPDATE SKIP LOCKED) RETURNING 1) SELECT count(*) FROM deleted",
+        StringFromInt(ageUs)));
 }
 
 LiveGuestViewKeys::LiveGuestViewKeys(DatabaseHelper databaseHelper)

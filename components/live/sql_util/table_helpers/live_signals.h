@@ -30,7 +30,9 @@ public:
         std::string_view oneParty, std::string_view otherParty);
     void DeleteForParticipant(Transaction& transaction, int64_t participantId);
     void DeleteForSession(Transaction& transaction, int64_t sessionId);
-    void DeleteOlderThan(Transaction& transaction, int64_t ageUs);
+    // Returns how many went. Never waits: one that somebody else is deleting is
+    // left to them.
+    int64_t DeleteOlderThan(Transaction& transaction, int64_t ageUs);
 
 private:
     DatabaseHelper databaseHelper_;

@@ -110,8 +110,9 @@ TEST(LiveSignalsTableTest, AnOldMessageIsNotReadAndIsCleanedUp) {
         box.Add(transaction, box.ana, "guest", "host", "new");
         EXPECT_THAT(box.Bodies(transaction, std::nullopt, "host"), ElementsAre("new"));
         EXPECT_EQ(CountRows(transaction, "live_signals"), 2);
-        box.signals.DeleteOlderThan(transaction, kTenMinutes);
+        EXPECT_EQ(box.signals.DeleteOlderThan(transaction, kTenMinutes), 1);
         EXPECT_EQ(CountRows(transaction, "live_signals"), 1);
+        EXPECT_EQ(box.signals.DeleteOlderThan(transaction, kTenMinutes), 0);
     });
 }
 

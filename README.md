@@ -615,6 +615,11 @@ do all that [Video](#video) asks, and then:
    `RegisterVideoEndpoints()`. The routes and their bodies are described in
    `endpoints/live_sessions.h`, `endpoints/live_participation.h` and
    `endpoints/live_signals.h`.
+6. **Scheduled job.** Have your scheduler `POST /api/admin/cleanup_live_signals` every
+   minute, with the account that runs the framework's jobs (it needs
+   `run_scheduled_jobs`). It deletes the mailbox's messages, which hold guests' network
+   addresses, before they are 10 minutes old. Without it, what a guest leaves behind by
+   just closing the page stays until somebody next uses the mailbox.
 
 Everything a site can set is an optional `config_secrets` row, read at each request
 (`business_logic/live/live_settings.h`):
