@@ -17,14 +17,27 @@ namespace {
 
 constexpr std::string_view kInvalidLink = "reset link is invalid or expired";
 
+// False, with a 400 in resp, when the body isn't JSON. Caught on its own, as
+// HandlePost answers 500 for everything else.
+bool ParseBody(const crow::request& req, crow::response& resp, Json::Value& message) {
+    try {
+        message = Json::Value::FromText(req.body);
+        return true;
+    }
+    catch (const std::exception&) {
+        resp = ErrorResponse::BadRequest("The body is not valid JSON.");
+        return false;
+    }
+}
+
 void HandlePost(WebApp* webApp, const crow::request& req, crow::response& resp) {
     try {
         EndpointAuthHelper endpointAuthHelper(*webApp, req, resp);
         endpointAuthHelper.Initialize();
         if (req.body.empty()) {
             resp = ErrorResponse::BadRequest("Request body required");
-        } else {
-            ResetPassword(endpointAuthHelper, req, resp, Json::Value::FromText(req.body));
+        } else if (Json::Value message; ParseBody(req, resp, message)) {
+            ResetPassword(endpointAuthHelper, req, resp, message);
         }
     }
     catch (std::exception& e) {

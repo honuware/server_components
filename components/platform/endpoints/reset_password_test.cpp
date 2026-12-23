@@ -240,5 +240,18 @@ TEST(ResetPasswordTest, MissingFieldsAre400) {
     });
 }
 
+TEST(ResetPasswordTest, ABodyThatIsNotJsonIs400) {
+    TestDatabaseUtil testDb;
+    testDb.RunInTransaction("ResetNotJson", [&](Transaction& transaction) {
+        EndpointTestHelper endpointHelper(transaction, testDb);
+        for (const char* body : {"{", "not json"}) {
+            SCOPED_TRACE(body);
+            crow::response resp = Post(endpointHelper, "/api/reset_password", body);
+            EXPECT_EQ(resp.code, 400);
+            EXPECT_EQ(Detail(resp), "The body is not valid JSON.");
+        }
+    });
+}
+
 }  // namespace
 }  // namespace Endpoints

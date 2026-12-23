@@ -12,7 +12,8 @@ namespace Endpoints {
 // account (Auth::PasswordResetHelper::RequestReset). The answer is ALWAYS 200
 // with the same empty body, account or not, and the mail is sent from the
 // ThreadPool so the response time doesn't tell either. Too many requests for
-// one address or from one IP get the generic 429.
+// one address or from one IP get the generic 429. A body that is not JSON is a
+// 400, answered before this is called.
 void ForgotPassword(
     EndpointAuthHelper& endpointAuthHelper,
     const crow::request& req,

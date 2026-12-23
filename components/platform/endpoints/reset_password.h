@@ -13,7 +13,8 @@ namespace Endpoints {
 // posts here (the secret never travels in an API URL). 200 when the password
 // was set; otherwise ONE generic 400, "reset link is invalid or expired",
 // whatever was wrong with the link. Failures are capped per IP, as /api/verify
-// does, with the generic 429.
+// does, with the generic 429. A body that is not JSON is a 400, answered
+// before this is called.
 void ResetPassword(
     EndpointAuthHelper& endpointAuthHelper,
     const crow::request& req,
