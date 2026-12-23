@@ -83,6 +83,53 @@ TEST(ChapterEndpointTest, NobodyGetsTheChaptersOfAVideoTheyMayNotWatch) {
     });
 }
 
+// A share link opens the video, and its chapters with it, for as long as it works.
+TEST(ChapterEndpointTest, AShareLinkBringsTheChaptersWhileItWorks) {
+    ServerConfigScope scope;
+    TestDatabaseUtil testDb;
+    testDb.RunInTransaction("ChapterShared", [&](Transaction& transaction) {
+        EndpointTestHelper endpointHelper(transaction, testDb);
+        const int64_t manager = SignInAsManager(endpointHelper, transaction, "shared-manager@example.com");
+        const int64_t video = AddPlayableVideo(transaction, testDb, manager, "Shared", "link");
+        ASSERT_EQ(Post(endpointHelper, "/api/video_chapters_save", SaveBody(video,
+            R"([{"start_ms":0,"title":"First part"},{"start_ms":9000,"title":"Second part"}])")).code, 200);
+        const crow::response link = Post(endpointHelper, "/api/video_share_link_create",
+            R"({"video_id":)" + std::to_string(video) + R"(,"expires_in_days":0})");
+        ASSERT_EQ(link.code, 200) << link.body;
+        const std::string token = Parse(link)["token"].Get<std::string>();
+        const std::string linkId = std::to_string(Parse(link)["id"].Get<int64_t>());
+
+        SignOut(endpointHelper);
+        const auto open = [&](const std::string& withToken) {
+            return Post(endpointHelper, "/api/video_by_share", R"({"token":")" + withToken + "\"}");
+        };
+        const auto expectNothing = [&](const std::string& withToken) {
+            const crow::response refused = open(withToken);
+            EXPECT_EQ(refused.code, 404);
+            EXPECT_THAT(refused.body, Not(HasSubstr("part")));
+        };
+        const crow::response shared = open(token);
+        ASSERT_EQ(shared.code, 200) << shared.body;
+        const Json::Value chapters = Parse(shared)["chapters"];
+        ASSERT_EQ(chapters.GetArray().size(), 2u);
+        EXPECT_EQ(chapters[0].ToString(),
+            R"({"icon":null,"kind":null,"kind_id":null,"start_ms":0,"title":"First part"})");
+        EXPECT_EQ(chapters[1]["title"].Get<std::string>(), "Second part");
+        // The link alone opens it: the video's own address still doesn't.
+        EXPECT_EQ(Get(endpointHelper, VideoUrl(video)).code, 404);
+        expectNothing(token + "x");
+
+        // A private video isn't opened by its links.
+        transaction.RunSqlStatement("UPDATE videos SET visibility = 'private'");
+        expectNothing(token);
+        transaction.RunSqlStatement("UPDATE videos SET visibility = 'link'");
+        EXPECT_EQ(open(token).code, 200);
+        transaction.RunSqlStatement(
+            "UPDATE video_share_links SET revoked_at = now_us() WHERE id = $1::bigint", linkId);
+        expectNothing(token);
+    });
+}
+
 TEST(ChapterEndpointTest, WhatIsWrongAnswers400And404) {
     ServerConfigScope scope;
     TestDatabaseUtil testDb;
