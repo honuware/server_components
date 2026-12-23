@@ -15,10 +15,13 @@
 #include "business_logic/assistant/visitor/assistant_visitor_cookie.h"
 #include "business_logic/auth/cookie_manager_test_util.h"
 #include "business_logic/auth/server_config.h"
+#include "db_schema/roles.h"
 #include "endpoints/assistant_service.h"
 #include "endpoints/endpoint_auth_helper.h"
 #include "endpoints/endpoint_test_helper.h"
 #include "endpoints/visitor_assistant_service.h"
+#include "sql_util/table_helpers/role_assignments.h"
+#include "sql_util/table_helpers/roles.h"
 #include "test/src/util/database_test_helper.h"
 #include "util/claude/claude_stand_in.h"
 #include "util/json_value.h"
@@ -96,8 +99,8 @@ struct Reply {
 
 // A site with the helpdesk on for visitors, and a browser nobody is signed in on.
 struct Site {
-    Site(Transaction& transaction, TestDatabaseUtil& database, bool install)
-        : txn(transaction), helper(transaction, database) {
+    Site(Transaction& transaction, TestDatabaseUtil& testDb, bool install)
+        : txn(transaction), database(testDb.GetDatabaseHelper()), helper(transaction, testDb) {
         Set(Secrets::kAssistantEnabledForVisitors, "true");
         Claude::ClaudeConfig config;
         config.source = Claude::Source::StandIn;
@@ -165,6 +168,7 @@ struct Site {
 
     Transaction& txn;
     std::shared_ptr<Claude::ScriptedClaude> claude = std::make_shared<Claude::ScriptedClaude>();
+    DatabaseHelper database;
     EndpointTestHelper helper;
     std::string address = "203.0.113.9";
     // Set, each request comes as CloudFront sends on one whose sender wrote an
@@ -546,6 +550,37 @@ TEST(AssistantVisitorEndpointTest, TheVisitorsTotalRestsVisitorsAndMembersCarryO
         const Reply member = site.Send(crow::HTTPMethod::Get, "/api/assistant/status");
         EXPECT_TRUE(member.json["limit"].IsNull()) << member.body;
         EXPECT_GT(member.json["messages_left"].Get<int64_t>(), 0);
+    });
+}
+
+TEST(AssistantVisitorEndpointTest, AVisitorAtTheirMonthlyLimitIsOnTheUsagePage) {
+    WithSite("VisitorUsagePage", [](Site& site) {
+        site.Set(Secrets::kAssistantMonthlyMessagesVisitor, "1");
+        site.GotIt();
+        const std::string conversation = site.Start();
+        site.claude->QueueText("Hello.");
+        ASSERT_EQ(site.Say(conversation, "Hi").code, 200);
+        EXPECT_EQ(site.Say(conversation, "Again").json["limit"].Get<std::string>(), "person_month");
+
+        const int64_t admin = site.helper.SignInAsNewPerson(site.txn, "admin@example.com");
+        TableHelpers::RoleAssignments(site.database).AddRoleAssignment(site.txn, admin,
+            std::stoll(TableHelpers::Roles(site.database)
+                .GetRole(site.txn, DbSchema::kRoleNameAdmin).at("id")));
+        const Reply usage = site.Send(crow::HTTPMethod::Get, "/api/assistant/usage");
+        ASSERT_EQ(usage.code, 200) << usage.body;
+        int lines = 0;
+        for (const Json::Value& group : usage.json["groups"].GetArray()) {
+            const bool visitors = group["tier"].Get<std::string>() == "visitor";
+            if (visitors) {
+                ++lines;
+                EXPECT_EQ(group["messages"].Get<int64_t>(), 1);
+                EXPECT_EQ(group["monthly_messages"].Get<int64_t>(), 1);
+                EXPECT_EQ(group["people_at_monthly_limit"].Get<int64_t>(), 1);
+            } else if (!group["people_at_monthly_limit"].IsNull()) {
+                EXPECT_EQ(group["people_at_monthly_limit"].Get<int64_t>(), 0);
+            }
+        }
+        EXPECT_EQ(lines, 1);
     });
 }
 

@@ -2,6 +2,7 @@
 
 #include <string>
 
+#include "db_schema/assistant_tables.h"
 #include "util/types.h"
 
 namespace TableHelpers {
@@ -17,6 +18,11 @@ constexpr std::string_view kSqlCountPeopleAtLimit =
     "(ARRAY_AGG(tier ORDER BY day_date_us DESC, id DESC))[1] AS tier "
     "FROM assistant_person_usage_daily WHERE day_date_us >= $1 GROUP BY person_id) AS sent "
     "WHERE tier = $2 AND messages >= $3::bigint";
+
+constexpr std::string_view kSqlCountVisitorsAtLimit =
+    "SELECT COUNT(*) FROM ("
+    "SELECT 1 FROM assistant_visitor_usage_daily WHERE counted_by = $1 AND day_date_us >= $2 "
+    "GROUP BY counted_key HAVING SUM(messages) >= $3::bigint) AS sent";
 
 constexpr std::string_view kSqlFlagged =
     "SELECT c.id, c.tier, c.created_us, c.last_message_us, COUNT(*) AS flags "
@@ -56,6 +62,11 @@ KeyValueTableArray AssistantReads::GetUsageSince(
 
 int64_t AssistantReads::CountPeopleAtLimit(
     Transaction& transaction, int64_t monthDateUs, std::string_view tier, int64_t limit) const {
+    if (tier == DbSchema::kAssistantTierVisitor) {
+        return std::stoll(transaction.RunSqlStatementReturningOneValue(
+            kSqlCountVisitorsAtLimit, DbSchema::kAssistantVisitorUsageDailyByBrowser,
+            StringFromInt(monthDateUs), StringFromInt(limit)));
+    }
     return std::stoll(transaction.RunSqlStatementReturningOneValue(
         kSqlCountPeopleAtLimit, StringFromInt(monthDateUs), tier, StringFromInt(limit)));
 }

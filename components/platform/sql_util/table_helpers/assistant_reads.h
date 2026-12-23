@@ -25,7 +25,8 @@ public:
 
     // How many people have sent at least `limit` messages since `monthDateUs`.
     // Someone who sent as two tiers counts once, all their messages together (as
-    // their limit counts them), in the tier they sent as last.
+    // their limit counts them), in the tier they sent as last. A visitor is a
+    // browser; one held only by their network's limit isn't counted.
     int64_t CountPeopleAtLimit(
         Transaction& transaction, int64_t monthDateUs, std::string_view tier, int64_t limit) const;
 

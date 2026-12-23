@@ -10,6 +10,7 @@
 #include "sql_util/table_helpers/assistant_messages.h"
 #include "sql_util/table_helpers/assistant_person_usage_daily.h"
 #include "sql_util/table_helpers/assistant_usage_monthly.h"
+#include "sql_util/table_helpers/assistant_visitor_usage_daily.h"
 #include "test/src/util/database_test_helper.h"
 
 namespace TableHelpers {
@@ -47,6 +48,30 @@ TEST(AssistantReadsTableTest, SomeoneAtTheirLimitCountsOnceInTheTierTheySentAsLa
         EXPECT_EQ(reads.CountPeopleAtLimit(transaction, 100, "staff", 3), 0);
         EXPECT_EQ(reads.CountPeopleAtLimit(transaction, 100, "member", 1), 1);
         EXPECT_EQ(reads.CountPeopleAtLimit(transaction, 100, "member", 2), 0);
+    });
+}
+
+TEST(AssistantReadsTableTest, VisitorsAtTheirLimitAreCountedByTheirBrowser) {
+    TestDatabaseUtil testDb;
+    testDb.RunInTransaction("AssistantReadsVisitorLimit", [&](Transaction& transaction) {
+        AssistantVisitorUsageDaily daily(testDb.GetDatabaseHelper());
+        const auto send = [&](std::string_view browser, int64_t dayDateUs) {
+            daily.AddMessage(
+                transaction, DbSchema::kAssistantVisitorUsageDailyByBrowser, browser, dayDateUs);
+            daily.AddMessage(
+                transaction, DbSchema::kAssistantVisitorUsageDailyByAddress, "network", dayDateUs);
+        };
+        send("a", 100);
+        send("a", 200);
+        send("b", 50);  // last month
+        send("b", 200);
+
+        const AssistantReads reads;
+        EXPECT_EQ(reads.CountPeopleAtLimit(transaction, 100, "visitor", 1), 2);
+        EXPECT_EQ(reads.CountPeopleAtLimit(transaction, 100, "visitor", 2), 1);
+        EXPECT_EQ(reads.CountPeopleAtLimit(transaction, 100, "visitor", 3), 0)
+            << "their network's messages aren't a visitor's";
+        EXPECT_EQ(reads.CountPeopleAtLimit(transaction, 100, "member", 1), 0);
     });
 }
 
