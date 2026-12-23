@@ -8,6 +8,7 @@
 #include <gmock/gmock.h>
 #include <gtest/gtest.h>
 
+#include "business_logic/assistant/assistant_tier.h"
 #include "business_logic/assistant/engine/assistant_engine_test_util.h"
 #include "business_logic/assistant/engine/assistant_prompt.h"
 #include "business_logic/assistant/engine/assistant_worker_pool.h"
@@ -270,6 +271,29 @@ TEST(PlatformRequestToolTest, SomeoneWhoIsntStaffAnyMoreCantConfirm) {
             "DELETE FROM role_assignments WHERE person_id = $1", StringFromInt(site.person));
         EXPECT_EQ(site.Confirm(asked)["answered_card"]["status"].Get<std::string>(), "failed");
         EXPECT_TRUE(site.Requests().empty());
+    });
+}
+
+// Visitors can't write to the helpdesk yet, so they are asked about directly.
+TEST(PlatformRequestToolTest, NeitherVisitorsNorMembersGetAnythingMore) {
+    TestDatabaseUtil testDb;
+    testDb.RunInTransaction("PlatformToolVisitors", [&](Transaction& transaction) {
+        const AssistantParts plain = SiteParts();
+        const AssistantParts parts = WithPlatformRequests(SiteParts());
+        const auto secrets = Secrets::Test::MakeTestSecretsHelper();
+        const Assistant::AssistantContextProvider::Studio studio{
+            transaction, testDb.GetDatabaseHelper(), *secrets};
+        for (Assistant::Tier tier : Assistant::kTiers) {
+            Assistant::AssistantPerson person;
+            person.tier = tier;
+            const bool more = tier == Assistant::Tier::Staff || tier == Assistant::Tier::Admin;
+            EXPECT_EQ(parts.tools->MakeTools(transaction, nullptr, person).size(),
+                plain.tools->MakeTools(transaction, nullptr, person).size() + (more ? 1 : 0))
+                << Assistant::TierName(tier);
+            EXPECT_EQ(parts.context->KnowledgeText(studio, person)
+                    == plain.context->KnowledgeText(studio, person), !more)
+                << Assistant::TierName(tier);
+        }
     });
 }
 
