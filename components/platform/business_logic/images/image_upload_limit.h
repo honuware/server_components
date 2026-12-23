@@ -40,4 +40,22 @@ std::string ValidateImageUploadLimit(int64_t bytes);
 void SaveImageUploadLimit(
     Transaction& transaction, const Secrets::SecretsHelperPtr& secrets, int64_t bytes);
 
+// The most pixels (width x height) an uploaded image may have, as the
+// `image_max_source_pixels` secret's seeded default (secret_values.cpp).
+// ImageHelper refuses an upload over it before decoding it.
+inline constexpr int64_t kImagePixelLimitDefault = 65'000'000;
+
+// The most a decoded pixel takes (RGBA), so decoding an accepted image takes at
+// most this many bytes for each pixel of the limit. An image whose decoder holds
+// more than its pixels (ImageDimensions::extraDecodeBytes) reaches the limit
+// sooner: one more pixel is counted for every 4 bytes of it. A progressive JPEG
+// counts 2.5 times its pixels, or 1.75 times with the usual chroma subsampling.
+inline constexpr int64_t kImagePixelLimitBytesPerPixel = 4;
+
+// The stored pixel limit, or the default when it's unset (a database made
+// before the secret has no row for it), isn't a positive whole number, or
+// there is no secrets helper to ask.
+int64_t LoadImagePixelLimit(
+    Transaction& transaction, const Secrets::SecretsHelperPtr& secrets);
+
 }  // namespace Images

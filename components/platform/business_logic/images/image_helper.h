@@ -143,11 +143,18 @@ private:
 
     void CascadeDeleteSourcePhoto(
         Transaction& transaction, int64_t sourcePhotoId);
-    PhotoData EnforceMaxDimensions(
+    // The photo to store for an uploaded raster image: the bytes as they came,
+    // or a smaller copy when it's wider than maxWidth or taller than maxHeight.
+    // An image of more than maxPixels is refused from its header, before
+    // anything is decoded or allocated for it: nothing is returned, and
+    // errorMessage says why. Throws when the file can't be read as an image.
+    static std::optional<PhotoData> EnforceMaxDimensions(
         const std::vector<char>& imageBytes,
         std::string_view imageType,
         int maxWidth,
-        int maxHeight);
+        int maxHeight,
+        int64_t maxPixels,
+        std::string& errorMessage);
     static int ImageTypeFromString(std::string_view type);
 
 };

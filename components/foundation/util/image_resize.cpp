@@ -14,9 +14,17 @@
 
 #include <algorithm>
 #include <cmath>
+#include <csetjmp>
+#include <cstdint>
+#include <cstdio>
 #include <cstring>
+#include <limits>
 #include <stdexcept>
 #include <string>
+
+// After <cstdio>, whose types they use without including it.
+#include <jerror.h>
+#include <jpeglib.h>
 
 namespace ImageResize {
 
@@ -113,6 +121,129 @@ namespace ImageResize {
             }
         }
 
+        // The size a PNG declares, from its first 24 bytes: the signature, then
+        // the IHDR chunk's length and name, then the width and the height, each
+        // four bytes with the highest first. IHDR is always the first chunk.
+        //
+        // Not asked of libpng, which refuses a side over a million pixels with
+        // an error instead of saying what the size is. The caller has to know
+        // it, to tell a person their image is too large.
+        ImageDimensions ReadPngDimensions(const std::vector<char>& srcImage) {
+            constexpr unsigned char kStart[] = {
+                0x89, 'P', 'N', 'G', '\r', '\n', 0x1a, '\n', 0, 0, 0, 13, 'I', 'H', 'D', 'R' };
+            constexpr size_t kWidthOffset = sizeof(kStart);
+            constexpr size_t kHeightOffset = kWidthOffset + 4;
+            if (srcImage.size() < kHeightOffset + 4
+                || std::memcmp(srcImage.data(), kStart, sizeof(kStart)) != 0) {
+                throw std::runtime_error("Not a readable PNG: it has no PNG header");
+            }
+            const auto readSide = [&](size_t offset) {
+                uint32_t side = 0;
+                for (size_t i = 0; i < 4; ++i) {
+                    side = (side << 8) | static_cast<unsigned char>(srcImage[offset + i]);
+                }
+                // The PNG format allows no side of 0, or over 2^31 - 1.
+                if (side == 0
+                    || side > static_cast<uint32_t>(std::numeric_limits<int32_t>::max())) {
+                    throw std::runtime_error("Not a readable PNG: its size is not valid");
+                }
+                return static_cast<int>(side);
+            };
+            return { readSide(kWidthOffset), readSide(kHeightOffset) };
+        }
+
+        static_assert(kMaxJpegSide == JPEG_MAX_DIMENSION);
+
+        // libjpeg reports an error by calling error_exit, which must not return.
+        // A C++ exception can't be thrown through its C code, so this jumps back
+        // to the caller, as libjpeg's own example does.
+        struct JpegErrors {
+            jpeg_error_mgr base;   // first, as libjpeg only knows of this part
+            std::jmp_buf jump;
+            char message[JMSG_LENGTH_MAX];
+        };
+
+        void JumpOnJpegError(j_common_ptr jpeg) {
+            auto* errors = reinterpret_cast<JpegErrors*>(jpeg->err);
+            jpeg->err->format_message(jpeg, errors->message);
+            std::longjmp(errors->jump, 1);
+        }
+
+        void IgnoreJpegWarning(j_common_ptr) {}
+
+        // What libjpeg allocates for the coefficients of a JPEG whose header it has
+        // read: nothing when all of it comes in one scan, or every colour's whole
+        // blocks, rounded up to its sampling factors (jdcoefct.c). Counted in
+        // blocks, not pixels, because a file can choose blocks of one pixel, each
+        // still taking the memory of 64.
+        int64_t JpegCoefficientBytes(const jpeg_decompress_struct& jpeg) {
+            if (!jpeg_has_multiple_scans(const_cast<jpeg_decompress_struct*>(&jpeg))) {
+                return 0;
+            }
+            const auto roundUp = [](int64_t blocks, int factor) {
+                return (blocks + factor - 1) / factor * factor;
+            };
+            int64_t blocks = 0;
+            for (int i = 0; i < jpeg.num_components; ++i) {
+                const jpeg_component_info& colour = jpeg.comp_info[i];
+                blocks += roundUp(colour.width_in_blocks, colour.h_samp_factor)
+                    * roundUp(colour.height_in_blocks, colour.v_samp_factor);
+            }
+            return blocks * static_cast<int64_t>(sizeof(JBLOCK));
+        }
+
+        // The size a JPEG declares. jpeg_read_header stops where the pixels start.
+        //
+        // Not asked of GIL's read_image_info: libjpeg refuses a side over
+        // kMaxJpegSide with an error, and GIL passes on only that there was one.
+        // libjpeg has read the size by then, and the caller has to know it, to
+        // tell a person their image is too large. The size is libjpeg's own
+        // reading of the file, so it is always the one the decoder would use.
+        ImageDimensions ReadJpegDimensions(const std::vector<char>& srcImage) {
+            // Nothing with a destructor may be made between setjmp and the last
+            // libjpeg call: the jump would skip it.
+            jpeg_decompress_struct jpeg;
+            std::memset(&jpeg, 0, sizeof(jpeg));
+            JpegErrors errors;
+            jpeg.err = jpeg_std_error(&errors.base);
+            errors.base.error_exit = JumpOnJpegError;
+            errors.base.output_message = IgnoreJpegWarning;
+            if (setjmp(errors.jump)) {
+                const ImageDimensions declared{
+                    static_cast<int>(jpeg.image_width), static_cast<int>(jpeg.image_height), 0 };
+                jpeg_destroy_decompress(&jpeg);
+                if (errors.base.msg_code == JERR_IMAGE_TOO_BIG) {
+                    return declared;
+                }
+                throw std::runtime_error(std::string("Not a readable JPEG: ") + errors.message);
+            }
+            jpeg_create_decompress(&jpeg);
+            jpeg_mem_src(
+                &jpeg, reinterpret_cast<const unsigned char*>(srcImage.data()), srcImage.size());
+            jpeg_read_header(&jpeg, TRUE);
+            const ImageDimensions dimensions{
+                static_cast<int>(jpeg.image_width), static_cast<int>(jpeg.image_height),
+                JpegCoefficientBytes(jpeg) };
+            jpeg_destroy_decompress(&jpeg);
+            return dimensions;
+        }
+
+        // The size a BMP declares. read_image_info stops at the header.
+        template <typename FormatTag>
+        ImageDimensions ReadHeaderDimensions(
+            const std::vector<char>& srcImage, const FormatTag& formatTag) {
+            ArraySource source(srcImage.data(), srcImage.size());
+            ArrayStream inputStream(source);
+            const auto header = boost::gil::read_image_info(inputStream, formatTag);
+            const ImageDimensions dimensions{
+                static_cast<int>(header._info._width),
+                static_cast<int>(header._info._height) };
+            if (dimensions.width < 1 || dimensions.height < 1) {
+                throw std::runtime_error("Not a readable image: its size is not valid");
+            }
+            return dimensions;
+        }
+
         template <typename Device, typename View>
         void WriteView(Device& device, View& view, ImageType imageType) {
             switch (imageType) {
@@ -132,12 +263,30 @@ namespace ImageResize {
 
     ImageDimensions GetImageDimensions(
         const std::vector<char>& srcImage, ImageType imageType) {
+        switch (imageType) {
+        case IMAGE_TYPE_BMP: {
+            // GIL's reader checks neither of these: it takes bytes that aren't
+            // a BMP, and reads on past the end of a short file. The width and
+            // height end at byte 26.
+            constexpr size_t kSizeEnd = 26;
+            if (srcImage.size() < kSizeEnd || srcImage[0] != 'B' || srcImage[1] != 'M') {
+                throw std::runtime_error("Not a readable BMP: it has no BMP header");
+            }
+            return ReadHeaderDimensions(srcImage, boost::gil::bmp_tag());
+        }
+        case IMAGE_TYPE_JPEG:
+            return ReadJpegDimensions(srcImage);
+        case IMAGE_TYPE_PNG:
+            return ReadPngDimensions(srcImage);
+        }
+        throw std::invalid_argument("Unknown image type");
+    }
+
+    void RequireDecodableImage(const std::vector<char>& srcImage, ImageType imageType) {
         boost::gil::rgb8_image_t img;
         ArraySource source(srcImage.data(), srcImage.size());
         ArrayStream inputStream(source);
         ReadImage(inputStream, img, imageType);
-        return { static_cast<int>(img.width()),
-                 static_cast<int>(img.height()) };
     }
 
     std::vector<char> ResizeImage(

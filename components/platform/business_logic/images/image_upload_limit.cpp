@@ -7,18 +7,36 @@
 #include "util/secrets/secret_keys.h"
 
 namespace Images {
+namespace {
+
+// `stored` as a number, or `defaultValue` when it isn't a positive whole one.
+int64_t PositiveNumberOr(const std::string& stored, int64_t defaultValue) {
+    int64_t number = 0;
+    const char* end = stored.data() + stored.size();
+    const auto [stop, error] = std::from_chars(stored.data(), end, number);
+    if (error != std::errc() || stop != end || number <= 0) {
+        return defaultValue;
+    }
+    return number;
+}
+
+}  // namespace
 
 int64_t LoadImageUploadLimit(
     Transaction& transaction, const Secrets::SecretsHelperPtr& secrets) {
-    const std::string stored =
-        secrets->LookupSecret(transaction, Secrets::kImageMaxUploadBytes);
-    int64_t bytes = 0;
-    const char* end = stored.data() + stored.size();
-    const auto [stop, error] = std::from_chars(stored.data(), end, bytes);
-    if (error != std::errc() || stop != end || bytes <= 0) {
-        return kImageUploadLimitDefaultBytes;
+    return PositiveNumberOr(
+        secrets->LookupSecret(transaction, Secrets::kImageMaxUploadBytes),
+        kImageUploadLimitDefaultBytes);
+}
+
+int64_t LoadImagePixelLimit(
+    Transaction& transaction, const Secrets::SecretsHelperPtr& secrets) {
+    if (!secrets) {
+        return kImagePixelLimitDefault;
     }
-    return bytes;
+    return PositiveNumberOr(
+        secrets->LookupSecret(transaction, Secrets::kImageMaxSourcePixels),
+        kImagePixelLimitDefault);
 }
 
 std::string ValidateImageUploadLimit(int64_t bytes) {

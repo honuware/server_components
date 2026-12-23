@@ -1,9 +1,13 @@
 #include "image_helper.h"
 
+#include <algorithm>
+#include <cstdint>
 #include <iomanip>
 #include <sstream>
 #include <stdexcept>
+#include <utility>
 
+#include "business_logic/images/image_upload_limit.h"
 #include "db_schema/photos.h"
 #include "sql_util/database_access/bytea.h"
 #include "util/secrets/secret_keys.h"
@@ -25,6 +29,10 @@ std::string ByteaHexEncode(const std::vector<char>& bytes) {
 std::vector<char> ByteaHexDecode(const std::string& hex) {
     return SqlUtil::ByteaHexDecodeToVector(hex);
 }
+
+constexpr std::string_view kTooManyPixelsMessage =
+    "This image is too large: {width} by {height} pixels. "
+    "Please upload a smaller copy of it.";
 
 }  // namespace
 
@@ -137,19 +145,41 @@ bool ImageHelper::IsSvgDocument(std::string_view bytes) {
     return isXmlWhitespace(next) || next == '>' || next == '/';
 }
 
-PhotoData ImageHelper::EnforceMaxDimensions(
+std::optional<PhotoData> ImageHelper::EnforceMaxDimensions(
     const std::vector<char>& imageBytes,
     std::string_view imageType,
     int maxWidth,
-    int maxHeight) {
-    int imageTypeEnum = ImageTypeFromString(imageType);
-    auto dims = ImageResize::GetImageDimensions(
-        imageBytes, static_cast<ImageResize::ImageType>(imageTypeEnum));
+    int maxHeight,
+    int64_t maxPixels,
+    std::string& errorMessage) {
+    const auto imageTypeEnum =
+        static_cast<ImageResize::ImageType>(ImageTypeFromString(imageType));
+    const auto dims = ImageResize::GetImageDimensions(imageBytes, imageTypeEnum);
+
+    // Before anything below decodes the file. The upload's size in bytes is no
+    // guide: 110 KB of PNG can declare 30000 x 30000 blank pixels, 2.7 GB once
+    // decoded. A JPEG with a side the decoder doesn't take is too large however
+    // few pixels it has.
+    const bool overJpegSide = imageTypeEnum == ImageResize::IMAGE_TYPE_JPEG
+        && std::max(dims.width, dims.height) > ImageResize::kMaxJpegSide;
+    // The limit allows for a pixel's own bytes; whatever else the decoder has to
+    // hold counts as the pixels it would have been.
+    const int64_t pixels = static_cast<int64_t>(dims.width) * dims.height
+        + dims.extraDecodeBytes / kImagePixelLimitBytesPerPixel;
+    if (overJpegSide || pixels > maxPixels) {
+        errorMessage = FormatString(kTooManyPixelsMessage, {
+            {"width", std::to_string(dims.width)},
+            {"height", std::to_string(dims.height)}});
+        return std::nullopt;
+    }
 
     PhotoData result;
     result.type = std::string(imageType);
 
     if (dims.width <= maxWidth && dims.height <= maxHeight) {
+        // The header was fine, but the pixels after it may be cut off or
+        // damaged, and those bytes are about to be stored as they came.
+        ImageResize::RequireDecodableImage(imageBytes, imageTypeEnum);
         result.bytes = imageBytes;
         result.width = dims.width;
         result.height = dims.height;
@@ -162,8 +192,7 @@ PhotoData ImageHelper::EnforceMaxDimensions(
         inputRect, boundingRect);
 
     result.bytes = ImageResize::ResizeImage(
-        imageBytes, clipped.width, clipped.height,
-        static_cast<ImageResize::ImageType>(imageTypeEnum));
+        imageBytes, clipped.width, clipped.height, imageTypeEnum);
     result.width = clipped.width;
     result.height = clipped.height;
     return result;
@@ -241,8 +270,13 @@ UploadResult ImageHelper::UploadAndAssociatePhoto(
         photo.width = 0;
         photo.height = 0;
     } else {
-        photo = EnforceMaxDimensions(
-            imageBytes, imageType, maxWidth, maxHeight);
+        std::optional<PhotoData> accepted = EnforceMaxDimensions(
+            imageBytes, imageType, maxWidth, maxHeight,
+            LoadImagePixelLimit(transaction, secretsHelper_), result.errorMessage);
+        if (!accepted) {
+            return result;
+        }
+        photo = std::move(*accepted);
     }
 
     // If item already has a photo, delete the old one

@@ -194,6 +194,11 @@ inline constexpr std::string_view kFkPickerPreloadThreshold = "fk_picker_preload
 // Image configuration
 inline constexpr std::string_view kImageMaxSourceWidth = "image_max_source_width";
 inline constexpr std::string_view kImageMaxSourceHeight = "image_max_source_height";
+// The most pixels (width x height) an uploaded image may have. One with more is
+// refused from its header, before anything decodes it; one with fewer that is
+// over the width or height above is shrunk to fit. Each one allows the decoder
+// 4 bytes, so a progressive JPEG, which takes more, is refused at fewer pixels.
+inline constexpr std::string_view kImageMaxSourcePixels = "image_max_source_pixels";
 inline constexpr std::string_view kImageMaxUploadBytes = "image_max_upload_bytes";
 inline constexpr std::string_view kImageMaxPublicScaledWidth = "image_max_public_scaled_width";
 inline constexpr std::string_view kImageMaxPublicScaledHeight = "image_max_public_scaled_height";
