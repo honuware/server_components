@@ -32,6 +32,13 @@ constexpr const char* kTestClockEnvVar = "HONUWARE_TEST_CLOCK";
 // clock's offset when one is running.
 int64_t NowUs();
 
+// Microseconds since the Unix epoch on the machine's own clock, never moved by
+// the test clock. Only for talking to a service that checks the time against
+// its own: AWS refuses a request signed minutes away from now, and gives
+// credentials that expire in real time. Everything the studio decides uses
+// NowUs().
+int64_t SystemClockUs();
+
 // How far the test clock is from the system clock, in microseconds. 0 when no
 // test clock runs.
 int64_t TestClockOffsetUs();

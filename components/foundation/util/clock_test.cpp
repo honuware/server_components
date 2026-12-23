@@ -179,5 +179,14 @@ TEST(ClockTest, SetTestClockOffsetUsMovesNowAndZeroStopsIt) {
     EXPECT_GE(NowUs(), system);
 }
 
+TEST(ClockTest, SystemClockUsIgnoresTheTestClock) {
+    TestClockScope scope;
+    SetTestClockOffsetUs(90LL * 86400 * kSecondUs);
+    const int64_t before = SystemNowUs();
+    const int64_t read = SystemClockUs();
+    EXPECT_GE(read, before);
+    EXPECT_LE(read, SystemNowUs());
+}
+
 }  // namespace
 }  // namespace Util

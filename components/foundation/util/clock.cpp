@@ -14,11 +14,6 @@ namespace {
 
 std::atomic<int64_t> g_testClockOffsetUs{0};
 
-int64_t SystemNowUs() {
-    return std::chrono::duration_cast<std::chrono::microseconds>(
-        std::chrono::system_clock::now().time_since_epoch()).count();
-}
-
 bool IsDigit(char c) {
     return c >= '0' && c <= '9';
 }
@@ -53,8 +48,13 @@ const char* TestClockValue() {
 
 }  // namespace
 
+int64_t SystemClockUs() {
+    return std::chrono::duration_cast<std::chrono::microseconds>(
+        std::chrono::system_clock::now().time_since_epoch()).count();
+}
+
 int64_t NowUs() {
-    return SystemNowUs() + g_testClockOffsetUs.load();
+    return SystemClockUs() + g_testClockOffsetUs.load();
 }
 
 int64_t TestClockOffsetUs() {
@@ -146,7 +146,7 @@ bool StartClockFromEnvironment() {
             "such as 2027-03-14T09:59:00Z or 2027-03-14T01:59:00-08:00, not '"
             + value + "'");
     }
-    g_testClockOffsetUs.store(*startUs - SystemNowUs());
+    g_testClockOffsetUs.store(*startUs - SystemClockUs());
     return true;
 }
 
