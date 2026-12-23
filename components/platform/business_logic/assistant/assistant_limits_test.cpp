@@ -506,6 +506,44 @@ TEST(AssistantLimitsTest, ABudgetAndAGroupTotalBothSetBelowWhatIsUsedEachTellThe
     });
 }
 
+TEST(AssistantLimitsTest, AMessageTurnedAwayBeforeItsTurnTellsTheAdminsOnceAndCountsNothing) {
+    TestDatabaseUtil testDb;
+    testDb.RunInTransaction("LimitsCheckMessage", [&](Transaction& transaction) {
+        ScopedTestClock clock(transaction, kNoon);
+        AssistantSettings settings = RoomySettings();
+        const Person person = AddPerson(transaction, testDb, "a");
+        AssistantLimits before = MakeLimits(testDb, settings);
+        Send(transaction, before, Tier::Member, person);
+        Send(transaction, before, Tier::Member, person);
+        Spend(transaction, before, person, 1900);
+        const TurnDecision allowed = before.CheckMessage(transaction, Tier::Member, person.id);
+        EXPECT_TRUE(allowed.Allowed());
+        EXPECT_EQ(allowed.messagesLeft, 997);
+        EXPECT_THAT(Alerts(transaction, testDb), IsEmpty());
+
+        settings.monthlyBudgetCents = 1500;
+        AssistantLimits lessBudget = MakeLimits(testDb, settings);
+        for (int i = 0; i < 2; ++i) {
+            EXPECT_EQ(lessBudget.CheckMessage(transaction, Tier::Member, person.id).limit, Limit::Budget);
+            EXPECT_THAT(Alerts(transaction, testDb),
+                ElementsAre(HasSubstr("budget of 15.00 USD is used up")));
+        }
+
+        settings.monthlyBudgetCents = 2500;
+        settings.For(Tier::Member).groupMonthlyMessages = 2;
+        AssistantLimits lessForMembers = MakeLimits(testDb, settings);
+        for (int i = 0; i < 2; ++i) {
+            EXPECT_EQ(lessForMembers.CheckMessage(transaction, Tier::Member, person.id).limit,
+                Limit::GroupMonth);
+            EXPECT_THAT(Alerts(transaction, testDb), UnorderedElementsAre(
+                HasSubstr("budget of 15.00 USD is used up"),
+                HasSubstr("members have sent this month's 2 messages")));
+        }
+        EXPECT_EQ(TableHelpers::AssistantUsageMonthly(testDb.GetDatabaseHelper())
+                      .GetMessages(transaction, At("2026-12-01T00:00:00Z"), "member"), 2);
+    });
+}
+
 TEST(AssistantLimitsTest, AModelCallIsAddedToTheConversationAndTheMonth) {
     TestDatabaseUtil testDb;
     testDb.RunInTransaction("LimitsModelCall", [&](Transaction& transaction) {
