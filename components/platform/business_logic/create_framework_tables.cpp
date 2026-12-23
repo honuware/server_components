@@ -18,6 +18,7 @@
 #include "db_schema/admin_table_permissions.h"
 #include "db_schema/admin_top_level_tables.h"
 #include "db_schema/allowed_tables.h"
+#include "db_schema/assistant_tables.h"
 #include "db_schema/auth_events.h"
 #include "db_schema/config_secrets.h"
 #include "db_schema/device_tokens.h"
@@ -127,6 +128,14 @@ const std::vector<std::string_view>& FrameworkTableCreationOrder() {
         DbSchema::kAuthEventsTable,
         DbSchema::kWorkItemsTable,
         DbSchema::kPersonMergesTable,
+        DbSchema::kAssistantConversationsTable,
+        DbSchema::kAssistantPromptSnapshotsTable,
+        DbSchema::kAssistantMessagesTable,
+        DbSchema::kAssistantActionsTable,
+        DbSchema::kAssistantUsageMonthlyTable,
+        DbSchema::kAssistantToolUsageMonthlyTable,
+        DbSchema::kAssistantPersonUsageDailyTable,
+        DbSchema::kAssistantNoticeAcknowledgementsTable,
     };
     return tables;
 }
@@ -136,11 +145,12 @@ void CreateFrameworkTables(
     for (std::string_view tableName : FrameworkTableCreationOrder()) {
         DbOps::DropIfExistsAndCreateTable(transaction, databaseInfo, tableName);
     }
-    // Indexes AFTER their tables — all three targets are created above, so the
+    // Indexes AFTER their tables — every target is created above, so the
     // interleaving the previous version used is not required.
     DbSchema::CreatePermissionImplicationsIndexes(transaction);
     DbSchema::CreateLoginAttemptsIndexes(transaction);
     DbSchema::CreateAuthEventsIndexes(transaction);
+    DbSchema::CreateAssistantIndexes(transaction);
 }
 
 void PopulateFrameworkTables(

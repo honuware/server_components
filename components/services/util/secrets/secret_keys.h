@@ -197,6 +197,42 @@ inline constexpr std::string_view kImageMaxPublicScaledHeight = "image_max_publi
 inline constexpr std::string_view kScaledPhotoReaperIntervalUs = "scaled_photo_reaper_interval_us";
 inline constexpr std::string_view kScaledPhotoMaxAgeUs = "scaled_photo_max_age_us";
 
+// Helpdesk Phase 2: the studio's settings for the assistant. Read them through
+// Assistant::LoadAssistantSettings (business_logic/assistant/assistant_settings.h),
+// which checks each and says what each may hold; which model it talks to is the
+// deployment's choice, in the environment (Claude::ClaudeConfig).
+//
+// Who may use it: a switch per group, "true" or "false".
+inline constexpr std::string_view kAssistantEnabledForAdmins = "assistant_enabled_for_admins";
+inline constexpr std::string_view kAssistantEnabledForStaff = "assistant_enabled_for_staff";
+inline constexpr std::string_view kAssistantEnabledForMembers = "assistant_enabled_for_members";
+inline constexpr std::string_view kAssistantEnabledForVisitors = "assistant_enabled_for_visitors";
+// The most the studio's model calls may cost in a month, in US cents.
+inline constexpr std::string_view kAssistantMonthlyBudgetCents = "assistant_monthly_budget_cents";
+// Messages one person may send in a studio day.
+inline constexpr std::string_view kAssistantDailyMessagesVisitor = "assistant_daily_messages_visitor";
+inline constexpr std::string_view kAssistantDailyMessagesMember = "assistant_daily_messages_member";
+inline constexpr std::string_view kAssistantDailyMessagesStaff = "assistant_daily_messages_staff";
+inline constexpr std::string_view kAssistantDailyMessagesAdmin = "assistant_daily_messages_admin";
+// Messages one person may send in a studio month. Empty: no limit.
+inline constexpr std::string_view kAssistantMonthlyMessagesVisitor = "assistant_monthly_messages_visitor";
+inline constexpr std::string_view kAssistantMonthlyMessagesMember = "assistant_monthly_messages_member";
+inline constexpr std::string_view kAssistantMonthlyMessagesStaff = "assistant_monthly_messages_staff";
+inline constexpr std::string_view kAssistantMonthlyMessagesAdmin = "assistant_monthly_messages_admin";
+// Messages the whole group may send in a studio month. Empty: no limit.
+inline constexpr std::string_view kAssistantGroupMonthlyMessagesVisitor = "assistant_group_monthly_messages_visitor";
+inline constexpr std::string_view kAssistantGroupMonthlyMessagesMember = "assistant_group_monthly_messages_member";
+inline constexpr std::string_view kAssistantGroupMonthlyMessagesStaff = "assistant_group_monthly_messages_staff";
+inline constexpr std::string_view kAssistantGroupMonthlyMessagesAdmin = "assistant_group_monthly_messages_admin";
+// Days a conversation is kept after its last message.
+inline constexpr std::string_view kAssistantRetentionDays = "assistant_retention_days";
+// What the panel calls it.
+inline constexpr std::string_view kAssistantDisplayName = "assistant_display_name";
+// What the studio wants it to know: parking, what to bring, who to ask.
+inline constexpr std::string_view kAssistantStudioNotes = "assistant_studio_notes";
+// Whether admins may read a conversation someone gave a thumbs-down.
+inline constexpr std::string_view kAssistantShareFlagged = "assistant_share_flagged";
+
 // NOTE: yoga-studio DOMAIN keys (Square, subscription, scheduling, class
 // check-in, provider/time-off/shift, facility buffers, non-member margin) moved
 // to business_logic/app_secret_keys.h (Phase 1.3) so this framework header stays

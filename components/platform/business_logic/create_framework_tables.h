@@ -17,8 +17,8 @@
 // account, etc.).
 
 // Creates the honuware framework tables (the MakeFrameworkTables set) in FK order,
-// plus the three framework indexes (permission_implications, login_attempts,
-// auth_events). `databaseInfo` must carry the framework table definitions (a
+// plus the framework indexes (permission_implications, login_attempts,
+// auth_events, the assistant's). `databaseInfo` must carry the framework table definitions (a
 // composed framework++app DatabaseInfo works — only the framework subset is
 // created here). Mirrors the framework subset of an app's CreateTables.
 void CreateFrameworkTables(

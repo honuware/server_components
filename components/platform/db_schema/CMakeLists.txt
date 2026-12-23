@@ -29,6 +29,8 @@ target_sources(honuware_platform
     admin_table_display_template.cpp
     allowed_tables.h
     allowed_tables.cpp
+    assistant_tables.h
+    assistant_tables.cpp
     auth_events.h
     auth_events.cpp
     device_tokens.h
@@ -81,6 +83,7 @@ target_sources(honuware_platform
 
 target_sources(${HONUWARE_TESTS_TARGET}
     PUBLIC
+    assistant_tables_test.cpp
     device_tokens_test.cpp
     email_verifications_test.cpp
     external_login_codes_test.cpp

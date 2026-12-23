@@ -504,7 +504,7 @@ consumers built so far). Each step names the seam it plugs into:
 3. **Bootstrap the database.** In your `create_database`, call
    `CreateFrameworkTables(transaction, databaseInfo)` then
    `PopulateFrameworkTables(transaction, databaseHelper, databaseInfo)` (the
-   framework half — 32 tables + their indexes, and the framework seed: base
+   framework half — every framework table + their indexes, and the framework seed: base
    Administrator/User roles, `admin_portal`/`staff_access`/`run_scheduled_jobs`
    permissions + grants,
    framework `config_secrets` defaults, `permission_implications` allow-list,

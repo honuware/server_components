@@ -13,6 +13,7 @@
 #include "admin_table_permissions.h"
 #include "admin_top_level_tables.h"
 #include "allowed_tables.h"
+#include "assistant_tables.h"
 #include "auth_events.h"
 // Phase 3.1: config_secrets moved to honuware_services
 // (components/services/db_schema/); reach it via the prefixed path, resolved
@@ -123,6 +124,9 @@ namespace DbSchema {
 		// VAMP parity Phase 12: the audit of one person merged into another
 		// (PersonMergeHelper). No foreign keys, by design.
 		MakePersonMergesTable(databaseInfo);
+
+		// Helpdesk Phase 2: the assistant's conversations, usage and limits.
+		MakeAssistantTables(databaseInfo);
 	}
 
 }  // namespace DbSchema

@@ -34,6 +34,20 @@ TEST(SecretsHelperTest, ExternalSignInIsOffAndShipsNoCredentials) {
     }
 }
 
+// Helpdesk Phase 2: a new site's assistant is off for everyone and has a
+// budget, so it costs nothing until the studio turns it on.
+TEST(SecretsHelperTest, TheAssistantIsOffForEveryoneAndHasABudget) {
+    auto secrets = Secrets::Test::MakeTestSecretsHelper();
+    for (std::string_view key : {
+             Secrets::kAssistantEnabledForAdmins,
+             Secrets::kAssistantEnabledForStaff,
+             Secrets::kAssistantEnabledForMembers,
+             Secrets::kAssistantEnabledForVisitors }) {
+        EXPECT_EQ(secrets->LookupSecretTest(key), "false") << key;
+    }
+    EXPECT_EQ(secrets->LookupSecretTest(Secrets::kAssistantMonthlyBudgetCents), "2500");
+}
+
 TEST(SecretsHelperTest, LookupSecretBasic) {
     TestDatabaseUtil testDatabaseUtil;
     testDatabaseUtil.RunInTransaction("SecretsHelperTest.LookupSecretBasic", [&](Transaction& transaction) {

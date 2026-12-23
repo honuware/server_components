@@ -1,11 +1,14 @@
 #include "framework_migrations.h"
 
+#include <set>
 #include <string>
 #include <string_view>
 #include <utility>
 
 #include "db_schema/admin_column_data_info.h"
 #include "db_schema/admin_column_redactions.h"
+#include "db_schema/assistant_tables.h"
+#include "db_schema/config_secrets.h"
 #include "db_schema/device_tokens.h"
 #include "db_schema/make_framework_tables.h"
 #include "db_schema/external_login_codes.h"
@@ -23,6 +26,7 @@
 #include "sql_util/database_access/database_metadata.h"
 #include "sql_util/database_access/db_and_table_operations.h"
 #include "sql_util/schema/database_info.h"
+#include "util/secrets/secret_values.h"
 
 namespace Migration {
 
@@ -327,6 +331,46 @@ std::vector<Migration> BuildFrameworkMigrations() {
                         transaction, databaseInfo,
                         DbSchema::kExternalLoginCodesTable);
                 }
+            },
+        },
+        // Helpdesk Phase 2: the assistant's conversations, usage and limits. A
+        // new database gets the tables from CreateFrameworkTables; this brings
+        // them to one installed before they existed. Each is skipped when
+        // present, as 0009's are, and the indexes are IF NOT EXISTS.
+        //
+        // It also gives that database the settings' defaults, which a new one
+        // gets from its seed. For most settings a missing row reads as the
+        // default anyway, but an empty monthly limit means "no limit", and a
+        // missing row reads as empty: without this, members and visitors would
+        // have no monthly limit. A setting that has a row keeps it.
+        Migration{
+            NamespacedMigrationId(kFrameworkMigrationNamespace,
+                                  "0010_assistant"),
+            [](Transaction& transaction) {
+                std::set<std::string> present;
+                for (const std::string& table : DbMeta::ListTables(transaction)) {
+                    present.insert(table);
+                }
+                DbSchema::DatabaseInfo databaseInfo("");
+                DbSchema::MakeFrameworkTables(databaseInfo);
+                for (std::string_view table : DbSchema::AssistantTables()) {
+                    if (present.count(std::string(table)) == 0) {
+                        DbOps::CreateTable(transaction, databaseInfo, table);
+                    }
+                }
+                DbSchema::CreateAssistantIndexes(transaction);
+
+                const std::string secrets(DbSchema::kConfigSecretsTable);
+                const std::string name(DbSchema::kConfigSecretsName);
+                const std::string sql =
+                    "INSERT INTO " + secrets + " (" + name + ", "
+                    + std::string(DbSchema::kConfigSecretsValue) + ")"
+                    + " SELECT $1::varchar, $2::varchar WHERE NOT EXISTS (SELECT 1 FROM "
+                    + secrets + " WHERE " + name + " = $1)";
+                Secrets::Values::FillInAssistantSecrets(
+                    [&](std::string_view key, std::string_view value) {
+                        transaction.RunSqlStatement(sql, std::string(key), std::string(value));
+                    });
             },
         },
     };

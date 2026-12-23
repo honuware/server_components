@@ -9,6 +9,7 @@
 #include <gtest/gtest.h>
 
 #include "db_schema/admin_column_data_info.h"
+#include "db_schema/assistant_tables.h"
 #include "db_schema/device_tokens.h"
 #include "db_schema/make_framework_tables.h"
 #include "db_schema/external_login_codes.h"
@@ -383,6 +384,39 @@ TEST(CreateFrameworkTablesTest, PersonMergesIsBuiltAndKeptOutOfTheAdminLists) {
                         table),
                     "0")
                     << listTable;
+            }
+        });
+}
+
+// Helpdesk Phase 2: the assistant's tables are built for every new database,
+// after people. They hold what people said to it, so they appear in none of the
+// lists the generic CRUD endpoints take their tables from
+// (assistant_tables_access_test sends the requests).
+TEST(CreateFrameworkTablesTest, AssistantTablesAreBuiltAndKeptOutOfTheAdminLists) {
+    const auto& order = FrameworkTableCreationOrder();
+    const auto people = std::find(order.begin(), order.end(), DbSchema::kPeopleTable);
+
+    TestDatabaseUtil testDb;
+    testDb.RunInTransaction(
+        "AssistantTablesKeptOutOfAdminLists", [&](Transaction& transaction) {
+            DbSchema::DatabaseInfo info("framework_test");
+            PopulateFrameworkTables(transaction, testDb.GetDatabaseHelper(), info);
+
+            for (std::string_view table : DbSchema::AssistantTables()) {
+                const auto position = std::find(order.begin(), order.end(), table);
+                ASSERT_NE(position, order.end()) << table;
+                EXPECT_LT(people, position) << table;
+                for (const char* listTable : {
+                         "admin_top_level_tables", "admin_nested_tables",
+                         "allowed_tables" }) {
+                    EXPECT_EQ(
+                        transaction.RunSqlStatementReturningOneValue(
+                            std::string("SELECT count(*) FROM ") + listTable +
+                                " WHERE name = $1",
+                            std::string(table)),
+                        "0")
+                        << listTable << " " << table;
+                }
             }
         });
 }
