@@ -40,6 +40,7 @@
 #include "db_schema/schema_migrations.h"
 #include "db_schema/sessions.h"
 #include "db_schema/person_merges.h"
+#include "db_schema/platform_requests.h"
 #include "db_schema/work_items.h"
 #include "sql_util/database_access/database_crud_helpers.h"
 #include "sql_util/database_access/db_and_table_operations.h"
@@ -136,6 +137,7 @@ const std::vector<std::string_view>& FrameworkTableCreationOrder() {
         DbSchema::kAssistantToolUsageMonthlyTable,
         DbSchema::kAssistantPersonUsageDailyTable,
         DbSchema::kAssistantNoticeAcknowledgementsTable,
+        DbSchema::kPlatformRequestsTable,
     };
     return tables;
 }

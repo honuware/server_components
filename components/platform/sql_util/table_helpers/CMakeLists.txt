@@ -41,6 +41,8 @@ target_sources(honuware_platform
     assistant_person_usage_daily.cpp
     assistant_prompt_snapshots.h
     assistant_prompt_snapshots.cpp
+    assistant_reads.h
+    assistant_reads.cpp
     assistant_tool_usage_monthly.h
     assistant_tool_usage_monthly.cpp
     assistant_usage_monthly.h
@@ -83,6 +85,8 @@ target_sources(honuware_platform
     site_fonts.cpp
     person_merges.h
     person_merges.cpp
+    platform_requests.h
+    platform_requests.cpp
     role_assignments.h
     role_assignments.cpp
     role_permissions.h
@@ -139,6 +143,7 @@ target_sources(${HONUWARE_TESTS_TARGET}
     photo_support_tables_test.cpp
     table_item_photos_test.cpp
     person_merges_test.cpp
+    platform_requests_test.cpp
     work_items_test.cpp
     assistant_actions_test.cpp
     assistant_conversations_test.cpp
@@ -146,6 +151,7 @@ target_sources(${HONUWARE_TESTS_TARGET}
     assistant_notice_acknowledgements_test.cpp
     assistant_person_usage_daily_test.cpp
     assistant_prompt_snapshots_test.cpp
+    assistant_reads_test.cpp
     assistant_tool_usage_monthly_test.cpp
     assistant_usage_monthly_test.cpp
 )

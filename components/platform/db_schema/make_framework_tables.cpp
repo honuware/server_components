@@ -38,6 +38,7 @@
 #include "schema_migrations.h"
 #include "sessions.h"
 #include "person_merges.h"
+#include "platform_requests.h"
 #include "work_items.h"
 
 namespace DbSchema {
@@ -127,6 +128,10 @@ namespace DbSchema {
 
 		// Helpdesk Phase 2: the assistant's conversations, usage and limits.
 		MakeAssistantTables(databaseInfo);
+
+		// Helpdesk Phase 10: what studios asked the platform team. Only the
+		// platform's own site keeps rows in it.
+		MakePlatformRequestsTable(databaseInfo);
 	}
 
 }  // namespace DbSchema

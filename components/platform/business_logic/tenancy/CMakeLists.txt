@@ -6,6 +6,8 @@ target_sources(honuware_platform
     PRIVATE
     control_database.h
     control_database.cpp
+    platform_site.h
+    platform_site.cpp
     provisioning.h
     provisioning.cpp
     tenant_context.h
@@ -19,6 +21,7 @@ target_sources(honuware_platform
 target_sources(${HONUWARE_TESTS_TARGET}
     PUBLIC
     control_database_test.cpp
+    platform_site_test.cpp
     provisioning_test.cpp
     tenant_resolver_test.cpp
     tenant_resources_test.cpp

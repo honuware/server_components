@@ -44,7 +44,11 @@ Layer intent:
   guards, generic CRUD + admin-metadata endpoints). The helpdesk's engine is
   `business_logic/assistant/engine` and its routes `endpoints/assistant.h`. It's
   off until the app calls `InstallAssistant` (`endpoints/assistant_service.h`)
-  with its tools, its pages and what the model is told.
+  with its tools, its pages and what the model is told. Wrapping those in
+  `WithPlatformRequests` (`endpoints/platform_request_tool.h`) lets staff and
+  admins write to the platform team; the requests are kept on the site
+  `HONUWARE_PLATFORM_SITE_KEY` names (`endpoints/platform_requests.h`). Never open
+  a transaction there inside one of the studio's: they may be the same site.
 - **claude** — `util/claude`, the client for Claude (Amazon Bedrock, Claude
   Platform on AWS or the Claude API), its prices, and the stand-in models that
   tests and walkthroughs use. It knows nothing of an assistant or a database.

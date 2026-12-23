@@ -413,6 +413,7 @@ need none of these — the defaults already resolve to the shared docker Postgre
 | `HONUWARE_TENANT_MODE` | `Fixed` (default — one tenant, no control database, no site header) or `Control` (multiplexes many sites off the control database's `tenants` table) |
 | `HONUWARE_FIXED_SITE_KEY` | Fixed mode only; overrides the site key, which otherwise defaults to the app database name |
 | `HONUWARE_CONTROL_DB_NAME` | Control mode only |
+| `HONUWARE_PLATFORM_SITE_KEY` | the site the platform's own team runs, where every studio's requests to it are kept and answered (`Tenancy::ReadPlatformSiteKey`; no legacy name). Unset ⇒ each site keeps and answers its own. A key that names no active site refuses requests with 503 and logs it |
 | `HONUWARE_LOG_DEST` | where the `LogXxx()` streams write |
 | `HONUWARE_TRUST_PROXY`, `HONUWARE_ORIGIN_SECRET`, `HONUWARE_DEV_CORS_ORIGIN` | auth and CORS |
 | `HONUWARE_TRUSTED_PROXY_HOPS` | with `HONUWARE_TRUST_PROXY` on, how many proxies of our own sit in front of the server, each appending to `X-Forwarded-For` (`Auth::TrustedProxyHops`, `business_logic/auth/proxy_trust.h`). The client IP the sign-in limits, `login_attempts`, `auth_events` and waivers record is the entry that many from the right; entries to its left are the caller's own writing and never count. Unset, empty or not a whole number of at least 1 ⇒ `1`, CloudFront straight to the server; a load balancer between them makes it `2` |

@@ -22,6 +22,7 @@
 #include "db_schema/role_assignments.h"
 #include "db_schema/role_permissions.h"
 #include "db_schema/person_merges.h"
+#include "db_schema/platform_requests.h"
 #include "db_schema/roles.h"
 #include "db_schema/work_items.h"
 #include "sql_util/schema/database_info.h"
@@ -451,6 +452,30 @@ TEST(CreateFrameworkTablesTest, AssistantTablesAreBuiltAndKeptOutOfTheAdminLists
                         "0")
                         << listTable << " " << table;
                 }
+            }
+        });
+}
+
+// Helpdesk Phase 10: every new database has platform_requests. It holds people's
+// words and an address, so it's kept off the same lists
+// (platform_requests_test sends the requests).
+TEST(CreateFrameworkTablesTest, PlatformRequestsIsBuiltAndKeptOutOfTheAdminLists) {
+    const auto& order = FrameworkTableCreationOrder();
+    EXPECT_EQ(std::count(order.begin(), order.end(), DbSchema::kPlatformRequestsTable), 1);
+
+    TestDatabaseUtil testDb;
+    testDb.RunInTransaction(
+        "PlatformRequestsKeptOutOfAdminLists", [&](Transaction& transaction) {
+            DbSchema::DatabaseInfo info("framework_test");
+            PopulateFrameworkTables(transaction, testDb.GetDatabaseHelper(), info);
+            for (const char* listTable : {
+                     "admin_top_level_tables", "admin_nested_tables", "allowed_tables" }) {
+                EXPECT_EQ(
+                    transaction.RunSqlStatementReturningOneValue(
+                        std::string("SELECT count(*) FROM ") + listTable + " WHERE name = $1",
+                        std::string(DbSchema::kPlatformRequestsTable)),
+                    "0")
+                    << listTable;
             }
         });
 }
