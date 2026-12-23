@@ -84,6 +84,11 @@ public:
     // construction and before the requests. GetSecretsHelper() still returns
     // the double, which the tenant no longer uses.
     void UseDatabaseSecrets(Transaction& transaction);
+    // Undoes each of the endpoint's transactions that throws, and keeps the ones
+    // before it, as when each really is a transaction (they all share the
+    // test's otherwise). For tests that something survives a later failure.
+    // Call once, after construction and before the requests.
+    void KeepEachTransactionApart();
     void AddAllowedTable(
         Transaction& transaction, std::string_view allowedTable);
     void AddAdminTopLevelTable(
