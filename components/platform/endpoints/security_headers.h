@@ -5,6 +5,7 @@
 #include <string>
 #include <string_view>
 #include <utility>
+#include <vector>
 
 #include <crow/http_request.h>
 #include <crow/http_response.h>
@@ -46,7 +47,15 @@ std::string AddToVary(std::string_view existing, std::string_view token);
 // source is added to its own directive only (a processor's script to
 // script-src, its frames to frame-src, and so on), never to default-src, so
 // letting Stripe in does not let it do anything else.
-std::string BuildContentSecurityPolicy(const std::optional<Payments::CspSources>& payment);
+//
+// `frameAncestors` is the other sites that may show the page in a frame. Empty
+// (the default) means nobody may: `frame-ancestors 'none'`. A list, even one
+// with nothing in it, lets our own pages frame it, and each https origin listed
+// (`https://partner.example`). An entry that isn't written exactly as
+// Util::NormalizeHttpsOrigin writes an origin is left out.
+std::string BuildContentSecurityPolicy(
+    const std::optional<Payments::CspSources>& payment,
+    const std::optional<std::vector<std::string>>& frameAncestors = std::nullopt);
 
 class SecurityHeaders {
 public:
@@ -81,10 +90,25 @@ public:
         paymentSourcesProvider_ = std::move(provider);
     }
 
+    // Which other sites may show this response's page in a frame, as origins.
+    // The app answers for the pages it means to be framed and answers nothing
+    // for the rest. Like the payment sources it is asked per request, and only
+    // in production mode, the only mode with a policy. Unset (the default),
+    // answering nothing or throwing, nobody may frame the page.
+    //
+    // A response it answers a list for is sent without its ETag, so that no
+    // shared cache keeps the page, and with it an old list, by revalidating it.
+    using FrameAncestorsProvider =
+        std::function<std::optional<std::vector<std::string>>(const crow::request&)>;
+    void SetFrameAncestorsProvider(FrameAncestorsProvider provider) {
+        frameAncestorsProvider_ = std::move(provider);
+    }
+
 private:
     bool enabled_ = true;
     std::string serverBanner_;
     PaymentSourcesProvider paymentSourcesProvider_;
+    FrameAncestorsProvider frameAncestorsProvider_;
 };
 
 }  // namespace Endpoints

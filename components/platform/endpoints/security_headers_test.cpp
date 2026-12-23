@@ -6,6 +6,9 @@
 
 #include <optional>
 #include <stdexcept>
+#include <string>
+#include <utility>
+#include <vector>
 
 #include "business_logic/auth/server_config.h"
 #include "endpoints/endpoint_test_helper.h"
@@ -281,10 +284,10 @@ TEST(SecurityHeadersTest, ProdModeEmitsHstsAndCsp) {
         // us) are easy to confuse, and confusing them here would silently make
         // the site clickjackable. Asserting both together is the point of this
         // pair: `frame-ancestors 'none'` above must survive alongside it.
-        EXPECT_NE(csp.find("frame-src https://www.google.com"),
+        EXPECT_NE(csp.find("frame-src 'self' https://www.google.com;"),
                   std::string::npos)
             << "the Location page's map cannot load without this";
-        // Exactly one origin — not a wildcard, and not https: at large.
+        // Exactly one other origin — not a wildcard, and not https: at large.
         EXPECT_EQ(csp.find("frame-src *"), std::string::npos);
         EXPECT_EQ(csp.find("frame-ancestors 'self'"), std::string::npos);
 
@@ -301,7 +304,7 @@ TEST(SecurityHeadersTest, ProdModeEmitsHstsAndCsp) {
 TEST(SecurityHeadersTest, BaseCspIsUnchangedWithNoPaymentSources) {
     EXPECT_EQ(BuildContentSecurityPolicy(std::nullopt),
         "default-src 'self'; script-src 'self'; style-src 'self' 'unsafe-inline'; "
-        "img-src 'self' data:; connect-src 'self'; frame-src https://www.google.com; "
+        "img-src 'self' data:; connect-src 'self'; frame-src 'self' https://www.google.com; "
         "frame-ancestors 'none'; base-uri 'none'");
 }
 
@@ -310,7 +313,7 @@ TEST(SecurityHeadersTest, StripeSourcesWidenOnlyTheDirectivesACardFormNeeds) {
         Payments::CspSourcesFor({Payments::Processor::Stripe, Payments::Mode::Live}));
 
     EXPECT_NE(csp.find("script-src 'self' https://js.stripe.com;"), std::string::npos) << csp;
-    EXPECT_NE(csp.find("frame-src https://www.google.com https://js.stripe.com https://hooks.stripe.com;"),
+    EXPECT_NE(csp.find("frame-src 'self' https://www.google.com https://js.stripe.com https://hooks.stripe.com;"),
         std::string::npos) << csp;
     EXPECT_NE(csp.find("connect-src 'self' https://api.stripe.com;"), std::string::npos) << csp;
     // Nothing else about the policy moved.
@@ -334,7 +337,7 @@ TEST(SecurityHeadersTest, PayPalSourcesWidenOnlyTheDirectivesACardFormNeeds) {
     std::string csp = BuildContentSecurityPolicy(
         Payments::CspSourcesFor({Payments::Processor::PayPal, Payments::Mode::Live}));
     EXPECT_NE(csp.find("script-src 'self' https://*.paypal.com"), std::string::npos) << csp;
-    EXPECT_NE(csp.find("frame-src https://www.google.com https://*.paypal.com"), std::string::npos) << csp;
+    EXPECT_NE(csp.find("frame-src 'self' https://www.google.com https://*.paypal.com"), std::string::npos) << csp;
     EXPECT_NE(csp.find("connect-src 'self' https://*.paypal.com"), std::string::npos) << csp;
     EXPECT_NE(csp.find("default-src 'self';"), std::string::npos);
     EXPECT_NE(csp.find("frame-ancestors 'none'"), std::string::npos);
@@ -421,6 +424,138 @@ TEST(SecurityHeadersTest, AFailingProviderFallsBackToTheBasePolicy) {
         SecurityHeaders::context ctx;
         mw.after_handle(req, res, ctx);
         EXPECT_EQ(GetHeader(res, "Content-Security-Policy"), BuildContentSecurityPolicy(std::nullopt));
+    });
+
+    Auth::ServerConfig::Shutdown();
+}
+
+// ---- Who may show a page in a frame ----
+
+using SiteList = std::optional<std::vector<std::string>>;
+
+SiteList Sites(std::vector<std::string> origins) { return SiteList(std::move(origins)); }
+
+TEST(SecurityHeadersTest, AFrameListIsAddedToTheStudiosOwnPages) {
+    EXPECT_EQ(BuildContentSecurityPolicy(std::nullopt,
+                  Sites({"https://a.example", "https://b.example"})),
+        "default-src 'self'; script-src 'self'; style-src 'self' 'unsafe-inline'; "
+        "img-src 'self' data:; connect-src 'self'; frame-src 'self' https://www.google.com; "
+        "frame-ancestors 'self' https://a.example https://b.example; base-uri 'none'");
+}
+
+TEST(SecurityHeadersTest, AnEmptyFrameListAllowsOnlyTheStudiosOwnPages) {
+    EXPECT_EQ(BuildContentSecurityPolicy(std::nullopt, Sites({})),
+        "default-src 'self'; script-src 'self'; style-src 'self' 'unsafe-inline'; "
+        "img-src 'self' data:; connect-src 'self'; frame-src 'self' https://www.google.com; "
+        "frame-ancestors 'self'; base-uri 'none'");
+}
+
+TEST(SecurityHeadersTest, ABadFrameEntryNeverReachesThePolicy) {
+    std::string withGoodOnly = BuildContentSecurityPolicy(std::nullopt, Sites({"https://a.example"}));
+    for (const std::string bad : {
+             "", "*", "https:", "data:", "'none'", "'unsafe-inline'", "https://*.example",
+             "http://x.example", "x.example", "https://x.example/", "https://X.example",
+             "https://x.example:443", " https://x.example", "https://x.example https://y.example",
+             "https://x.example; script-src *", "https://x.example; script-src 'unsafe-inline'",
+             "https://x.example\r\nSet-Cookie: x=1", "https://x.example\n"}) {
+        EXPECT_EQ(BuildContentSecurityPolicy(std::nullopt, Sites({bad, "https://a.example"})),
+            withGoodOnly) << bad;
+    }
+    EXPECT_NE(withGoodOnly.find("script-src 'self';"), std::string::npos) << withGoodOnly;
+}
+
+TEST(SecurityHeadersTest, PaymentSourcesAndAFrameListEachLandInTheirOwnDirective) {
+    std::string csp = BuildContentSecurityPolicy(
+        Payments::CspSourcesFor({Payments::Processor::Stripe, Payments::Mode::Live}),
+        Sites({"https://a.example"}));
+    EXPECT_NE(csp.find("script-src 'self' https://js.stripe.com;"), std::string::npos) << csp;
+    EXPECT_NE(csp.find("frame-src 'self' https://www.google.com https://js.stripe.com "
+                       "https://hooks.stripe.com;"), std::string::npos) << csp;
+    EXPECT_NE(csp.find("frame-ancestors 'self' https://a.example; base-uri 'none'"),
+        std::string::npos) << csp;
+    // The partner site is named once: it may frame us, and nothing else.
+    EXPECT_EQ(csp.find("a.example"), csp.rfind("a.example")) << csp;
+}
+
+TEST(SecurityHeadersTest, ProdModeFrameListIsAskedPerRequestAndDropsTheETag) {
+    Auth::ServerConfig::Shutdown();
+
+    TestDatabaseUtil testDb;
+    testDb.RunInTransaction("ProdCspFrameListPerRequest", [&](Transaction& tx) {
+        EndpointTestHelper endpointHelper(tx, testDb);
+        auto secrets = endpointHelper.GetSecretsHelper();
+        secrets->AddSecret(tx, Secrets::kServerProductionMode, "true");
+        secrets->AddSecret(tx, Secrets::kWebsiteAddress, "knottyyoga.example");
+        Auth::ServerConfig::Initialize(tx, secrets, &endpointHelper.GetWebApp());
+        ASSERT_TRUE(Auth::ServerConfig::GetInstance().IsProdMode());
+
+        std::vector<std::string> listed = {"https://a.example"};
+        SecurityHeaders mw;
+        mw.SetFrameAncestorsProvider([&](const crow::request& req) -> SiteList {
+            if (req.url != "/embed") return std::nullopt;
+            return listed;
+        });
+        auto respond = [&](const std::string& url) {
+            crow::request req;
+            req.url = url;
+            crow::response res;
+            res.set_header("ETag", "\"page\"");
+            SecurityHeaders::context ctx;
+            mw.after_handle(req, res, ctx);
+            return res;
+        };
+
+        crow::response first = respond("/embed");
+        EXPECT_NE(GetHeader(first, "Content-Security-Policy")
+                      .find("frame-ancestors 'self' https://a.example;"), std::string::npos);
+        EXPECT_FALSE(HasHeader(first, "ETag"));
+
+        // The studio changes its list: the very next response follows.
+        listed = {"https://b.example"};
+        crow::response second = respond("/embed");
+        EXPECT_NE(GetHeader(second, "Content-Security-Policy")
+                      .find("frame-ancestors 'self' https://b.example;"), std::string::npos);
+        EXPECT_FALSE(HasHeader(second, "ETag"));
+
+        // Taking the last site off the list also has to reach every cache.
+        listed.clear();
+        crow::response none = respond("/embed");
+        EXPECT_NE(GetHeader(none, "Content-Security-Policy")
+                      .find("frame-ancestors 'self';"), std::string::npos);
+        EXPECT_FALSE(HasHeader(none, "ETag"));
+
+        // A page the provider answers nothing for is as it always was.
+        crow::response other = respond("/calendar");
+        EXPECT_EQ(GetHeader(other, "Content-Security-Policy"), BuildContentSecurityPolicy(std::nullopt));
+        EXPECT_EQ(GetHeader(other, "ETag"), "\"page\"");
+    });
+
+    Auth::ServerConfig::Shutdown();
+}
+
+TEST(SecurityHeadersTest, AFailingFrameListProviderLetsNobodyFrameThePage) {
+    Auth::ServerConfig::Shutdown();
+
+    TestDatabaseUtil testDb;
+    testDb.RunInTransaction("ProdCspFrameListFails", [&](Transaction& tx) {
+        EndpointTestHelper endpointHelper(tx, testDb);
+        auto secrets = endpointHelper.GetSecretsHelper();
+        secrets->AddSecret(tx, Secrets::kServerProductionMode, "true");
+        secrets->AddSecret(tx, Secrets::kWebsiteAddress, "knottyyoga.example");
+        Auth::ServerConfig::Initialize(tx, secrets, &endpointHelper.GetWebApp());
+        ASSERT_TRUE(Auth::ServerConfig::GetInstance().IsProdMode());
+
+        SecurityHeaders mw;
+        mw.SetFrameAncestorsProvider([](const crow::request&) -> SiteList {
+            throw std::runtime_error("database is down");
+        });
+        crow::request req;
+        crow::response res;
+        res.set_header("ETag", "\"page\"");
+        SecurityHeaders::context ctx;
+        mw.after_handle(req, res, ctx);
+        EXPECT_EQ(GetHeader(res, "Content-Security-Policy"), BuildContentSecurityPolicy(std::nullopt));
+        EXPECT_EQ(GetHeader(res, "ETag"), "\"page\"");
     });
 
     Auth::ServerConfig::Shutdown();

@@ -5,6 +5,7 @@
 #include <vector>
 
 #include "business_logic/auth/server_config.h"
+#include "util/web_origin.h"
 
 namespace Endpoints {
 namespace {
@@ -29,8 +30,9 @@ constexpr std::string_view kHsts =
 //   - img-src 'self' data:: data: covers inline base64 images the
 //     SPA renders (avatars, etc.)
 //   - connect-src 'self': fetch/XHR same-origin only
-//   - frame-src https://www.google.com: see below
-//   - frame-ancestors 'none': nobody embeds us in an iframe
+//   - frame-src 'self' https://www.google.com: see below
+//   - frame-ancestors 'none': nobody embeds us in an iframe, unless the app
+//     says which sites may (SetFrameAncestorsProvider)
 //   - base-uri 'none': can't change the document base
 //
 // ⚠️ `frame-src` is a DELIBERATE WIDENING of this policy, added for the
@@ -44,16 +46,21 @@ constexpr std::string_view kHsts =
 //     ways. `frame-src` is who WE may embed; `frame-ancestors 'none'` is who
 //     may embed US, and that stays shut. Widening one does not widen the other.
 //
-// The allowance is exactly one origin, and it grants that origin nothing
+// The allowance is exactly one other origin, and it grants that origin nothing
 // beyond being rendered in a frame: it cannot reach our DOM, our cookies or
 // our storage.
+//
+// `'self'` is there because `frame-src` replaces `default-src` for frames:
+// without it our own pages could not frame each other, such as an admin page
+// previewing what another site will show. A page can only be framed that way if
+// its own `frame-ancestors` allows it too.
 constexpr std::string_view kCsp =
     "default-src 'self'; "
     "script-src 'self'; "
     "style-src 'self' 'unsafe-inline'; "
     "img-src 'self' data:; "
     "connect-src 'self'; "
-    "frame-src https://www.google.com; "
+    "frame-src 'self' https://www.google.com; "
     "frame-ancestors 'none'; "
     "base-uri 'none'";
 
@@ -87,6 +94,19 @@ bool VaryCovers(std::string_view vary, std::string_view token) {
     return false;
 }
 
+// The origins safe to name in the policy: those NormalizeHttpsOrigin leaves as
+// they are. Anything else (a keyword, a scheme alone, a second directive or
+// header line, from a row edited by hand) is dropped, so a list can only ever
+// add https origins.
+std::vector<std::string> SafeOrigins(const std::vector<std::string>& origins) {
+    std::vector<std::string> safe;
+    for (const std::string& origin : origins) {
+        Util::NormalizedOrigin normalized = Util::NormalizeHttpsOrigin(origin);
+        if (normalized.problem.empty() && normalized.origin == origin) safe.push_back(origin);
+    }
+    return safe;
+}
+
 }  // namespace
 
 std::string AddToVary(std::string_view existing, std::string_view token) {
@@ -107,8 +127,10 @@ void SecurityHeaders::before_handle(
     // the response object.
 }
 
-std::string BuildContentSecurityPolicy(const std::optional<Payments::CspSources>& payment) {
-    if (!payment.has_value()) {
+std::string BuildContentSecurityPolicy(
+    const std::optional<Payments::CspSources>& payment,
+    const std::optional<std::vector<std::string>>& frameAncestors) {
+    if (!payment.has_value() && !frameAncestors.has_value()) {
         return std::string(kCsp);
     }
     auto directive = [](std::string_view name, std::string_view base,
@@ -122,16 +144,21 @@ std::string BuildContentSecurityPolicy(const std::optional<Payments::CspSources>
         }
         return text;
     };
+    const Payments::CspSources sources = payment.value_or(Payments::CspSources{});
+    std::string ancestors = "frame-ancestors 'none'";
+    if (frameAncestors.has_value()) {
+        ancestors = directive("frame-ancestors", "'self'", SafeOrigins(*frameAncestors));
+    }
     // The same directives, in the same order, as kCsp: only the ones a card
-    // form needs are widened.
+    // form needs are widened, and the one that says who may frame the page.
     return "default-src 'self'; " +
-        directive("script-src", "'self'", payment->script) + "; " +
-        directive("style-src", "'self' 'unsafe-inline'", payment->style) + "; " +
+        directive("script-src", "'self'", sources.script) + "; " +
+        directive("style-src", "'self' 'unsafe-inline'", sources.style) + "; " +
         "img-src 'self' data:; " +
-        directive("connect-src", "'self'", payment->connect) + "; " +
-        directive("frame-src", "https://www.google.com", payment->frame) + "; " +
-        (payment->font.empty() ? std::string() : directive("font-src", "'self'", payment->font) + "; ") +
-        "frame-ancestors 'none'; "
+        directive("connect-src", "'self'", sources.connect) + "; " +
+        directive("frame-src", "'self' https://www.google.com", sources.frame) + "; " +
+        (sources.font.empty() ? std::string() : directive("font-src", "'self'", sources.font) + "; ") +
+        ancestors + "; "
         "base-uri 'none'";
 }
 
@@ -191,7 +218,23 @@ void SecurityHeaders::after_handle(
                 payment.reset();
             }
         }
-        res.set_header("Content-Security-Policy", BuildContentSecurityPolicy(payment));
+        std::optional<std::vector<std::string>> frameAncestors;
+        if (frameAncestorsProvider_) {
+            // The same for a provider that can't say who may frame the page:
+            // then nobody may.
+            try {
+                frameAncestors = frameAncestorsProvider_(req);
+            } catch (const std::exception&) {
+                frameAncestors.reset();
+            }
+        }
+        res.set_header("Content-Security-Policy",
+            BuildContentSecurityPolicy(payment, frameAncestors));
+        // The list is in this header and not in the body the ETag was made
+        // from. A shared cache that revalidated its copy would be told 304 and
+        // could go on serving the old list, so a site taken off it could still
+        // frame the page. With no ETag each copy is fetched whole.
+        if (frameAncestors.has_value()) res.headers.erase("ETag");
     }
 }
 
