@@ -52,6 +52,10 @@ namespace DbSchema {
 	// Registering: every request counts, per email and per IP, as for a
 	// password reset request, because each one that works sends a mail.
 	inline constexpr std::string_view kLoginAttemptsKindRegister = "register";
+	// A confirmation mail for a change of email address. Each mail is two rows:
+	// one with the new address in email_lower, one with the account's key
+	// (Auth::LoginGate::EmailChangeAccountKey), so both caps can count it.
+	inline constexpr std::string_view kLoginAttemptsKindEmailChange = "email_change";
 
 	void MakeLoginAttemptsTable(DatabaseInfo databaseInfo);
 

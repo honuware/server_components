@@ -33,6 +33,9 @@ constexpr int64_t kDefaultPayPalWebhookFailureWindowMicros = 900LL * 1000000LL;
 constexpr int64_t kDefaultRegisterMaxRequestsPerEmail = 5;
 constexpr int64_t kDefaultRegisterMaxRequestsPerIp = 20;
 constexpr int64_t kDefaultRegisterRequestWindowMicros = 3600LL * 1000000LL;  // 1 hour
+constexpr int64_t kDefaultEmailChangeMaxMailsPerAddress = 5;
+constexpr int64_t kDefaultEmailChangeMaxMailsPerAccount = 5;
+constexpr int64_t kDefaultEmailChangeMailWindowMicros = 3600LL * 1000000LL;  // 1 hour
 
 }  // namespace
 
@@ -262,6 +265,46 @@ LoginGateResult LoginGate::CheckBeforeRegister(
         if (ipRequests >= ipThreshold) {
             return LoginGateResult::RateLimitedIp;
         }
+    }
+    return LoginGateResult::Allow;
+}
+
+std::string LoginGate::EmailChangeAccountKey(int64_t personId) {
+    return "person:" + std::to_string(personId);
+}
+
+LoginGateResult LoginGate::CheckBeforeEmailChangeMail(
+    Transaction& transaction,
+    Secrets::SecretsHelperPtr secrets,
+    std::string_view newEmail,
+    int64_t personId) {
+    int64_t windowMicros = LookupInt64Secret(
+        transaction, secrets,
+        Secrets::kAuthEmailChangeMailWindowInMicros,
+        kDefaultEmailChangeMailWindowMicros);
+    int64_t addressThreshold = LookupInt64Secret(
+        transaction, secrets,
+        Secrets::kAuthEmailChangeMaxMailsPerAddressPerWindow,
+        kDefaultEmailChangeMaxMailsPerAddress);
+    int64_t accountThreshold = LookupInt64Secret(
+        transaction, secrets,
+        Secrets::kAuthEmailChangeMaxMailsPerAccountPerWindow,
+        kDefaultEmailChangeMaxMailsPerAccount);
+
+    TableHelpers::LoginAttempts attempts(databaseHelper_);
+    int64_t addressMails = attempts.RecentAttemptCountForEmail(
+        transaction, newEmail,
+        DbSchema::kLoginAttemptsKindEmailChange,
+        windowMicros);
+    if (addressMails >= addressThreshold) {
+        return LoginGateResult::RateLimitedEmail;
+    }
+    int64_t accountMails = attempts.RecentAttemptCountForEmail(
+        transaction, EmailChangeAccountKey(personId),
+        DbSchema::kLoginAttemptsKindEmailChange,
+        windowMicros);
+    if (accountMails >= accountThreshold) {
+        return LoginGateResult::RateLimitedAccount;
     }
     return LoginGateResult::Allow;
 }

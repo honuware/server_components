@@ -184,6 +184,12 @@ inline constexpr std::string_view kAuthRegisterMaxRequestsPerEmailPerWindow = "a
 inline constexpr std::string_view kAuthRegisterMaxRequestsPerIpPerWindow = "auth_register_max_requests_per_ip";
 inline constexpr std::string_view kAuthRegisterRequestWindowInMicros = "auth_register_request_window_in_micros";
 
+// Changing an email address (/api/set_user_info): confirmation mails per new
+// address and per account in a window. Only requests that mail count.
+inline constexpr std::string_view kAuthEmailChangeMaxMailsPerAddressPerWindow = "auth_email_change_max_mails_per_address";
+inline constexpr std::string_view kAuthEmailChangeMaxMailsPerAccountPerWindow = "auth_email_change_max_mails_per_account";
+inline constexpr std::string_view kAuthEmailChangeMailWindowInMicros = "auth_email_change_mail_window_in_micros";
+
 // Phase 9.2 of the security review: digest delivery for admin_alerts.
 // The scheduler hits /api/admin/notify_admin_alerts every N minutes;
 // the endpoint reads admin_alerts inserted since `last_notified_us`,
