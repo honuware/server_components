@@ -20,6 +20,7 @@ namespace {
 using ::testing::ElementsAre;
 using ::testing::HasSubstr;
 using ::testing::IsEmpty;
+using ::testing::UnorderedElementsAre;
 
 constexpr const char* kPacific = "America/Los_Angeles";
 constexpr const char* kNoon = "2026-12-15T12:00:00-08:00";
@@ -427,6 +428,81 @@ TEST(AssistantLimitsTest, EachGroupTotalWarnsOnceAt80And100Percent) {
         const std::vector<std::string> alerts = Alerts(transaction, testDb);
         ASSERT_EQ(alerts.size(), 3u) << "each group's alerts are its own";
         EXPECT_THAT(alerts[2], HasSubstr("staff have sent 80 percent"));
+    });
+}
+
+// Every turn is refused from then on, so the refusal is the only chance to say so.
+TEST(AssistantLimitsTest, AGroupTotalSetBelowWhatTheMonthHasUsedTellsTheAdminsOnce) {
+    TestDatabaseUtil testDb;
+    testDb.RunInTransaction("LimitsGroupLowered", [&](Transaction& transaction) {
+        ScopedTestClock clock(transaction, kNoon);
+        AssistantSettings settings = RoomySettings();
+        const Person person = AddPerson(transaction, testDb, "a");
+        AssistantLimits noTotal = MakeLimits(testDb, settings);
+        for (int i = 0; i < 5; ++i) {
+            ASSERT_TRUE(Send(transaction, noTotal, Tier::Member, person).Allowed());
+        }
+        ASSERT_THAT(Alerts(transaction, testDb), IsEmpty());
+
+        settings.For(Tier::Member).groupMonthlyMessages = 4;
+        AssistantLimits lowered = MakeLimits(testDb, settings);
+        EXPECT_EQ(lowered.Check(transaction, Tier::Member, person.id).limit, Limit::GroupMonth);
+        EXPECT_THAT(Alerts(transaction, testDb), IsEmpty()) << "looking changes nothing";
+        for (int i = 0; i < 3; ++i) {
+            EXPECT_EQ(Send(transaction, lowered, Tier::Member, person).limit, Limit::GroupMonth);
+            EXPECT_THAT(Alerts(transaction, testDb), ElementsAre(
+                "Helpdesk: members have sent this month's 4 messages. It rests for them "
+                "until January 1, 2027; everyone else can carry on. Raise their total to wake it now."));
+        }
+        EXPECT_EQ(TableHelpers::AssistantUsageMonthly(testDb.GetDatabaseHelper())
+                      .GetMessages(transaction, At("2026-12-01T00:00:00Z"), "member"), 5)
+            << "a refusal still counts nothing";
+    });
+}
+
+TEST(AssistantLimitsTest, ABudgetLoweredBelowWhatTheMonthHasSpentTellsTheAdminsOnce) {
+    TestDatabaseUtil testDb;
+    testDb.RunInTransaction("LimitsBudgetLowered", [&](Transaction& transaction) {
+        ScopedTestClock clock(transaction, kNoon);
+        AssistantSettings settings = RoomySettings();
+        const Person person = AddPerson(transaction, testDb, "a");
+        AssistantLimits before = MakeLimits(testDb, settings);
+        Spend(transaction, before, person, 1900);
+        ASSERT_THAT(Alerts(transaction, testDb), IsEmpty());
+
+        settings.monthlyBudgetCents = 1500;
+        AssistantLimits lowered = MakeLimits(testDb, settings);
+        // Visitors come first: they have sent nothing this month.
+        for (Tier tier : kTiers) {
+            EXPECT_EQ(Send(transaction, lowered, tier, person).limit, Limit::Budget) << TierName(tier);
+            EXPECT_THAT(Alerts(transaction, testDb), ElementsAre(
+                "Helpdesk: this month's budget of 15.00 USD is used up. It rests for "
+                "everyone until January 1, 2027. Raise the budget to wake it now.")) << TierName(tier);
+        }
+    });
+}
+
+// The refusal names the budget, but the group's total is used up as well, and
+// raising the budget alone wouldn't wake it for them.
+TEST(AssistantLimitsTest, ABudgetAndAGroupTotalBothSetBelowWhatIsUsedEachTellTheAdmins) {
+    TestDatabaseUtil testDb;
+    testDb.RunInTransaction("LimitsBothLowered", [&](Transaction& transaction) {
+        ScopedTestClock clock(transaction, kNoon);
+        AssistantSettings settings = RoomySettings();
+        const Person person = AddPerson(transaction, testDb, "a");
+        AssistantLimits before = MakeLimits(testDb, settings);
+        Send(transaction, before, Tier::Member, person);
+        Send(transaction, before, Tier::Member, person);
+        Spend(transaction, before, person, 1900);
+
+        settings.monthlyBudgetCents = 1500;
+        settings.For(Tier::Member).groupMonthlyMessages = 2;
+        AssistantLimits lowered = MakeLimits(testDb, settings);
+        EXPECT_EQ(Send(transaction, lowered, Tier::Member, person).limit, Limit::Budget);
+
+        EXPECT_THAT(Alerts(transaction, testDb), UnorderedElementsAre(
+            HasSubstr("budget of 15.00 USD is used up"),
+            HasSubstr("members have sent this month's 2 messages")));
     });
 }
 

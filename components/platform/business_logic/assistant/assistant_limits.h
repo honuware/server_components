@@ -69,7 +69,8 @@ public:
     // Decides and, when it may go ahead, counts the message and marks the
     // conversation as being answered, before anything is answered. Tells the
     // admins when the group reaches 80 or 100 percent of its total. A refusal
-    // counts nothing.
+    // counts nothing, but tells them of a total or budget that was set below
+    // what the month has used: commit the transaction either way.
     TurnDecision StartTurn(
         Transaction& transaction, Tier tier, int64_t personId, int64_t conversationId);
 

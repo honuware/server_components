@@ -145,6 +145,10 @@ TurnDecision AssistantLimits::StartTurn(
     const Moment moment = Now(transaction);
     TurnDecision decision = CheckAt(transaction, moment, tier, personId);
     if (!decision.Allowed()) {
+        // A total or budget set at or below what the month has used is reached
+        // without a message or a model call to notice it.
+        AlertBudget(transaction, moment, tier);
+        AlertGroup(transaction, moment, tier);
         return decision;
     }
     personUsageDaily_.AddMessage(transaction, personId, moment.dayDateUs, TierName(tier));
@@ -199,6 +203,9 @@ void AssistantLimits::AlertGroup(Transaction& transaction, const Moment& moment,
         return;
     }
     const KeyValueTable month = usageMonthly_.GetMonth(transaction, moment.monthDateUs, TierName(tier));
+    if (month.empty()) {
+        return;
+    }
     const auto number = [&](std::string_view column) { return std::stoll(month.at(std::string(column))); };
     const AlertDue due = DueAlert(
         number(DbSchema::kAssistantUsageMonthlyMessages), *total,
@@ -242,6 +249,8 @@ void AssistantLimits::AlertBudget(Transaction& transaction, const Moment& moment
                  "everyone until " + until + ". Raise the budget to wake it now."
              : "Helpdesk: 80 percent of this month's budget of " + Usd(budgetCents)
                  + " is used. When it runs out, the helpdesk rests until " + until + ".");
+    // The group refused may have done nothing this month, and so have no row.
+    usageMonthly_.Add(transaction, moment.monthDateUs, TierName(tier), {});
     usageMonthly_.SetAlertSent(
         transaction, moment.monthDateUs, TierName(tier),
         full ? DbSchema::kAssistantUsageMonthlyBudgetAlert100Cents
