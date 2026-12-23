@@ -5,7 +5,7 @@
 
   "_env_reference_set_by_hand": "HONUWARE_ALLOW_DESTRUCTIVE (must be exactly \"1\"; anything else blocks --recreate_database), HONUWARE_SECRET_KEY (mandatory in production, dev fallback locally), HONUWARE_MAIL_APP_PASSWORD (seed time only), SCHEDULER_SERVICE_ACCOUNT_PASSWORD (seeding throws if unset), PORT (default differs per app: 18081 communityfinder, 18080 knottyyoga).",
 
-  "_env_reference_rare": "HONUWARE_VERSION (health response; falls back to \"unknown\"), HONUWARE_TENANT_MODE (Fixed default | Control), HONUWARE_FIXED_SITE_KEY (Fixed mode; defaults to the app database name), HONUWARE_CONTROL_DB_NAME (Control mode), HONUWARE_LOG_DEST, HONUWARE_TRUST_PROXY, HONUWARE_ORIGIN_SECRET, HONUWARE_DEV_CORS_ORIGIN, HONUWARE_APP_NAME (theme-bundle export metadata), CURL_CA_BUNDLE.",
+  "_env_reference_rare": "HONUWARE_VERSION (health response; falls back to \"unknown\"), HONUWARE_TENANT_MODE (Fixed default | Control), HONUWARE_FIXED_SITE_KEY (Fixed mode; defaults to the app database name), HONUWARE_CONTROL_DB_NAME (Control mode), HONUWARE_LOG_DEST, HONUWARE_TRUST_PROXY, HONUWARE_TRUSTED_PROXY_HOPS (proxies in front, default 1), HONUWARE_ORIGIN_SECRET, HONUWARE_DEV_CORS_ORIGIN, HONUWARE_APP_NAME (theme-bundle export metadata), CURL_CA_BUNDLE.",
 
   "_not_env_vars": "HONUWARE_API_BASE, HONUWARE_CRUD_ACCESS and HONUWARE_MOCK_OPTIONS are Angular DI tokens configured via environment.ts - setting them here does nothing. HONUWARE_SRC_DIR is container-side only; the Windows equivalent is the CMake cache variable FETCHCONTENT_SOURCE_DIR_HONUWARE.",
 

@@ -1,8 +1,11 @@
 #include "proxy_trust.h"
 
+#include <charconv>
 #include <cstdlib>
 #include <string>
 #include <string_view>
+#include <system_error>
+#include <vector>
 
 #include "util/env.h"
 #include "util/types.h"
@@ -23,26 +26,51 @@ std::string ResolveViewerScheme(const crow::request& req) {
     return StringTrim(req.get_header_value("X-Forwarded-Proto"));
 }
 
+int TrustedProxyHops() {
+    const char* val = std::getenv(kTrustedProxyHopsEnvVar);
+    if (val == nullptr) return kDefaultTrustedProxyHops;
+    std::string trimmed = StringTrim(val);
+    if (trimmed.empty()) return kDefaultTrustedProxyHops;
+    int hops = 0;
+    const char* end = trimmed.data() + trimmed.size();
+    auto [parsedTo, error] = std::from_chars(trimmed.data(), end, hops);
+    if (error != std::errc() || parsedTo != end || hops < 1) {
+        return kDefaultTrustedProxyHops;
+    }
+    return hops;
+}
+
 std::string ResolveViewerIp(const crow::request& req) {
     if (!ProxyTrustEnabled()) return "";
     std::string forwarded(req.get_header_value("X-Forwarded-For"));
     if (forwarded.empty()) return "";
 
-    // X-Forwarded-For is "client, proxy1, proxy2, ..."; only the first
-    // entry is the actual viewer. Everything after is the chain of
-    // intermediate hops and would be wrong to attribute to the viewer.
+    // Each proxy APPENDS the address it saw to whatever X-Forwarded-For
+    // arrived, so the list reads "<whatever the caller wrote>, <added by
+    // the farthest trusted proxy>, ..., <added by the nearest>". Only the
+    // entries our own proxies added can be believed: the viewer is the
+    // one TrustedProxyHops() from the right. Everything to its left was
+    // written by the caller, who can put any address there.
+    std::vector<std::string> entries;
     std::string_view view(forwarded);
-    auto comma = view.find(',');
-    std::string_view first = (comma == std::string_view::npos)
-        ? view
-        : view.substr(0, comma);
-    return StringTrim(first);
+    while (true) {
+        auto comma = view.find(',');
+        entries.push_back(StringTrim(view.substr(0, comma)));
+        if (comma == std::string_view::npos) break;
+        view.remove_prefix(comma + 1);
+    }
+
+    // Fewer entries than trusted hops: every entry was added by one of
+    // our proxies, and the left-most is the farthest one's view.
+    size_t hops = static_cast<size_t>(TrustedProxyHops());
+    size_t index = entries.size() > hops ? entries.size() - hops : 0;
+    return entries[index];
 }
 
 std::string ResolveClientIp(const crow::request& req) {
-    // Trusted proxy: ResolveViewerIp returns the first X-Forwarded-For
-    // entry (the actual viewer). When unset, fall through to Crow's
-    // connection peer.
+    // Trusted proxy: ResolveViewerIp returns the X-Forwarded-For entry
+    // our own proxy added (the actual viewer). When unset, fall through
+    // to Crow's connection peer.
     std::string viewer = ResolveViewerIp(req);
     if (!viewer.empty()) return viewer;
 

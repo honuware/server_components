@@ -3,6 +3,7 @@
 #include <gtest/gtest.h>
 #include <gmock/gmock.h>
 
+#include <cstdlib>
 #include <iostream>
 #include <memory>
 #include <sstream>
@@ -444,6 +445,89 @@ TEST(LoginTest, LoginRateLimitedReturns429) {
             "WHERE email_lower = $1",
             std::string(info.email));
         EXPECT_EQ(countStr, "3");
+    });
+    Auth::ServerConfig::Shutdown();
+}
+
+// Turns trust-proxy on for one test and off again after, whatever the
+// test's outcome, so no other test sees forwarded headers honoured.
+class TrustProxyOnScope {
+public:
+    TrustProxyOnScope() { SetVariable("HONUWARE_TRUST_PROXY", "1"); }
+    ~TrustProxyOnScope() { SetVariable("HONUWARE_TRUST_PROXY", nullptr); }
+
+private:
+    static void SetVariable(const char* name, const char* value) {
+#ifdef _WIN32
+        _putenv_s(name, value ? value : "");
+#else
+        if (value) setenv(name, value, /*overwrite=*/1);
+        else unsetenv(name);
+#endif
+    }
+};
+
+// Security review tenancy-injection S2 / authentication S4: behind
+// CloudFront the server used to take the FIRST X-Forwarded-For entry,
+// which is whatever the caller wrote, so a made-up first entry put every
+// failed sign-in in a fresh per-IP bucket. CloudFront appends the real
+// address on the right; two failures whose first entries differ but
+// whose right-most entry is the same count against that one address, and
+// the next sign-in from it is refused.
+TEST(LoginTest, LoginCountsFailuresUnderTheRightMostForwardedIp) {
+    Auth::ServerConfig::Shutdown();
+    Auth::ServerConfig::InitializeTestMode();
+    TrustProxyOnScope trustProxy;
+
+    TestDatabaseUtil testDb;
+    testDb.RunInTransaction("LoginCountsFailuresUnderTheRightMostForwardedIp",
+        [&](Transaction& tx) {
+        EndpointTestHelper endpointHelper(tx, testDb);
+        auto secrets = endpointHelper.GetSecretsHelper();
+        SeedAuthDurationSecrets(tx, secrets);
+        secrets->AddSecret(tx,
+            Secrets::kAuthLoginMaxFailuresPerIpPerWindow, "2");
+        secrets->AddSecret(tx,
+            Secrets::kAuthLoginFailureWindowInMicros,
+            std::to_string(60LL * 1000000LL));
+
+        Auth::PersonHelper personHelper(testDb.GetDatabaseHelper());
+        Auth::PersonInfo first{ "xff-first@example.com", "F", "L" };
+        Auth::PersonInfo second{ "xff-second@example.com", "F", "L" };
+        Auth::PersonInfo third{ "xff-third@example.com", "F", "L" };
+        personHelper.CreateFullyValidatedUser(tx, first, "Right!");
+        personHelper.CreateFullyValidatedUser(tx, second, "Right!");
+        personHelper.CreateFullyValidatedUser(tx, third, "Right!");
+
+        auto postLogin = [&](const std::string& email,
+                             const std::string& password,
+                             const std::string& forwardedFor) {
+            crow::request req;
+            req.method = crow::HTTPMethod::POST;
+            req.url = "/api/login";
+            req.body = PostLoginBody(email, password, false);
+            req.add_header("X-Forwarded-For", forwardedFor);
+            req.remote_ip_address = "130.176.0.9";  // the CloudFront edge
+            crow::response resp;
+            endpointHelper.GetWebApp().GetApp().handle_full(req, resp);
+            // The failure is recorded async; finish it before the next
+            // request reads the gate's counts.
+            ThreadPool::GetInstance().Shutdown();
+            return resp.code;
+        };
+
+        EXPECT_EQ(postLogin(first.email, "Wrong!", "1.1.1.1, 203.0.113.7"), 401);
+        EXPECT_EQ(postLogin(second.email, "Wrong!", "2.2.2.2, 203.0.113.7"), 401);
+
+        std::string countStr = tx.RunSqlStatementReturningOneValue(
+            "SELECT count(*) FROM login_attempts "
+            "WHERE ip = $1 AND success = false",
+            std::string("203.0.113.7"));
+        EXPECT_EQ(countStr, "2");
+
+        // The right password from the same address, under yet another
+        // made-up first entry, is refused: that address's bucket is full.
+        EXPECT_EQ(postLogin(third.email, "Right!", "3.3.3.3, 203.0.113.7"), 429);
     });
     Auth::ServerConfig::Shutdown();
 }

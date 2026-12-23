@@ -415,6 +415,7 @@ need none of these — the defaults already resolve to the shared docker Postgre
 | `HONUWARE_CONTROL_DB_NAME` | Control mode only |
 | `HONUWARE_LOG_DEST` | where the `LogXxx()` streams write |
 | `HONUWARE_TRUST_PROXY`, `HONUWARE_ORIGIN_SECRET`, `HONUWARE_DEV_CORS_ORIGIN` | auth and CORS |
+| `HONUWARE_TRUSTED_PROXY_HOPS` | with `HONUWARE_TRUST_PROXY` on, how many proxies of our own sit in front of the server, each appending to `X-Forwarded-For` (`Auth::TrustedProxyHops`, `business_logic/auth/proxy_trust.h`). The client IP the sign-in limits, `login_attempts`, `auth_events` and waivers record is the entry that many from the right; entries to its left are the caller's own writing and never count. Unset, empty or not a whole number of at least 1 ⇒ `1`, CloudFront straight to the server; a load balancer between them makes it `2` |
 | `HONUWARE_ASSISTANT_*` | the model an assistant talks to; off by default. `CLAUDE.md` (*Environment variables*) has a row for each |
 | `HONUWARE_APP_NAME` | theme-bundle export metadata only; empty when unset |
 | `CURL_CA_BUNDLE` | overrides the working-directory-relative `certs/cacert.pem` |
