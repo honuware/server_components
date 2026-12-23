@@ -1,0 +1,28 @@
+target_sources(honuware_video
+    PRIVATE
+    effective_permissions_provider.h
+    effective_permissions_provider.cpp
+    playback_resolver.h
+    playback_resolver.cpp
+    share_link_gate.h
+    share_link_gate.cpp
+    share_link_service.h
+    share_link_service.cpp
+    video_access_policy.h
+    video_access_policy.cpp
+    video_key_value_table.h
+    video_key_value_table.cpp
+    video_service.h
+    video_service.cpp
+)
+
+target_sources(${HONUWARE_VIDEO_TESTS_TARGET}
+    PUBLIC
+    effective_permissions_provider_test.cpp
+    playback_resolver_test.cpp
+    share_link_gate_test.cpp
+    share_link_service_test.cpp
+    video_access_policy_test.cpp
+    video_key_value_table_test.cpp
+    video_service_test.cpp
+)

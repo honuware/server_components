@@ -11,3 +11,5 @@ target_sources(${HONUWARE_VIDEO_TESTS_TARGET}
     video_seed_data_test.cpp
     migration/video_migrations_test.cpp
 )
+
+add_subdirectory(video)
