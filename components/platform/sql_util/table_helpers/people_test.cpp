@@ -732,5 +732,61 @@ TEST(PeopleTableTest, DeletePersonNonexistentId) {
 // TODO: If schema uses triggers/defaults for created_at/updated_at, add tests to validate them.
 // TODO: Add email format validation tests if constraints are present at the DB layer.
 
+// VAMP parity Phase 25: people without a sign-in.
+
+TEST(PeopleTableTest, AddPersonWithoutSignInHasAPlaceholderAddressAndNoPassword) {
+    TestDatabaseUtil testDatabaseUtil;
+    testDatabaseUtil.RunInTransaction("AddPersonWithoutSignIn", [&](Transaction& transaction) {
+        People people(testDatabaseUtil.GetDatabaseHelper());
+
+        const int64_t id = people.AddPersonWithoutSignIn(transaction, "Ava", "Williams");
+
+        KeyValueTable person = people.GetPersonById(transaction, id);
+        EXPECT_EQ(person.at(std::string(DbSchema::kPeopleEmail)),
+                  "no-sign-in-" + std::to_string(id) + "@no-sign-in.invalid");
+        EXPECT_EQ(person.at(std::string(DbSchema::kPeopleEmail)), NoSignInEmail(id));
+        EXPECT_EQ(person.at(std::string(DbSchema::kPeopleFirstName)), "Ava");
+        EXPECT_EQ(person.at(std::string(DbSchema::kPeopleLastName)), "Williams");
+        EXPECT_EQ(person.at(std::string(DbSchema::kPeoplePasswordHash)), "!");
+        EXPECT_FALSE(person.at(std::string(DbSchema::kPeopleEmailVerifiedAt)).empty());
+    });
+}
+
+TEST(PeopleTableTest, TwoPeopleWithoutSignInOfTheSameNameGetDifferentAddresses) {
+    TestDatabaseUtil testDatabaseUtil;
+    testDatabaseUtil.RunInTransaction("TwoWithoutSignIn", [&](Transaction& transaction) {
+        People people(testDatabaseUtil.GetDatabaseHelper());
+
+        const int64_t first = people.AddPersonWithoutSignIn(transaction, "Ava", "Williams");
+        const int64_t second = people.AddPersonWithoutSignIn(transaction, "Ava", "Williams");
+
+        EXPECT_NE(first, second);
+        EXPECT_NE(people.GetPersonById(transaction, first).at(std::string(DbSchema::kPeopleEmail)),
+                  people.GetPersonById(transaction, second).at(std::string(DbSchema::kPeopleEmail)));
+    });
+}
+
+TEST(PeopleTableTest, IsNoSignInEmailIsThatDomainOnly) {
+    EXPECT_TRUE(IsNoSignInEmail(NoSignInEmail(5)));
+    EXPECT_TRUE(IsNoSignInEmail(" No-Sign-In-5@NO-SIGN-IN.invalid "));
+
+    EXPECT_FALSE(IsNoSignInEmail("merged-5@merged.invalid"));
+    EXPECT_FALSE(IsNoSignInEmail("kit@example.com"));
+    EXPECT_FALSE(IsNoSignInEmail("kit@also-no-sign-in.invalid"));
+    EXPECT_FALSE(IsNoSignInEmail("no-sign-in.invalid"));
+    EXPECT_FALSE(IsNoSignInEmail(""));
+}
+
+TEST(PeopleTableTest, IsReservedEmailAddressIsEveryInvalidDomain) {
+    EXPECT_TRUE(IsReservedEmailAddress(NoSignInEmail(5)));
+    EXPECT_TRUE(IsReservedEmailAddress("merged-5@merged.invalid"));
+    EXPECT_TRUE(IsReservedEmailAddress(" Merged-5@MERGED.Invalid "));
+    EXPECT_TRUE(IsReservedEmailAddress("NO-SIGN-IN-5@No-Sign-In.INVALID"));
+
+    EXPECT_FALSE(IsReservedEmailAddress("kit@example.com"));
+    EXPECT_FALSE(IsReservedEmailAddress("kit.invalid@example.com"));
+    EXPECT_FALSE(IsReservedEmailAddress(""));
+}
+
 } // namespace
 } // namespace TableHelpers

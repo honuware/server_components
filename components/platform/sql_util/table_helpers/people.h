@@ -15,6 +15,22 @@ namespace TableHelpers {
 // feedback 4.8, OQ-57).
 std::string NormalizePersonEmail(std::string_view email);
 
+// VAMP parity Phase 25: a person without a sign-in (a child, say, whom a
+// guardian books for) is an ordinary people row whose address is a placeholder
+// at this domain. No mail reaches it and nobody can sign in with it.
+inline constexpr std::string_view kNoSignInEmailDomain = "no-sign-in.invalid";
+
+// The placeholder address of the person with this id.
+std::string NoSignInEmail(int64_t personId);
+
+// True for an address at kNoSignInEmailDomain: its person has no sign-in.
+bool IsNoSignInEmail(std::string_view email);
+
+// True for an address no account may be made at or changed to: any whose domain
+// ends in `.invalid`, which covers people without a sign-in and merged-away
+// accounts.
+bool IsReservedEmailAddress(std::string_view email);
+
 class People
 {
 public:
@@ -29,6 +45,13 @@ public:
         std::string_view firstName,
         std::string_view lastName,
         std::string_view passwordHash);
+    // Adds a person who has no sign-in (IsNoSignInEmail) and returns their id.
+    // Their password hash is one nothing verifies against. Their address counts
+    // as verified, so searches that leave out unverified accounts find them.
+    int64_t AddPersonWithoutSignIn(
+        Transaction& transaction,
+        std::string_view firstName,
+        std::string_view lastName);
     KeyValueTableArray GetPeople(Transaction& transaction) const;
     KeyValueTable GetPersonById(Transaction& transaction, int64_t personId) const;
     KeyValueTable LookupPersonByEmail(
