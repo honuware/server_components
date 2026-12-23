@@ -757,17 +757,46 @@ TEST(AssistantTurnRunnerTest, ATurnThatFailsBeforeAnythingIsAnsweredIsntCounted)
         bench.claude->onSend = nullptr;
         EXPECT_EQ(counted(), "0 0");
 
-        // Claude answered, and a tool ran, before it stopped.
+        // A tool ran before it stopped, but the person still has no answer.
         bench.claude->QueueToolUse("t1", "things_find", R"({"text":"a"})");
         bench.claude->QueueFailure(Claude::Failure::Overloaded, 529);
-        EXPECT_EQ(bench.Say("Find a").messagesLeft, 1);
-        EXPECT_EQ(counted(), "1 1");
-        // It had begun to, and stopped after a pause.
+        EXPECT_EQ(bench.Say("Find a").messagesLeft, 2);
+        EXPECT_EQ(counted(), "0 0");
+        // Time ran out while the tool did.
+        bench.claude->QueueToolUse("t2", "things_find", R"({"text":"a"})");
+        bench.onTool = [&bench] { bench.now += kLongestTurn; };
+        const TurnReply late = bench.Say("Find a");
+        bench.onTool = nullptr;
+        EXPECT_THAT(late.text, HasSubstr("took too long"));
+        EXPECT_EQ(late.messagesLeft, 2);
+        EXPECT_EQ(counted(), "0 0");
+        // It stopped after a pause.
         bench.claude->QueueResponse(ResponseJson(R"([{"type":"text","text":"Searching"}])", "pause_turn"));
         bench.claude->QueueFailure(Claude::Failure::Overloaded, 529);
-        EXPECT_EQ(bench.Say("Hi").messagesLeft, 0);
-        EXPECT_EQ(counted(), "2 2");
-        EXPECT_EQ(bench.Say("Hi").limit.limit, Limit::Allowance);
+        EXPECT_EQ(bench.Say("Hi").messagesLeft, 2);
+        EXPECT_EQ(counted(), "0 0");
+        // Something broke after a tool: not even the reply gets there.
+        bench.claude->QueueToolUse("t3", "cart_add", R"({"text":"a"})");
+        bench.onTool = [&bench] {
+            bench.claude->onSend = [] { throw std::runtime_error("something broke"); };
+        };
+        EXPECT_THROW(bench.Say("Book a"), std::runtime_error);
+        bench.onTool = nullptr;
+        bench.claude->onSend = nullptr;
+        EXPECT_EQ(counted(), "0 0");
+    });
+}
+
+TEST(AssistantTurnRunnerTest, ATurnThatFailsAfterDoingSomethingInTheBrowserIsCounted) {
+    WithBench("TurnDidSomething", [](TurnBench& bench) {
+        bench.secrets->AddSecretTest(Secrets::kAssistantIncludedMessages, "2");
+        bench.claude->QueueToolUse("t1", "cart_add", R"({"text":"a"})");
+        bench.claude->QueueFailure(Claude::Failure::Overloaded, 529);
+        const TurnReply reply = bench.Say("Book a");
+        EXPECT_EQ(reply.actions.size(), 1u) << "it's in their cart all the same";
+        EXPECT_EQ(reply.messagesLeft, 1);
+        EXPECT_EQ(bench.txn.RunSqlStatementReturningOneValue(
+                      "SELECT SUM(messages) FROM assistant_usage_monthly"), "1");
     });
 }
 
@@ -781,6 +810,9 @@ TEST(AssistantTurnRunnerTest, AnExtraMessageThatFailsIsntCharged) {
         for (int i = 0; i < 3; ++i) {
             bench.claude->QueueFailure(Claude::Failure::Overloaded, 529);
             EXPECT_THAT(bench.Say("Hi").text, HasSubstr("can't answer right now"));
+            bench.claude->QueueToolUse("t" + std::to_string(i), "things_find", R"({"text":"a"})");
+            bench.claude->QueueFailure(Claude::Failure::Overloaded, 529);
+            EXPECT_THAT(bench.Say("Find a").text, HasSubstr("can't answer right now"));
         }
         EXPECT_THAT(bench.secrets->LookupSecretTest(Secrets::kAssistantExtraUsage),
             HasSubstr(R"("charge_millicents":0)"));

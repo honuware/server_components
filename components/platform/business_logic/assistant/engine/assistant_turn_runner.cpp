@@ -254,7 +254,7 @@ TurnReply TurnRunner::SendMessage(
                 limits.StartTurn(transaction, person_.tier, person_.id, turn.conversationId);
             if (!decision.Allowed()) throw Stop{Limited(decision)};
             turn.startedUs = decision.startedUs;
-            turn.unanswered = decision;
+            turn.counted = decision;
             turn.reply.messagesLeft = decision.messagesLeft;
 
             const KeyValueTableArray rows = TableHelpers::AssistantMessages(parts_.database)
@@ -384,7 +384,7 @@ TurnReply TurnRunner::RunGuarded(
         // Otherwise the person hears "Still answering" until the turn is stale.
         try {
             parts_.transactions->RunInTransaction([&](Transaction& transaction) {
-                TakeBackUnanswered(transaction, turn);
+                TakeBack(transaction, turn);
                 Finish(transaction, turn);
             });
         } catch (const std::exception& e) {
@@ -405,24 +405,25 @@ void TurnRunner::Finish(Transaction& transaction, Turn& turn) {
     Limits(turn).FinishTurn(transaction, turn.conversationId, turn.startedUs);
 }
 
-void TurnRunner::TakeBackUnanswered(Transaction& transaction, const Turn& turn) {
-    if (turn.unanswered) {
-        Limits(turn).UncountTurn(transaction, person_.tier, person_.id, *turn.unanswered);
+void TurnRunner::TakeBack(Transaction& transaction, const Turn& turn) {
+    if (turn.counted) {
+        Limits(turn).UncountTurn(transaction, person_.tier, person_.id, *turn.counted);
     }
 }
 
 void TurnRunner::EndWith(Turn& turn, const std::string& text, const Claude::Response* response) {
     turn.reply.text = text;
-    if (response == nullptr && turn.unanswered) {
-        turn.reply.messagesLeft = turn.unanswered->messagesLeft + 1;
+    const bool gotNothing = response == nullptr && turn.reply.actions.empty();
+    if (gotNothing && turn.counted) {
+        turn.reply.messagesLeft = turn.counted->messagesLeft + 1;
     }
     parts_.transactions->RunInTransaction([&](Transaction& transaction) {
         turn.reply.messageId = Add(transaction, turn, DbSchema::kAssistantMessagesRoleAssistant,
             TextContent({text}), text, response);
         if (response != nullptr) {
             RecordCall(transaction, turn, *response, Claude::CostMicros(response->usage, parts_.prices));
-        } else {
-            TakeBackUnanswered(transaction, turn);
+        } else if (gotNothing) {
+            TakeBack(transaction, turn);
         }
         if (turn.reply.conversationOver) {
             TableHelpers::AssistantConversations(parts_.database).SetStatus(transaction,
@@ -490,7 +491,6 @@ void TurnRunner::Loop(Turn& turn) {
                     Claude::CostMicros(response.usage, parts_.prices));
                 LoadConversation(transaction, turn);
             });
-            turn.unanswered.reset();
             continue;
         case Claude::StopReason::ToolUse:
             if (answerNow || response.toolCalls.empty()) {
@@ -552,7 +552,6 @@ void TurnRunner::Loop(Turn& turn) {
             }
         });
         if (run.cardCall != nullptr) return;
-        turn.unanswered.reset();
     }
 }
 
