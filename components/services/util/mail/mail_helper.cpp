@@ -8,17 +8,19 @@
 #include <string>
 #include <string_view>
 #include <tuple>
+#include <utility>
 
 // mailio includes
 #include <mailio/message.hpp>
 
 #include "smtp_session.h"
-#include "util/types.h"
 
 #include <openssl/evp.h>
 
+#include "util/logging.h"
 #include "util/secrets/secrets_helper.h"
 #include "util/secrets/secret_keys.h"
+#include "util/types.h"
 
 #include "sql_util/database_access/transaction.h"
 
@@ -36,6 +38,12 @@ void MailMessage::AddAttachment(const std::string& filename,
                                 const std::string& content,
                                 const std::string& contentType) {
     attachments_.push_back({filename, content, contentType});
+}
+
+MailMessage MailMessage::WithRecipients(MailAddressList to) const {
+    MailMessage message(*this);
+    message.to_ = std::move(to);
+    return message;
 }
 
 namespace {
@@ -304,6 +312,35 @@ void MailHelperImpl::SendMail(const MailMessage& message) {
     session.Deliver(message.GetFrom().address, recipients, text);
 }
 
+class DeliverableMailHelper : public MailHelper {
+public:
+    explicit DeliverableMailHelper(MailHelperPtr inner) : inner_(std::move(inner)) {}
+
+    void SendMail(const MailMessage& message) override {
+        MailAddressList deliverable;
+        for (const MailAddress& to : message.GetTo()) {
+            if (IsUndeliverableAddress(to.address)) {
+                // The address stays out of the log.
+                LogInfo() << "[mail] event=undeliverable_recipient_dropped\n";
+            } else {
+                deliverable.push_back(to);
+            }
+        }
+        if (deliverable.size() == message.GetTo().size()) {
+            inner_->SendMail(message);
+        } else if (!deliverable.empty()) {
+            inner_->SendMail(message.WithRecipients(std::move(deliverable)));
+        }
+    }
+
+    std::string SmtpUsernameFor(const MailAddress& from) const override {
+        return inner_->SmtpUsernameFor(from);
+    }
+
+private:
+    MailHelperPtr inner_;
+};
+
 }  // namespace {
 
 std::string MailMessageText(const MailMessage& message) {
@@ -323,6 +360,28 @@ std::string MailMessageText(const MailMessage& message) {
     std::string mailioText;
     msg.format(mailioText, {/*dot_escape*/true});
     return text + mailioText;
+}
+
+bool IsUndeliverableAddress(std::string_view address) {
+    std::string domain = StringToLower(StringTrim(address));
+    const size_t at = domain.rfind('@');
+    if (at == std::string::npos) {
+        return false;
+    }
+    domain.erase(0, at + 1);
+    // A trailing dot names the same domain.
+    while (!domain.empty() && domain.back() == '.') {
+        domain.pop_back();
+    }
+    // The dot in front makes "invalid" itself match, and "notinvalid" not.
+    return ("." + domain).ends_with(".invalid");
+}
+
+MailHelperPtr WithoutUndeliverableRecipients(MailHelperPtr inner) {
+    if (!inner) {
+        return nullptr;
+    }
+    return std::make_shared<DeliverableMailHelper>(std::move(inner));
 }
 
 MailAuthMethod ParseMailAuthMethod(const std::string_view methodStr) {
@@ -359,8 +418,8 @@ MailHelperPtr MakeMailHelper(
     const std::string_view password,
     MailAuthMethod authMethod,
     std::chrono::milliseconds timeout) {
-    return std::make_shared<MailHelperImpl>(
-        server, port, smtpUsername, password, authMethod, timeout);
+    return WithoutUndeliverableRecipients(std::make_shared<MailHelperImpl>(
+        server, port, smtpUsername, password, authMethod, timeout));
 }
 
 MailHelperPtr MakeMailHelper(Transaction& transaction, Secrets::SecretsHelperPtr secretsHelper) {

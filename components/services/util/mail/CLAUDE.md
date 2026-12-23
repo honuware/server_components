@@ -38,7 +38,7 @@ When the code is extracted into components, this directory becomes part of
 |------|---------|
 | `tenant_branding.h` | `Mail::TenantBranding` struct (studio name, sender, website) substituted into framework mail bodies so they carry no hardcoded brand |
 | `mail_helper.h` | `MailAddress` / `MailMessage` value types and the `MailHelper` interface |
-| `mail_helper.cpp` | Writes the message with mailio (`MailMessageText`) and sends it; `MakeMailHelper(Transaction&, SecretsHelperPtr)` reads SMTP config from `config_secrets` |
+| `mail_helper.cpp` | Writes the message with mailio (`MailMessageText`) and sends it; `MakeMailHelper(Transaction&, SecretsHelperPtr)` reads SMTP config from `config_secrets`. Every `MakeMailHelper` answers its helper wrapped in `WithoutUndeliverableRecipients`, which never sends to an `.invalid` address |
 | `smtp_session.h/cpp` | One timed connection to the mail server. It says what `mailio::smtps` says; the header has why it isn't `mailio::smtps` |
 | `mail_helper_test_util.h/cpp` | `TestMailHelper` — in-memory capture of sent messages for tests |
 
