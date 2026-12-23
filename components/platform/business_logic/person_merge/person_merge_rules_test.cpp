@@ -2,6 +2,7 @@
 
 #include <gtest/gtest.h>
 
+#include "db_schema/assistant_tables.h"
 #include "db_schema/device_tokens.h"
 #include "db_schema/email_verifications.h"
 #include "db_schema/password_reset_tokens.h"
@@ -41,17 +42,18 @@ TEST(PersonMergeRulesTest, ALaterRuleForTheSameTableReplacesTheEarlierOne) {
     EXPECT_EQ(rules.Rules().size(), 1u);
 }
 
-TEST(PersonMergeRulesTest, FrameworkRulesDeleteSignInStateAndMoveRoles) {
+TEST(PersonMergeRulesTest, FrameworkRulesDeleteSignInStateAndConversationsAndMoveRoles) {
     PersonMergeRules rules = PersonMergeRules::Framework();
 
     for (std::string_view table : {
              DbSchema::kSessionsTable, DbSchema::kDeviceTokensTable,
-             DbSchema::kEmailVerificationsTable, DbSchema::kPasswordResetTokensTable }) {
+             DbSchema::kEmailVerificationsTable, DbSchema::kPasswordResetTokensTable,
+             DbSchema::kAssistantConversationsTable, DbSchema::kAssistantActionsTable }) {
         EXPECT_EQ(rules.RuleFor(table).action, RowAction::Delete) << table;
     }
     EXPECT_TRUE(rules.HasRule(DbSchema::kRoleAssignmentsTable));
     EXPECT_EQ(rules.RuleFor(DbSchema::kRoleAssignmentsTable).action, RowAction::Move);
-    EXPECT_EQ(rules.Rules().size(), 5u);
+    EXPECT_EQ(rules.Rules().size(), 7u);
 }
 
 TEST(PersonMergeRulesTest, AddBringsAnotherSetOfRulesInAndItsRuleWins) {

@@ -41,7 +41,8 @@ class PersonMergeRules {
 public:
     // The framework's own tables that point at a person: sign-in state is
     // deleted (the duplicate's sessions, remembered devices and pending
-    // tokens), role assignments move.
+    // tokens), and so are its conversations with the assistant; role
+    // assignments move.
     static PersonMergeRules Framework();
 
     // Each returns this, so an application can chain its rules.

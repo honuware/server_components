@@ -62,6 +62,7 @@
 #include "endpoints/admin_cleanup_expired_tokens.h"
 #include "endpoints/admin_cleanup_login_attempts.h"
 #include "endpoints/admin_cleanup_scaled_photos.h"
+#include "endpoints/admin_assistant_retention.h"
 #include "endpoints/admin_cleanup_idempotency_keys.h"
 #include "endpoints/admin_notify_admin_alerts.h"
 
@@ -183,6 +184,7 @@ void RegisterFrameworkEndpoints() {
     anchor = reinterpret_cast<AnchorFunc>(&PostAdminCleanupScaledPhotos);
     anchor = reinterpret_cast<AnchorFunc>(&PostAdminCleanupIdempotencyKeys);
     anchor = reinterpret_cast<AnchorFunc>(&PostAdminNotifyAdminAlerts);
+    anchor = reinterpret_cast<AnchorFunc>(&PostAdminAssistantRetention);
 }
 
 }  // namespace Endpoints

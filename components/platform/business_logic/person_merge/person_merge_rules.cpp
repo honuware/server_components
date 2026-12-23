@@ -1,5 +1,6 @@
 #include "business_logic/person_merge/person_merge_rules.h"
 
+#include "db_schema/assistant_tables.h"
 #include "db_schema/device_tokens.h"
 #include "db_schema/email_verifications.h"
 #include "db_schema/password_reset_tokens.h"
@@ -21,6 +22,11 @@ PersonMergeRules PersonMergeRules::Framework() {
     // Both accounts' roles end up on the one that is kept. A role both had is
     // kept once (the unique person-and-role constraint).
     rules.MoveRows(DbSchema::kRoleAssignmentsTable);
+    // What the duplicate said to the assistant was private to that account, so it
+    // isn't shown to whoever keeps the other (Helpdesk Phase 2). Their daily
+    // counts and the notices they acknowledged have no rule, so they move.
+    rules.DeleteRows(DbSchema::kAssistantConversationsTable);
+    rules.DeleteRows(DbSchema::kAssistantActionsTable);
     return rules;
 }
 

@@ -25,6 +25,7 @@ inline constexpr std::string_view kJobCleanupLoginAttempts = "cleanup_login_atte
 inline constexpr std::string_view kJobCleanupScaledPhotos = "cleanup_scaled_photos";
 inline constexpr std::string_view kJobCleanupIdempotencyKeys = "cleanup_idempotency_keys";
 inline constexpr std::string_view kJobNotifyAdminAlerts = "notify_admin_alerts";
+inline constexpr std::string_view kJobAssistantRetention = "assistant_retention";
 
 // Every job above, in that order.
 const std::vector<std::string_view>& PlatformJobNames();
@@ -36,6 +37,7 @@ const std::vector<std::string_view>& PlatformJobNames();
 //   cleanup_scaled_photos    {"scaled_photos_deleted"}
 //   cleanup_idempotency_keys {"idempotency_keys_deleted"}
 //   notify_admin_alerts      {"alerts_count", "mail_sent", "last_notified_us"}
+//   assistant_retention      {"conversations_deleted", "snapshots_deleted", "person_usage_deleted"}
 // Throws when a job fails (only the digest's send can); the caller's
 // transaction then rolls back.
 std::optional<Json::Value> RunPlatformJob(

@@ -3,6 +3,7 @@
 #include <stdexcept>
 #include <string>
 
+#include "business_logic/assistant/assistant_retention.h"
 #include "business_logic/auth/token_cleanup_helper.h"
 #include "business_logic/images/image_helper.h"
 #include "business_logic/scheduled_jobs/admin_alerts_digest.h"
@@ -66,6 +67,17 @@ Json::Value NotifyAdminAlerts(Transaction& transaction, DatabaseHelper databaseH
     });
 }
 
+Json::Value AssistantRetention(Transaction& transaction, DatabaseHelper databaseHelper,
+                               Secrets::SecretsHelper& secrets) {
+    const Assistant::RetentionResult result =
+        Assistant::RunAssistantRetention(transaction, databaseHelper, secrets);
+    return Json::Value(Json::JsonObject{
+        { "conversations_deleted", Json::Value(result.conversationsDeleted) },
+        { "snapshots_deleted", Json::Value(result.snapshotsDeleted) },
+        { "person_usage_deleted", Json::Value(result.personUsageDeleted) },
+    });
+}
+
 }  // namespace
 
 const std::vector<std::string_view>& PlatformJobNames() {
@@ -75,6 +87,7 @@ const std::vector<std::string_view>& PlatformJobNames() {
         kJobCleanupScaledPhotos,
         kJobCleanupIdempotencyKeys,
         kJobNotifyAdminAlerts,
+        kJobAssistantRetention,
     };
     return names;
 }
@@ -99,6 +112,9 @@ std::optional<Json::Value> RunPlatformJob(
     }
     if (jobName == kJobNotifyAdminAlerts) {
         return NotifyAdminAlerts(transaction, databaseHelper, secrets, mailHelper);
+    }
+    if (jobName == kJobAssistantRetention) {
+        return AssistantRetention(transaction, databaseHelper, secrets);
     }
     return std::nullopt;
 }

@@ -38,6 +38,7 @@ TEST(PlatformJobsTest, EveryJobRunsOnAnEmptyDatabaseAndReportsItsCounts) {
             { kJobCleanupScaledPhotos, { "scaled_photos_deleted" } },
             { kJobCleanupIdempotencyKeys, { "idempotency_keys_deleted" } },
             { kJobNotifyAdminAlerts, { "alerts_count", "mail_sent", "last_notified_us" } },
+            { kJobAssistantRetention, { "conversations_deleted", "snapshots_deleted", "person_usage_deleted" } },
         };
         ASSERT_EQ(PlatformJobNames().size(), expected.size());
         for (size_t index = 0; index < expected.size(); ++index) {
