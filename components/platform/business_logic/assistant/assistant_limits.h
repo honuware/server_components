@@ -13,12 +13,23 @@
 #include "sql_util/table_helpers/assistant_person_usage_daily.h"
 #include "sql_util/table_helpers/assistant_tool_usage_monthly.h"
 #include "sql_util/table_helpers/assistant_usage_monthly.h"
+#include "sql_util/table_helpers/assistant_visitor_usage_daily.h"
+#include "sql_util/table_helpers/assistant_visitors.h"
 #include "util/claude/claude_messages.h"
 
 namespace Assistant {
 
 // A turn that has run this long is taken to have died with its server.
 inline constexpr int64_t kStaleTurnUs = 60LL * 1'000'000LL;
+
+// A network address may send this many times what one visitor on it may, so a
+// fresh browser there doesn't start over.
+inline constexpr int64_t kVisitorAddressTimes = 3;
+
+// How many times a day a visitor may start over for each message they may send,
+// and an address have a new visitor. More could never be used, and each is rows
+// that anybody signed out can make.
+inline constexpr int64_t kVisitorStartsPerMessage = 2;
 
 enum class Limit {
     None,
@@ -36,6 +47,9 @@ struct TurnDecision {
     // may go ahead; 0 for StillAnswering, which ends when the answer does.
     int64_t resetsUs = 0;
     std::string message;
+    // For PersonDay and PersonMonth: it's what every visitor on the network
+    // address sent together, not this one alone.
+    bool wholeAddress = false;
     // How many more messages the nearest limit allows after this one. Set when
     // it may go ahead.
     int64_t messagesLeft = 0;
@@ -55,6 +69,10 @@ struct TurnDecision {
 //
 // A studio day and month are the studio's own: `timeZone` is its IANA name (the
 // application knows it; empty means UTC).
+//
+// `personId` may also be a signed-out visitor, as TableHelpers::AskerIdOfVisitor
+// writes them. They are counted by their cookie, and by the network address
+// their row has: set it before asking.
 class AssistantLimits {
 public:
     AssistantLimits(DatabaseHelper databaseHelper, AssistantSettings settings, std::string timeZone);
@@ -71,6 +89,15 @@ public:
     // Whether the person could send a message now. Changes nothing, and
     // promises nothing: StartTurn decides.
     TurnDecision Check(Transaction& transaction, Tier tier, int64_t personId) const;
+
+    // Check, for someone signed out who isn't a visitor yet: only what their
+    // network address and the group have left.
+    TurnDecision CheckAddress(Transaction& transaction, std::string_view addressKey) const;
+
+    // Whether the address may have another new visitor today, and whether a
+    // visitor may start another conversation. Both change nothing.
+    TurnDecision CheckNewVisitor(Transaction& transaction, std::string_view addressKey) const;
+    TurnDecision CheckNewConversation(Transaction& transaction, int64_t visitorAskerId) const;
 
     // Check, for a message that has been sent: a caller that turns it away
     // without going on to StartTurn tells the admins here what StartTurn's
@@ -109,13 +136,28 @@ private:
     struct Moment {
         int64_t nowUs = 0;
         int64_t dayDateUs = 0;
+        int64_t todayUs = 0;      // when the studio's day started
         int64_t monthDateUs = 0;
         int64_t tomorrowUs = 0;   // when the studio's next day starts
         int64_t nextMonthUs = 0;  // when its next month does
     };
     Moment Now(Transaction& transaction) const;
+    // What counts against someone: their own messages, and a visitor's address's.
+    struct Sent {
+        int64_t day = 0;
+        int64_t month = 0;
+        int64_t addressDay = 0;
+        int64_t addressMonth = 0;
+    };
+    Sent SentBy(Transaction& transaction, const Moment& moment, int64_t personId) const;
+    Sent SentFrom(
+        Transaction& transaction, const Moment& moment, std::string_view addressKey) const;
+    void CountMessage(
+        Transaction& transaction, const Moment& moment, Tier tier, int64_t personId);
     TurnDecision CheckAt(
         Transaction& transaction, const Moment& moment, Tier tier, int64_t personId) const;
+    TurnDecision CheckSent(
+        Transaction& transaction, const Moment& moment, Tier tier, const Sent& sent) const;
     void AlertGroup(Transaction& transaction, const Moment& moment, Tier tier);
     void AlertBudget(Transaction& transaction, const Moment& moment, Tier tier);
 
@@ -126,6 +168,8 @@ private:
     TableHelpers::AssistantUsageMonthly usageMonthly_;
     TableHelpers::AssistantToolUsageMonthly toolUsageMonthly_;
     TableHelpers::AssistantPersonUsageDaily personUsageDaily_;
+    TableHelpers::AssistantVisitors visitors_;
+    TableHelpers::AssistantVisitorUsageDaily visitorUsageDaily_;
 };
 
 }  // namespace Assistant

@@ -13,6 +13,8 @@
 #include "sql_util/table_helpers/assistant_person_usage_daily.h"
 #include "sql_util/table_helpers/assistant_prompt_snapshots.h"
 #include "sql_util/table_helpers/assistant_usage_monthly.h"
+#include "sql_util/table_helpers/assistant_visitor_usage_daily.h"
+#include "sql_util/table_helpers/assistant_visitors.h"
 #include "test/src/util/database_test_helper.h"
 #include "util/secrets/secret_keys.h"
 #include "util/secrets/secrets_helper_test_util.h"
@@ -131,6 +133,67 @@ TEST(AssistantRetentionTest, MonthlyUsageAndNoticesStayAndOldDailyCountsGo) {
         EXPECT_EQ(daily.GetCounts(transaction, person, nowUs, 0).month, 1);
         EXPECT_EQ(CountRows(transaction, DbSchema::kAssistantUsageMonthlyTable), 1);
         EXPECT_TRUE(notices.HasAcknowledged(transaction, person, 1));
+    });
+}
+
+TEST(AssistantRetentionTest, AVisitorsConversationIsKeptForSevenDaysAtMost) {
+    TestDatabaseUtil testDb;
+    testDb.RunInTransaction("RetentionVisitor", [&](Transaction& transaction) {
+        DatabaseHelper db = testDb.GetDatabaseHelper();
+        auto secrets = Secrets::Test::MakeTestSecretsHelper();
+        const int64_t nowUs = NowUs(transaction);
+        const int64_t person = testDb.AddPerson(transaction, "a@example.com", "A", "A", "h");
+        AddConversation(transaction, db, person, "t", nowUs - 8 * kDayUs);
+        TableHelpers::AssistantConversations conversations(db);
+        const int64_t visitor = TableHelpers::AskerIdOfVisitor(
+            TableHelpers::AssistantVisitors(db).Acknowledge(transaction, "k", "a", 1));
+        const auto add = [&](int64_t lastMessageUs) {
+            const int64_t id = conversations.AddConversation(
+                transaction, visitor, DbSchema::kAssistantTierVisitor, "t", "s");
+            conversations.StartTurn(transaction, id, lastMessageUs);
+            return id;
+        };
+        const int64_t old = add(nowUs - 7 * kDayUs - kHourUs);
+        const int64_t recent = add(nowUs - 7 * kDayUs + kHourUs);
+
+        RetentionResult result = RunAssistantRetention(transaction, db, *secrets);
+
+        EXPECT_EQ(result.visitorConversationsDeleted, 1);
+        EXPECT_EQ(result.conversationsDeleted, 1) << "the member's is kept for 30 days";
+        EXPECT_TRUE(conversations.GetConversation(transaction, old).empty());
+        EXPECT_FALSE(conversations.GetConversation(transaction, recent).empty());
+
+        // A studio that keeps everyone's for less keeps visitors' for less too.
+        secrets->AddSecret(transaction, Secrets::kAssistantRetentionDays, "2");
+        result = RunAssistantRetention(transaction, db, *secrets);
+        EXPECT_EQ(result.visitorConversationsDeleted, 1);
+        EXPECT_EQ(result.conversationsDeleted, 2);
+    });
+}
+
+TEST(AssistantRetentionTest, AVisitorAndTheirCountsGoOnceTheirCookieHasRunOut) {
+    TestDatabaseUtil testDb;
+    testDb.RunInTransaction("RetentionVisitorGone", [&](Transaction& transaction) {
+        DatabaseHelper db = testDb.GetDatabaseHelper();
+        const int64_t nowUs = NowUs(transaction);
+        TableHelpers::AssistantVisitors visitors(db);
+        const int64_t gone = visitors.Acknowledge(transaction, "gone", "a", 1);
+        transaction.RunSqlStatement("UPDATE assistant_visitors SET acknowledged_us = $1",
+            std::to_string(nowUs - kVisitorKeptDays * kDayUs - kHourUs));
+        const int64_t known = visitors.Acknowledge(transaction, "known", "a", 1);
+        TableHelpers::AssistantVisitorUsageDaily usage(db);
+        const std::string_view browser = DbSchema::kAssistantVisitorUsageDailyByBrowser;
+        usage.AddMessage(transaction, browser, "known", nowUs - 63 * kDayUs);
+        usage.AddMessage(transaction, browser, "known", nowUs - 32 * kDayUs);
+
+        const RetentionResult result =
+            RunAssistantRetention(transaction, db, *Secrets::Test::MakeTestSecretsHelper());
+
+        EXPECT_EQ(result.visitorsDeleted, 1);
+        EXPECT_EQ(result.visitorUsageDeleted, 1);
+        EXPECT_TRUE(visitors.GetVisitor(transaction, gone).empty());
+        EXPECT_FALSE(visitors.GetVisitor(transaction, known).empty());
+        EXPECT_EQ(usage.GetCounts(transaction, browser, "known", nowUs, 0).month, 1);
     });
 }
 

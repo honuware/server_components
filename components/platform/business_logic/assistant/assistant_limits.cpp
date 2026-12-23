@@ -51,8 +51,10 @@ AlertDue DueAlert(int64_t used, int64_t total, int64_t sent80, int64_t sent100) 
     return used * 100 >= total * 80 && sent80 < total ? AlertDue::At80 : AlertDue::None;
 }
 
-TurnDecision Refuse(Limit limit, int64_t resetsUs, std::string message) {
+TurnDecision Refuse(
+    Limit limit, int64_t resetsUs, std::string message, bool wholeAddress = false) {
     TurnDecision decision;
+    decision.wholeAddress = wholeAddress;
     decision.limit = limit;
     decision.resetsUs = resetsUs;
     decision.message = std::move(message);
@@ -69,7 +71,9 @@ AssistantLimits::AssistantLimits(
       conversations_(databaseHelper),
       usageMonthly_(databaseHelper),
       toolUsageMonthly_(databaseHelper),
-      personUsageDaily_(databaseHelper) {
+      personUsageDaily_(databaseHelper),
+      visitors_(databaseHelper),
+      visitorUsageDaily_(databaseHelper) {
 }
 
 void AssistantLimits::LockStudio(Transaction& transaction) {
@@ -82,6 +86,7 @@ AssistantLimits::Moment AssistantLimits::Now(Transaction& transaction) const {
     // Date tokens, not instants, so stepping a day or a month is exact across
     // daylight-saving changes; only the resets are turned back into instants.
     moment.dayDateUs = DateTimeUtil::LocalDateTokenUs(moment.nowUs, timeZone_);
+    moment.todayUs = DateTimeUtil::CalendarDateWallClockToUs(moment.dayDateUs, 0, timeZone_);
     moment.monthDateUs = DateTimeUtil::StartOfContainingMonthUs(moment.dayDateUs);
     moment.tomorrowUs = DateTimeUtil::CalendarDateWallClockToUs(moment.dayDateUs + kDayUs, 0, timeZone_);
     moment.nextMonthUs = DateTimeUtil::CalendarDateWallClockToUs(
@@ -91,6 +96,37 @@ AssistantLimits::Moment AssistantLimits::Now(Transaction& transaction) const {
 
 TurnDecision AssistantLimits::Check(Transaction& transaction, Tier tier, int64_t personId) const {
     return CheckAt(transaction, Now(transaction), tier, personId);
+}
+
+TurnDecision AssistantLimits::CheckAddress(
+    Transaction& transaction, std::string_view addressKey) const {
+    const Moment moment = Now(transaction);
+    return CheckSent(transaction, moment, Tier::Visitor, SentFrom(transaction, moment, addressKey));
+}
+
+TurnDecision AssistantLimits::CheckNewVisitor(
+    Transaction& transaction, std::string_view addressKey) const {
+    const Moment moment = Now(transaction);
+    const int64_t most = settings_.For(Tier::Visitor).dailyMessages * kVisitorAddressTimes
+        * kVisitorStartsPerMessage;
+    // One made in the day's first microsecond is today's.
+    if (visitors_.CountNewSince(transaction, addressKey, moment.todayUs - 1) >= most) {
+        return Refuse(Limit::PersonDay, moment.tomorrowUs,
+                      "Too many people have started a chat from this network today. More tomorrow.",
+                      /*wholeAddress=*/true);
+    }
+    return {};
+}
+
+TurnDecision AssistantLimits::CheckNewConversation(
+    Transaction& transaction, int64_t visitorAskerId) const {
+    const Moment moment = Now(transaction);
+    const int64_t most = settings_.For(Tier::Visitor).dailyMessages * kVisitorStartsPerMessage;
+    if (conversations_.CountStartedSince(transaction, visitorAskerId, moment.todayUs - 1) >= most) {
+        return Refuse(Limit::PersonDay, moment.tomorrowUs,
+                      "You've started too many chats today. More tomorrow.");
+    }
+    return {};
 }
 
 TurnDecision AssistantLimits::CheckMessage(
@@ -105,12 +141,63 @@ TurnDecision AssistantLimits::CheckMessage(
     return decision;
 }
 
+AssistantLimits::Sent AssistantLimits::SentFrom(
+    Transaction& transaction, const Moment& moment, std::string_view addressKey) const {
+    const TableHelpers::AssistantVisitorUsageDaily::Counts counts = visitorUsageDaily_.GetCounts(
+        transaction, DbSchema::kAssistantVisitorUsageDailyByAddress, addressKey,
+        moment.dayDateUs, moment.monthDateUs);
+    Sent sent;
+    sent.addressDay = counts.day;
+    sent.addressMonth = counts.month;
+    return sent;
+}
+
+AssistantLimits::Sent AssistantLimits::SentBy(
+    Transaction& transaction, const Moment& moment, int64_t personId) const {
+    if (!TableHelpers::IsVisitorAsker(personId)) {
+        const TableHelpers::AssistantPersonUsageDaily::Counts counts = personUsageDaily_.GetCounts(
+            transaction, personId, moment.dayDateUs, moment.monthDateUs);
+        return Sent{ .day = counts.day, .month = counts.month };
+    }
+    const KeyValueTable visitor =
+        visitors_.GetVisitor(transaction, TableHelpers::VisitorIdOfAsker(personId));
+    Sent sent = SentFrom(transaction, moment,
+                         visitor.at(std::string(DbSchema::kAssistantVisitorsAddressKey)));
+    const TableHelpers::AssistantVisitorUsageDaily::Counts counts = visitorUsageDaily_.GetCounts(
+        transaction, DbSchema::kAssistantVisitorUsageDailyByBrowser,
+        visitor.at(std::string(DbSchema::kAssistantVisitorsVisitorKey)),
+        moment.dayDateUs, moment.monthDateUs);
+    sent.day = counts.day;
+    sent.month = counts.month;
+    return sent;
+}
+
+void AssistantLimits::CountMessage(
+    Transaction& transaction, const Moment& moment, Tier tier, int64_t personId) {
+    if (!TableHelpers::IsVisitorAsker(personId)) {
+        personUsageDaily_.AddMessage(transaction, personId, moment.dayDateUs, TierName(tier));
+        return;
+    }
+    const KeyValueTable visitor =
+        visitors_.GetVisitor(transaction, TableHelpers::VisitorIdOfAsker(personId));
+    visitorUsageDaily_.AddMessage(
+        transaction, DbSchema::kAssistantVisitorUsageDailyByBrowser,
+        visitor.at(std::string(DbSchema::kAssistantVisitorsVisitorKey)), moment.dayDateUs);
+    visitorUsageDaily_.AddMessage(
+        transaction, DbSchema::kAssistantVisitorUsageDailyByAddress,
+        visitor.at(std::string(DbSchema::kAssistantVisitorsAddressKey)), moment.dayDateUs);
+}
+
 TurnDecision AssistantLimits::CheckAt(
     Transaction& transaction, const Moment& moment, Tier tier, int64_t personId) const {
     if (conversations_.HasTurnStartedSince(transaction, personId, moment.nowUs - kStaleTurnUs)) {
         return Refuse(Limit::StillAnswering, 0, "Still answering your last message.");
     }
+    return CheckSent(transaction, moment, tier, SentBy(transaction, moment, personId));
+}
 
+TurnDecision AssistantLimits::CheckSent(
+    Transaction& transaction, const Moment& moment, Tier tier, const Sent& sent) const {
     // The limits that last longest come first: "More tomorrow" would be wrong
     // for someone who has also used up their month.
     const int64_t spentMicros = usageMonthly_.GetStudioMonth(transaction, moment.monthDateUs).costMicros;
@@ -120,9 +207,9 @@ TurnDecision AssistantLimits::CheckAt(
     }
 
     const TierSettings& limits = settings_.For(tier);
-    const TableHelpers::AssistantPersonUsageDaily::Counts sent =
-        personUsageDaily_.GetCounts(transaction, personId, moment.dayDateUs, moment.monthDateUs);
-    int64_t left = limits.dailyMessages - sent.day;
+    const int64_t addressDaily = limits.dailyMessages * kVisitorAddressTimes;
+    // Only a visitor's address has sent anything, so these hold nobody else.
+    int64_t left = std::min(limits.dailyMessages - sent.day, addressDaily - sent.addressDay);
 
     if (limits.groupMonthlyMessages) {
         const int64_t groupLeft = *limits.groupMonthlyMessages
@@ -141,12 +228,24 @@ TurnDecision AssistantLimits::CheckAt(
                           "You've sent this month's " + std::to_string(*limits.monthlyMessages)
                               + " messages. More on the 1st.");
         }
-        left = std::min(left, monthLeft);
+        const int64_t addressMonthly = *limits.monthlyMessages * kVisitorAddressTimes;
+        if (sent.addressMonth >= addressMonthly) {
+            return Refuse(Limit::PersonMonth, moment.nextMonthUs,
+                          "People on this network have sent this month's "
+                              + std::to_string(addressMonthly) + " messages. More on the 1st.",
+                          /*wholeAddress=*/true);
+        }
+        left = std::min({left, monthLeft, addressMonthly - sent.addressMonth});
     }
     if (sent.day >= limits.dailyMessages) {
         return Refuse(Limit::PersonDay, moment.tomorrowUs,
                       "You've sent today's " + std::to_string(limits.dailyMessages)
                           + " messages. More tomorrow.");
+    }
+    if (sent.addressDay >= addressDaily) {
+        return Refuse(Limit::PersonDay, moment.tomorrowUs,
+                      "People on this network have sent today's " + std::to_string(addressDaily)
+                          + " messages. More tomorrow.", /*wholeAddress=*/true);
     }
 
     TurnDecision decision;
@@ -167,7 +266,7 @@ TurnDecision AssistantLimits::StartTurn(
         AlertGroup(transaction, moment, tier);
         return decision;
     }
-    personUsageDaily_.AddMessage(transaction, personId, moment.dayDateUs, TierName(tier));
+    CountMessage(transaction, moment, tier, personId);
     TableHelpers::AssistantUsage usage;
     usage.messages = 1;
     usageMonthly_.Add(transaction, moment.monthDateUs, TierName(tier), usage);

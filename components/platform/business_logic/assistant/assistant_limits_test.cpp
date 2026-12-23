@@ -79,6 +79,153 @@ std::vector<std::string> Alerts(Transaction& transaction, TestDatabaseUtil& test
     return alerts;
 }
 
+// Someone signed out, at an address, with a conversation.
+Person AddVisitor(Transaction& transaction, TestDatabaseUtil& testDb, const std::string& key,
+                  const std::string& address) {
+    Person visitor;
+    visitor.id = TableHelpers::AskerIdOfVisitor(
+        TableHelpers::AssistantVisitors(testDb.GetDatabaseHelper())
+            .Acknowledge(transaction, key, address, 1));
+    visitor.conversation = TableHelpers::AssistantConversations(testDb.GetDatabaseHelper())
+        .AddConversation(transaction, visitor.id, DbSchema::kAssistantTierVisitor, "t", "s");
+    return visitor;
+}
+
+TEST(AssistantLimitsTest, AVisitorsDayAndTheirAddresssAtTheirEdges) {
+    TestDatabaseUtil testDb;
+    testDb.RunInTransaction("LimitsVisitorDay", [&](Transaction& transaction) {
+        ScopedTestClock clock(transaction, kNoon);
+        AssistantSettings settings = RoomySettings();
+        settings.For(Tier::Visitor).dailyMessages = 2;
+        AssistantLimits limits = MakeLimits(testDb, settings);
+        const Person first = AddVisitor(transaction, testDb, "1", "home");
+        EXPECT_EQ(limits.CheckAddress(transaction, "home").messagesLeft, 1);
+
+        EXPECT_EQ(Send(transaction, limits, Tier::Visitor, first).messagesLeft, 1);
+        EXPECT_EQ(Send(transaction, limits, Tier::Visitor, first).messagesLeft, 0);
+        const TurnDecision own = Send(transaction, limits, Tier::Visitor, first);
+        EXPECT_EQ(own.limit, Limit::PersonDay);
+        EXPECT_FALSE(own.wholeAddress);
+        EXPECT_EQ(own.message, "You've sent today's 2 messages. More tomorrow.");
+
+        // Fresh cookies on the same network share three times as many: 6.
+        const Person second = AddVisitor(transaction, testDb, "2", "home");
+        EXPECT_TRUE(Send(transaction, limits, Tier::Visitor, second).Allowed());
+        EXPECT_TRUE(Send(transaction, limits, Tier::Visitor, second).Allowed());
+        const Person third = AddVisitor(transaction, testDb, "3", "home");
+        EXPECT_TRUE(Send(transaction, limits, Tier::Visitor, third).Allowed());
+        EXPECT_EQ(limits.CheckAddress(transaction, "home").messagesLeft, 0);
+        EXPECT_EQ(Send(transaction, limits, Tier::Visitor, third).messagesLeft, 0);
+
+        const Person fourth = AddVisitor(transaction, testDb, "4", "home");
+        const TurnDecision address = Send(transaction, limits, Tier::Visitor, fourth);
+        EXPECT_EQ(address.limit, Limit::PersonDay);
+        EXPECT_TRUE(address.wholeAddress);
+        EXPECT_EQ(address.message, "People on this network have sent today's 6 messages. More tomorrow.");
+        EXPECT_EQ(address.resetsUs, At("2026-12-16T00:00:00-08:00"));
+        EXPECT_TRUE(limits.CheckAddress(transaction, "home").wholeAddress);
+
+        // Another network, and people with accounts, carry on.
+        EXPECT_TRUE(Send(transaction, limits, Tier::Visitor,
+                         AddVisitor(transaction, testDb, "5", "work")).Allowed());
+        EXPECT_TRUE(Send(transaction, limits, Tier::Member, AddPerson(transaction, testDb, "a")).Allowed());
+        // Moving to another network brings the visitor's own count along.
+        TableHelpers::AssistantVisitors(testDb.GetDatabaseHelper())
+            .SetAddress(transaction, TableHelpers::VisitorIdOfAsker(first.id), "work");
+        EXPECT_EQ(limits.Check(transaction, Tier::Visitor, first.id).limit, Limit::PersonDay);
+    });
+}
+
+TEST(AssistantLimitsTest, AVisitorsMonthAndTheirAddresssAtTheirEdges) {
+    TestDatabaseUtil testDb;
+    testDb.RunInTransaction("LimitsVisitorMonth", [&](Transaction& transaction) {
+        ScopedTestClock clock(transaction, kNoon);
+        AssistantSettings settings = RoomySettings();
+        settings.For(Tier::Visitor).monthlyMessages = 1;
+        AssistantLimits limits = MakeLimits(testDb, settings);
+        const Person first = AddVisitor(transaction, testDb, "1", "home");
+        EXPECT_EQ(Send(transaction, limits, Tier::Visitor, first).messagesLeft, 0);
+        EXPECT_EQ(Send(transaction, limits, Tier::Visitor, first).limit, Limit::PersonMonth);
+
+        for (const char* key : { "2", "3" }) {
+            EXPECT_TRUE(Send(transaction, limits, Tier::Visitor,
+                             AddVisitor(transaction, testDb, key, "home")).Allowed());
+        }
+        const TurnDecision address = Send(
+            transaction, limits, Tier::Visitor, AddVisitor(transaction, testDb, "4", "home"));
+        EXPECT_EQ(address.limit, Limit::PersonMonth);
+        EXPECT_TRUE(address.wholeAddress);
+        EXPECT_EQ(address.message,
+                  "People on this network have sent this month's 3 messages. More on the 1st.");
+        EXPECT_EQ(address.resetsUs, At("2027-01-01T00:00:00-08:00"));
+    });
+}
+
+TEST(AssistantLimitsTest, TheVisitorsTotalRestsVisitorsOnly) {
+    TestDatabaseUtil testDb;
+    testDb.RunInTransaction("LimitsVisitorGroup", [&](Transaction& transaction) {
+        ScopedTestClock clock(transaction, kNoon);
+        AssistantSettings settings = RoomySettings();
+        settings.For(Tier::Visitor).groupMonthlyMessages = 2;
+        AssistantLimits limits = MakeLimits(testDb, settings);
+        EXPECT_TRUE(Send(transaction, limits, Tier::Visitor,
+                         AddVisitor(transaction, testDb, "1", "a")).Allowed());
+        EXPECT_TRUE(Send(transaction, limits, Tier::Visitor,
+                         AddVisitor(transaction, testDb, "2", "b")).Allowed());
+
+        const TurnDecision refused = Send(
+            transaction, limits, Tier::Visitor, AddVisitor(transaction, testDb, "3", "c"));
+        EXPECT_EQ(refused.limit, Limit::GroupMonth);
+        EXPECT_THAT(refused.message, HasSubstr("visitors"));
+        EXPECT_EQ(limits.CheckAddress(transaction, "never seen").limit, Limit::GroupMonth);
+        EXPECT_TRUE(Send(transaction, limits, Tier::Member, AddPerson(transaction, testDb, "a")).Allowed());
+    });
+}
+
+TEST(AssistantLimitsTest, AVisitorsSecondMessageWaitsForTheFirst) {
+    TestDatabaseUtil testDb;
+    testDb.RunInTransaction("LimitsVisitorTurn", [&](Transaction& transaction) {
+        ScopedTestClock clock(transaction, kNoon);
+        AssistantLimits limits = MakeLimits(testDb, RoomySettings());
+        const Person visitor = AddVisitor(transaction, testDb, "1", "home");
+        EXPECT_TRUE(limits.StartTurn(
+            transaction, Tier::Visitor, visitor.id, visitor.conversation).Allowed());
+        EXPECT_EQ(limits.Check(transaction, Tier::Visitor, visitor.id).limit, Limit::StillAnswering);
+        EXPECT_TRUE(limits.Check(
+            transaction, Tier::Visitor, AddVisitor(transaction, testDb, "2", "home").id).Allowed());
+    });
+}
+
+// Rows anybody signed out can make, so there's an end to them.
+TEST(AssistantLimitsTest, NewVisitorsAndTheirConversationsAreCappedEachDay) {
+    TestDatabaseUtil testDb;
+    testDb.RunInTransaction("LimitsVisitorStarts", [&](Transaction& transaction) {
+        ScopedTestClock clock(transaction, kNoon);
+        AssistantSettings settings = RoomySettings();
+        settings.For(Tier::Visitor).dailyMessages = 1;  // so 6 new visitors, and 2 conversations
+        AssistantLimits limits = MakeLimits(testDb, settings);
+        Person visitor;
+        for (int i = 0; i < 6; ++i) {
+            EXPECT_TRUE(limits.CheckNewVisitor(transaction, "home").Allowed()) << i;
+            visitor = AddVisitor(transaction, testDb, std::to_string(i), "home");
+        }
+        EXPECT_TRUE(limits.CheckNewVisitor(transaction, "home").wholeAddress);
+        EXPECT_TRUE(limits.CheckNewVisitor(transaction, "work").Allowed());
+
+        EXPECT_TRUE(limits.CheckNewConversation(transaction, visitor.id).Allowed());
+        TableHelpers::AssistantConversations(testDb.GetDatabaseHelper())
+            .AddConversation(transaction, visitor.id, DbSchema::kAssistantTierVisitor, "t", "s");
+        EXPECT_EQ(limits.CheckNewConversation(transaction, visitor.id).limit, Limit::PersonDay);
+
+        // Yesterday's don't count.
+        const std::string midnight = std::to_string(At("2026-12-15T00:00:00-08:00") - 1);
+        transaction.RunSqlStatement("UPDATE assistant_visitors SET created_us = $1", midnight);
+        transaction.RunSqlStatement("UPDATE assistant_conversations SET created_us = $1", midnight);
+        EXPECT_TRUE(limits.CheckNewVisitor(transaction, "home").Allowed());
+        EXPECT_TRUE(limits.CheckNewConversation(transaction, visitor.id).Allowed());
+    });
+}
+
 TEST(AssistantLimitsTest, TheDailyLimitAtItsEdgeForEachGroup) {
     for (Tier tier : kTiers) {
         SCOPED_TRACE(TierName(tier));
