@@ -146,7 +146,7 @@ std::string OriginOf(std::string_view url) {
         return std::string();
     }
     origin += host;
-    if (origin.find(' ') != std::string::npos || HasControlCharacter(origin)) {
+    if (HasControlCharacter(origin)) {
         return std::string();
     }
     return origin;

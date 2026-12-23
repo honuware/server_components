@@ -59,7 +59,7 @@ std::string SiteOrigin(WebApp& webApp, EndpointAuthHelper& endpointAuthHelper) {
     if (origin.empty() && !address.empty()) {
         // Not quoted: it could put a line of its own in the log.
         LogWarning() << "robots.txt and sitemap.xml: the site's address has no host, or has a "
-                        "space or a control character in it\n";
+                        "control character in it\n";
     }
     return origin;
 }

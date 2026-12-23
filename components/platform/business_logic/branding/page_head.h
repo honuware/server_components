@@ -56,8 +56,9 @@ std::string AbsoluteUrl(std::string_view websiteUrl, std::string_view path);
 // "https://studio.test/login" -> "https://studio.test". site_info's
 // website_url is the site's sign-in page, so the page route takes its origin.
 // An address with no scheme gets https://; no host at all gives "", and so does
-// one with a space or a control character in it: the origin goes in the page, the
-// sitemap and robots.txt, where a line break would start a line of its own.
+// one with a control character in it: the origin goes in the page, the sitemap
+// and robots.txt, where a line break would start a line of its own. A space
+// can't, and stays.
 std::string OriginOf(std::string_view url);
 
 // Everything one page's head says.

@@ -68,16 +68,19 @@ TEST(PageHeadTest, AnAddressesOriginIsItsSchemeAndHost) {
     EXPECT_EQ(OriginOf("https:///login"), "");
 }
 
-TEST(PageHeadTest, AnAddressWithASpaceOrAControlCharacterHasNoOrigin) {
+TEST(PageHeadTest, AnAddressWithAControlCharacterHasNoOrigin) {
     for (const char* address : {
              "https://studio.test\nUser-agent: X\nDisallow: ", "https://studio.test\r/login",
              "https://studio.test\t", "https://studio.test\x7f/", "studio.test\nAllow:",
-             "java\nscript://studio.test", "https://studio test/login", " https://studio.test",
+             "java\nscript://studio.test",
              "https://studio.test\xc2\x85" "Allow:", "https://studio.test\xe2\x80\xa8" "Allow:"}) {
         EXPECT_EQ(OriginOf(address), "") << address;
     }
     // Only the origin counts: what follows it is cut off anyway.
     EXPECT_EQ(OriginOf("https://studio.test/log in\n"), "https://studio.test");
+    // A space can't start a line, so a stray one costs a site nothing.
+    EXPECT_EQ(OriginOf(" https://studio.test/login"), " https://studio.test");
+    EXPECT_EQ(OriginOf("https://studio.test "), "https://studio.test ");
     // A name in another alphabet is a host like any other.
     EXPECT_EQ(OriginOf("https://caf\xc3\xa9.test/login"), "https://caf\xc3\xa9.test");
 }

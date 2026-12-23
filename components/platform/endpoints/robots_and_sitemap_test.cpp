@@ -319,6 +319,34 @@ TEST(RobotsAndSitemapTest, AHostileSiteAddressAddsNothing) {
     Auth::ServerConfig::Shutdown();
 }
 
+// A space can't add a line, so a stray one takes nothing away.
+TEST(RobotsAndSitemapTest, ASpaceInFrontOfTheSitesAddressLosesNothing) {
+    Auth::ServerConfig::Shutdown();
+    Auth::ServerConfig::InitializeTestMode();
+    TestDatabaseUtil testDb;
+    testDb.RunInTransaction("RobotsSpacedAddress", [&](Transaction& transaction) {
+        EndpointTestHelper endpointHelper(transaction, testDb);
+        endpointHelper.UseDatabaseSecrets(transaction);
+        Secrets::SecretsHelperPtr secrets = Secrets::MakeSecretsHelper(testDb.GetDatabaseHelper());
+        secrets->AddSecret(transaction, Secrets::kWebsiteAddressLogin,
+                           " https://studio.test/login");
+        ScopedSiteIndex index(StudioIndex());
+
+        crow::response robots = Get(endpointHelper, "/robots.txt");
+        ASSERT_EQ(robots.code, 200) << robots.body;
+        EXPECT_EQ(robots.body,
+                  "User-agent: *\n"
+                  "Disallow: /my/\n"
+                  "Disallow: /manage\n"
+                  "\n"
+                  "Sitemap:  https://studio.test/sitemap.xml\n");
+        crow::response sitemap = Get(endpointHelper, "/sitemap.xml");
+        ASSERT_EQ(sitemap.code, 200) << sitemap.body;
+        EXPECT_TRUE(Contains(sitemap.body, "<url><loc> https://studio.test/")) << sitemap.body;
+    });
+    Auth::ServerConfig::Shutdown();
+}
+
 TEST(RobotsAndSitemapTest, WithoutTheSitesAddressThereIsNoSitemapToName) {
     Auth::ServerConfig::Shutdown();
     Auth::ServerConfig::InitializeTestMode();

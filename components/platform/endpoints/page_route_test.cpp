@@ -510,6 +510,14 @@ TEST(PageRouteTest, AHostileSiteAddressIsInNoneOfThePagesTags) {
     EXPECT_FALSE(Contains(html, "script")) << html;
 }
 
+TEST(PageRouteTest, ASpaceInFrontOfTheSitesAddressLosesNoTags) {
+    const Json::Value site = Json::Value::FromText(
+        "{\"website_url\":\" https://studio.test/login\",\"logo_url\":\"/logo.png\"}");
+    const Branding::PageHead head = BuildPageHead(site, "/events", std::nullopt);
+    EXPECT_EQ(head.pageUrl, " https://studio.test/events");
+    EXPECT_EQ(head.imageUrl, " https://studio.test/logo.png");
+}
+
 TEST(PageRouteTest, APicturesDescriptionIsNeverPutOnTheSitesLogo) {
     const Json::Value site = Json::Value::FromText(
         "{\"website_url\":\"https://studio.test\",\"logo_url\":\"/logo.png\"}");
