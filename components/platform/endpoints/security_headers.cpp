@@ -1,7 +1,10 @@
 #include "security_headers.h"
 
+#include <algorithm>
 #include <cctype>
+#include <stdexcept>
 #include <string_view>
+#include <utility>
 #include <vector>
 
 #include "business_logic/auth/server_config.h"
@@ -26,8 +29,11 @@ constexpr std::string_view kHsts =
 //   - script-src 'self': no inline / no third-party JS
 //   - style-src 'self' 'unsafe-inline': Angular Material relies on
 //     inline styles; tighten when feasible
-//   - img-src 'self' data:: data: covers inline base64 images the
-//     SPA renders (avatars, etc.)
+//   - img-src 'self' data: blob:: data: covers inline base64 images the
+//     SPA renders (avatars, etc.). blob: images are made by the page itself
+//     from a file the person picked: @honuware/ui's image upload loads the
+//     photo that way to resize it, and without blob: every JPEG and PNG upload
+//     fails. For images only: a blob: script or frame would be a way in.
 //   - connect-src 'self': fetch/XHR same-origin only
 //   - frame-src https://www.google.com: see below
 //   - frame-ancestors 'none': nobody embeds us in an iframe
@@ -46,16 +52,8 @@ constexpr std::string_view kHsts =
 //
 // The allowance is exactly one origin, and it grants that origin nothing
 // beyond being rendered in a frame: it cannot reach our DOM, our cookies or
-// our storage.
-constexpr std::string_view kCsp =
-    "default-src 'self'; "
-    "script-src 'self'; "
-    "style-src 'self' 'unsafe-inline'; "
-    "img-src 'self' data:; "
-    "connect-src 'self'; "
-    "frame-src https://www.google.com; "
-    "frame-ancestors 'none'; "
-    "base-uri 'none'";
+// our storage. An app with frames of its own adds them with SetFrameSources.
+constexpr std::string_view kFrameSrcBase = "https://www.google.com";
 
 // Always-on baseline. Cheap, no dev side effects.
 constexpr std::string_view kXContentTypeOptions = "nosniff";
@@ -107,10 +105,64 @@ void SecurityHeaders::before_handle(
     // the response object.
 }
 
-std::string BuildContentSecurityPolicy(const std::optional<Payments::CspSources>& payment) {
-    if (!payment.has_value()) {
-        return std::string(kCsp);
+bool IsPlainHttpsOrigin(std::string_view origin) {
+    constexpr std::string_view kScheme = "https://";
+    if (origin.substr(0, kScheme.size()) != kScheme) {
+        return false;
     }
+    std::string_view host = origin.substr(kScheme.size());
+    const std::size_t colon = host.find(':');
+    if (colon != std::string_view::npos) {
+        const std::string_view port = host.substr(colon + 1);
+        host = host.substr(0, colon);
+        int number = 0;
+        if (port.empty() || port.size() > 5) {
+            return false;
+        }
+        for (char c : port) {
+            if (c < '0' || c > '9') {
+                return false;
+            }
+            number = number * 10 + (c - '0');
+        }
+        if (number < 1 || number > 65535) {
+            return false;
+        }
+    }
+    // Letters, digits and hyphens in labels split by single dots. Listing what
+    // may be there keeps out everything that means something in a policy.
+    bool labelIsEmpty = true;
+    for (char c : host) {
+        if (c == '.') {
+            if (labelIsEmpty) {
+                return false;
+            }
+            labelIsEmpty = true;
+        } else if ((c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') || (c >= '0' && c <= '9') ||
+                   c == '-') {
+            labelIsEmpty = false;
+        } else {
+            return false;
+        }
+    }
+    return !labelIsEmpty;
+}
+
+void SecurityHeaders::SetFrameSources(std::vector<std::string> origins) {
+    if (!std::all_of(origins.begin(), origins.end(), &IsPlainHttpsOrigin)) {
+        throw std::invalid_argument(
+            "SetFrameSources: each source must be a plain https origin, such as "
+            "https://player.example.com, with no path or wildcard");
+    }
+    frameSources_ = std::move(origins);
+}
+
+std::string BuildContentSecurityPolicy(
+    const std::optional<Payments::CspSources>& payment,
+    const std::vector<std::string>& frameSources) {
+    const Payments::CspSources sources = payment.value_or(Payments::CspSources{});
+    std::vector<std::string> frames = frameSources;
+    frames.insert(frames.end(), sources.frame.begin(), sources.frame.end());
     auto directive = [](std::string_view name, std::string_view base,
                         const std::vector<std::string>& extra) {
         std::string text(name);
@@ -122,15 +174,15 @@ std::string BuildContentSecurityPolicy(const std::optional<Payments::CspSources>
         }
         return text;
     };
-    // The same directives, in the same order, as kCsp: only the ones a card
-    // form needs are widened.
+    // Only the directives a card form needs are widened by a processor, and
+    // only frame-src by the app.
     return "default-src 'self'; " +
-        directive("script-src", "'self'", payment->script) + "; " +
-        directive("style-src", "'self' 'unsafe-inline'", payment->style) + "; " +
-        "img-src 'self' data:; " +
-        directive("connect-src", "'self'", payment->connect) + "; " +
-        directive("frame-src", "https://www.google.com", payment->frame) + "; " +
-        (payment->font.empty() ? std::string() : directive("font-src", "'self'", payment->font) + "; ") +
+        directive("script-src", "'self'", sources.script) + "; " +
+        directive("style-src", "'self' 'unsafe-inline'", sources.style) + "; " +
+        "img-src 'self' data: blob:; " +
+        directive("connect-src", "'self'", sources.connect) + "; " +
+        directive("frame-src", kFrameSrcBase, frames) + "; " +
+        (sources.font.empty() ? std::string() : directive("font-src", "'self'", sources.font) + "; ") +
         "frame-ancestors 'none'; "
         "base-uri 'none'";
 }
@@ -191,7 +243,7 @@ void SecurityHeaders::after_handle(
                 payment.reset();
             }
         }
-        res.set_header("Content-Security-Policy", BuildContentSecurityPolicy(payment));
+        res.set_header("Content-Security-Policy", BuildContentSecurityPolicy(payment, frameSources_));
     }
 }
 

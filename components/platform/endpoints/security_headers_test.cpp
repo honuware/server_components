@@ -6,6 +6,8 @@
 
 #include <optional>
 #include <stdexcept>
+#include <string>
+#include <vector>
 
 #include "business_logic/auth/server_config.h"
 #include "endpoints/endpoint_test_helper.h"
@@ -298,11 +300,89 @@ TEST(SecurityHeadersTest, ProdModeEmitsHstsAndCsp) {
 
 // ---- Phase 13.3: one payment processor's card form, and no other ----
 
-TEST(SecurityHeadersTest, BaseCspIsUnchangedWithNoPaymentSources) {
+TEST(SecurityHeadersTest, ContentSecurityPolicyWithNothingSet) {
     EXPECT_EQ(BuildContentSecurityPolicy(std::nullopt),
         "default-src 'self'; script-src 'self'; style-src 'self' 'unsafe-inline'; "
-        "img-src 'self' data:; connect-src 'self'; frame-src https://www.google.com; "
+        "img-src 'self' data: blob:; connect-src 'self'; frame-src https://www.google.com; "
         "frame-ancestors 'none'; base-uri 'none'");
+}
+
+TEST(SecurityHeadersTest, ContentSecurityPolicyWithTheAppsFrameSources) {
+    const std::vector<std::string> players = {
+        "https://www.youtube-nocookie.com", "https://player.vimeo.com"};
+    EXPECT_EQ(BuildContentSecurityPolicy(std::nullopt, players),
+        "default-src 'self'; script-src 'self'; style-src 'self' 'unsafe-inline'; "
+        "img-src 'self' data: blob:; connect-src 'self'; "
+        "frame-src https://www.google.com https://www.youtube-nocookie.com "
+        "https://player.vimeo.com; "
+        "frame-ancestors 'none'; base-uri 'none'");
+    // With a payment processor too, each keeps its own.
+    EXPECT_EQ(BuildContentSecurityPolicy(
+            Payments::CspSourcesFor({Payments::Processor::Stripe, Payments::Mode::Live}), players),
+        "default-src 'self'; script-src 'self' https://js.stripe.com; "
+        "style-src 'self' 'unsafe-inline'; "
+        "img-src 'self' data: blob:; connect-src 'self' https://api.stripe.com; "
+        "frame-src https://www.google.com https://www.youtube-nocookie.com "
+        "https://player.vimeo.com https://js.stripe.com https://hooks.stripe.com; "
+        "frame-ancestors 'none'; base-uri 'none'");
+}
+
+TEST(SecurityHeadersTest, OnlyAPlainHttpsOriginCanBeAFrameSource) {
+    for (const char* good : {"https://player.vimeo.com", "https://localhost", "https://a-b.test:8443"}) {
+        EXPECT_TRUE(IsPlainHttpsOrigin(good)) << good;
+    }
+    const std::vector<std::string> refused = {
+        "", "https://", "http://player.vimeo.com", "HTTPS://player.vimeo.com", "player.vimeo.com",
+        "//player.vimeo.com", "https:", "data:", "'self'", "*",
+        "https://player.vimeo.com/", "https://player.vimeo.com/video", "https://a.test?x", "https://a.test#x",
+        "https://*", "https://*.vimeo.com", "https://user@a.test",
+        "https://a.test https://b.test", " https://a.test", "https://a.test ", "https://a.test\t",
+        "https://a.test; script-src *", "https://a.test;", "https://a.test,https://b.test",
+        "https://a.test'", "https://a.test\"", "https://a.test\n", "https://a.test\r\nX-Evil: 1",
+        std::string("https://a.test\0", 15),
+        "https://.a.test", "https://a..test", "https://a.test.",
+        "https://a.test:", "https://a.test:*", "https://a.test:0", "https://a.test:65536",
+        "https://a.test:123456", "https://a.test:80:80", "https://:443", "https://[::1]",
+        "https://caf\xc3\xa9.test"};
+    SecurityHeaders mw;
+    for (const std::string& origin : refused) {
+        EXPECT_FALSE(IsPlainHttpsOrigin(origin)) << origin;
+        EXPECT_THROW(mw.SetFrameSources({"https://good.test", origin}), std::invalid_argument)
+            << origin;
+    }
+}
+
+TEST(SecurityHeadersTest, FrameSourcesAreInTheProductionPolicyAndNowhereElse) {
+    Auth::ServerConfig::Shutdown();
+    SecurityHeaders mw;
+    mw.SetFrameSources({"https://player.vimeo.com"});
+    // A refused list changes nothing.
+    EXPECT_THROW(mw.SetFrameSources({"https://*"}), std::invalid_argument);
+    crow::request req;
+
+    Auth::ServerConfig::InitializeTestMode();
+    {
+        crow::response res;
+        SecurityHeaders::context ctx;
+        mw.after_handle(req, res, ctx);
+        EXPECT_FALSE(HasHeader(res, "Content-Security-Policy"));
+    }
+    Auth::ServerConfig::Shutdown();
+
+    TestDatabaseUtil testDb;
+    testDb.RunInTransaction("ProdCspFrameSources", [&](Transaction& tx) {
+        EndpointTestHelper endpointHelper(tx, testDb);
+        auto secrets = endpointHelper.GetSecretsHelper();
+        secrets->AddSecret(tx, Secrets::kServerProductionMode, "true");
+        secrets->AddSecret(tx, Secrets::kWebsiteAddress, "knottyyoga.example");
+        Auth::ServerConfig::Initialize(tx, secrets, &endpointHelper.GetWebApp());
+        crow::response res;
+        SecurityHeaders::context ctx;
+        mw.after_handle(req, res, ctx);
+        EXPECT_EQ(GetHeader(res, "Content-Security-Policy"),
+                  BuildContentSecurityPolicy(std::nullopt, {"https://player.vimeo.com"}));
+    });
+    Auth::ServerConfig::Shutdown();
 }
 
 TEST(SecurityHeadersTest, StripeSourcesWidenOnlyTheDirectivesACardFormNeeds) {
