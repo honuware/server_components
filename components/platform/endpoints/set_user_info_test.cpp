@@ -579,5 +579,38 @@ TEST(SetUserInfoTest, SetUserInfoIgnoresPersonIdInBody) {
     Auth::ServerConfig::Shutdown();
 }
 
+// VAMP parity Phase 25.
+TEST(SetUserInfoTest, AReservedAddressIsRefusedAndChangesNothing) {
+    Auth::ServerConfig::Shutdown();
+    Auth::ServerConfig::InitializeTestMode();
+
+    TestDatabaseUtil testDb;
+    testDb.RunInTransaction("SetUserInfoReserved", [&](Transaction& transaction) {
+        EndpointTestHelper endpointHelper(transaction, testDb);
+        Auth::PersonInfo info{ "info_user@example.com", "First", "Last" };
+        const int64_t personId = SignIn(transaction, testDb, endpointHelper, info, "MyPassword!");
+
+        for (const std::string& email : {
+                 std::string("no-sign-in-999@no-sign-in.invalid"),
+                 std::string("Merged-7@MERGED.invalid") }) {
+            crow::response resp = Post(endpointHelper, "/api/set_user_info", Json::JsonObject{
+                { "email", email },
+                { "current_password", std::string("MyPassword!") },
+                { "first_name", std::string("NewFirst") } });
+
+            EXPECT_EQ(resp.code, 400) << email;
+            EXPECT_EQ(Json::Value::FromText(resp.body)["detail"].Get<std::string>(),
+                      "Enter an email address you can receive mail at.");
+        }
+
+        Auth::PersonInfo after = Lookup(transaction, testDb, personId);
+        EXPECT_EQ(after.email, "info_user@example.com");
+        EXPECT_EQ(after.firstName, "First");
+        EXPECT_TRUE(endpointHelper.GetMailHelper()->GetMessages().empty());
+    });
+
+    Auth::ServerConfig::Shutdown();
+}
+
 } // namespace
 } // namespace Endpoints

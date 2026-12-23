@@ -515,6 +515,9 @@ TEST(EmailChangeHelperTest, IsUsableAddressTakesOrdinaryAddressesOnly) {
     EXPECT_FALSE(EmailChangeHelper::IsUsableAddress("<script>@example.com"));
     EXPECT_FALSE(EmailChangeHelper::IsUsableAddress("alice@exa<mple.com"));
     EXPECT_FALSE(EmailChangeHelper::IsUsableAddress(std::string(250, 'a') + "@example.com"));
+    // Reserved: nobody receives mail there (VAMP parity Phase 25).
+    EXPECT_FALSE(EmailChangeHelper::IsUsableAddress("no-sign-in-5@no-sign-in.invalid"));
+    EXPECT_FALSE(EmailChangeHelper::IsUsableAddress("merged-5@merged.invalid"));
 }
 
 }  // namespace

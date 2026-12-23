@@ -49,8 +49,9 @@ public:
     ~PasswordResetHelper() = default;
 
     // Starts a reset for `email` and returns the account's person id, or 0
-    // when no account has that address — in which case nothing is stored and
-    // nothing is sent. A known address gets a new link (replacing any earlier
+    // when no account has that address, or it is a reserved one
+    // (TableHelpers::IsReservedEmailAddress) — in which case nothing is stored
+    // and nothing is sent. A known address gets a new link (replacing any earlier
     // one) and the reset mail.
     //
     // All the SQL runs here, synchronously; the mail itself is QUEUED on the
@@ -64,7 +65,8 @@ public:
         ::Mail::MailHelperPtr mail,
         std::string_view email);
 
-    // Sets `newPassword` if `secret` is the live link for `email`.
+    // Sets `newPassword` if `secret` is the live link for `email`. A reserved
+    // address is InvalidLink.
     PasswordResetResult CompleteReset(
         Transaction& transaction,
         Secrets::SecretsHelperPtr secrets,

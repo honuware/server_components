@@ -58,6 +58,13 @@ bool IsVerified(const KeyValueTable& keyValueTable) {
     return !keyValueTable.at(std::string(DbSchema::kPeopleEmailVerifiedAt)).empty();
 }
 
+// Whether a session, a remember-me token or a password may be made for this
+// person: a verified account that isn't a person without a sign-in.
+bool MaySignIn(const KeyValueTable& person) {
+    return IsVerified(person) &&
+        !TableHelpers::IsNoSignInEmail(person.at(std::string(DbSchema::kPeopleEmail)));
+}
+
 bool DeviceTokenHelper(
     Transaction& transaction,
     Secrets::SecretsHelperPtr secrets,
@@ -195,6 +202,9 @@ void PersonHelper::PreliminaryRegisterPerson(
     const PersonInfo& personInfo,
     std::string_view password,
     bool sendEmail /*= true*/) {
+    if (TableHelpers::IsReservedEmailAddress(personInfo.email)) {
+        throw std::invalid_argument(std::string(kUnreachableEmailMessage));
+    }
     // Hash the password and create a person with unverified email (verified_at remains null).
     std::string hash = AuthHelper::HashPasswordWithSecrets(
         transaction, secrets, std::string(password));
@@ -448,6 +458,12 @@ PersonHelper::LoginAttemptResult PersonHelper::LoginPerson(
 
     LoginAttemptResult result;
 
+    // Nobody signs in as a person without a sign-in. Answered as an unknown
+    // address is, so it says nothing about which people exist.
+    if (TableHelpers::IsNoSignInEmail(email)) {
+        return result;
+    }
+
     // Look up the person row. CITEXT email column means
     // LookupPersonByEmail is case-insensitive.
     KeyValueTable person = people_.LookupPersonByEmail(transaction, email);
@@ -575,7 +591,7 @@ bool PersonHelper::CreateSessionToken(
 
     // Lookup verified person
     KeyValueTable person = people_.LookupPersonByEmail(transaction, email);
-    if (!IsVerified(person)) {
+    if (!MaySignIn(person)) {
         return false;
     }
     int64_t personId = std::stoll(person.at(std::string(DbSchema::kPeopleId)));
@@ -683,7 +699,7 @@ bool PersonHelper::CreateDeviceToken(
 
     // Lookup verified person
     KeyValueTable person = people_.LookupPersonByEmail(transaction, email);
-    if (!IsVerified(person)) {
+    if (!MaySignIn(person)) {
         return false;
     }
 
@@ -764,6 +780,17 @@ bool PersonHelper::TryLoginWithDeviceToken(
 
         TableHelpers::DeviceTokens deviceTokens(databaseHelper_);
         int64_t personId = 0;
+        // A token can't be made for a person without a sign-in, but one made
+        // before they became one must not work either.
+        auto hasNoSignIn = [&]() {
+            KeyValueTable person = people_.GetPersonById(transaction, personId);
+            if (!TableHelpers::IsNoSignInEmail(person.at(std::string(DbSchema::kPeopleEmail)))) {
+                return false;
+            }
+            outTokenId.clear();
+            outBase64EncodedSecret.clear();
+            return true;
+        };
         if (!deviceTokens.ConsumeAndRotate(
                 transaction,
                 oldSecretHash,
@@ -779,11 +806,15 @@ bool PersonHelper::TryLoginWithDeviceToken(
             // period, without rotating: the browser already holds the newer
             // token. Otherwise rotation failed — bad secret hash, bad uuid,
             // revoked, or expired. Don't expose which.
-            if (!deviceTokens.AcceptRecentlyRotated(transaction, oldSecretHash, personId)) {
+            if (!deviceTokens.AcceptRecentlyRotated(transaction, oldSecretHash, personId) ||
+                hasNoSignIn()) {
                 return false;
             }
             outPersonId = personId;
             return true;
+        }
+        if (hasNoSignIn()) {
+            return false;
         }
         outPersonId = personId;
         return true;
@@ -829,7 +860,7 @@ bool PersonHelper::UpdatePassword(
     std::string_view password,
     Secrets::SecretsHelperPtr secrets) {
     KeyValueTable person = people_.LookupPersonByEmail(transaction, email);
-    if (!IsVerified(person)) {
+    if (!MaySignIn(person)) {
         return false;
     }
     int64_t id = 0;

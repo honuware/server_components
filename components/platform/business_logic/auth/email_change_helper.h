@@ -29,7 +29,8 @@ enum class EmailChangeRequestOutcome {
     // The account has no password to check (one made by a Google sign-in).
     // Forgot password sets one.
     NoPassword,
-    // Not an address we can mail.
+    // Not an address we can mail, or a reserved one
+    // (TableHelpers::IsReservedEmailAddress).
     InvalidAddress,
     // Another account already has the address.
     AddressTaken,

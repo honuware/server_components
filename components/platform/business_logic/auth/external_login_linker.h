@@ -33,8 +33,9 @@ enum class ExternalSignInOutcome {
     // through the provider then links again after that password.
     VerifyEmail,
     // The password was wrong (or the account is locked), the account may not
-    // sign in, or the provider gave no usable address. One answer for all of
-    // them, so it tells nothing about which.
+    // sign in, or the provider gave no usable address (none, or a reserved one:
+    // TableHelpers::IsReservedEmailAddress). One answer for all of them, so it
+    // tells nothing about which.
     Refused,
     // No such code: unknown, used, expired, or made for another site.
     InvalidCode,
