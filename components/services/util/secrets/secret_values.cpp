@@ -150,6 +150,9 @@ inline constexpr std::string_view kAuthPasswordResetMaxRequestsPerIpPerWindowVal
 inline constexpr std::string_view kAuthPasswordResetRequestWindowInMicrosValue = "3600000000";
 inline constexpr std::string_view kAuthPasswordResetMaxFailuresPerIpPerWindowValue = "30";
 inline constexpr std::string_view kAuthPasswordResetFailureWindowInMicrosValue = "900000000";
+// Events from one address PayPal did not vouch for: 20 in 15 minutes.
+inline constexpr std::string_view kPayPalWebhookMaxFailuresPerIpPerWindowValue = "20";
+inline constexpr std::string_view kPayPalWebhookFailureWindowInMicrosValue = "900000000";
 
 // Phase 9.2 of the security review: digest delivery for admin_alerts.
 // Recipient is empty by default — operators MUST set this in
@@ -234,6 +237,8 @@ void FillInSecretsStringView(std::function<void(std::string_view, std::string_vi
     addSecret(kAuthPasswordResetRequestWindowInMicros, kAuthPasswordResetRequestWindowInMicrosValue);
     addSecret(kAuthPasswordResetMaxFailuresPerIpPerWindow, kAuthPasswordResetMaxFailuresPerIpPerWindowValue);
     addSecret(kAuthPasswordResetFailureWindowInMicros, kAuthPasswordResetFailureWindowInMicrosValue);
+    addSecret(kPayPalWebhookMaxFailuresPerIpPerWindow, kPayPalWebhookMaxFailuresPerIpPerWindowValue);
+    addSecret(kPayPalWebhookFailureWindowInMicros, kPayPalWebhookFailureWindowInMicrosValue);
     addSecret(kAdminAlertsRecipient, kAdminAlertsRecipientValue);
     addSecret(kAdminAlertsLastNotifiedUs, kAdminAlertsLastNotifiedUsValue);
     addSecret(kServerProductionMode, kServerProductionModeValue);

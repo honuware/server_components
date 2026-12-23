@@ -352,6 +352,42 @@ TEST(LoginAttemptsTest, PurgeOlderThanBasic) {
     });
 }
 
+TEST(LoginAttemptsTest, APendingAttemptCountsAsAFailureUntilItIsMarkedSucceeded) {
+    TestDatabaseUtil testDb;
+    testDb.RunInTransaction("PendingAttempt", [&](Transaction& tx) {
+        LoginAttempts helper(testDb.GetDatabaseHelper());
+        const std::string_view kind = DbSchema::kLoginAttemptsKindPayPalWebhook;
+        const int64_t window = 60LL * 1000000LL;
+
+        const int64_t first = helper.RecordPendingAttempt(tx, "", "1.1.1.1", kind);
+        const int64_t second = helper.RecordPendingAttempt(tx, "", "1.1.1.1", kind);
+        EXPECT_NE(first, second);
+        EXPECT_EQ(helper.RecentFailureCountForIp(tx, "1.1.1.1", kind, window), 2);
+
+        // Only the one named changes, and it is still an attempt.
+        helper.MarkSucceeded(tx, first);
+        EXPECT_EQ(helper.RecentFailureCountForIp(tx, "1.1.1.1", kind, window), 1);
+        EXPECT_EQ(helper.RecentAttemptCountForIp(tx, "1.1.1.1", kind, window), 2);
+    });
+}
+
+TEST(LoginAttemptsTest, ARemovedAttemptCountsNeitherWay) {
+    TestDatabaseUtil testDb;
+    testDb.RunInTransaction("RemoveAttempt", [&](Transaction& tx) {
+        LoginAttempts helper(testDb.GetDatabaseHelper());
+        const std::string_view kind = DbSchema::kLoginAttemptsKindPayPalWebhook;
+        const int64_t window = 60LL * 1000000LL;
+
+        const int64_t first = helper.RecordPendingAttempt(tx, "", "1.1.1.1", kind);
+        helper.RecordPendingAttempt(tx, "", "1.1.1.1", kind);
+
+        // Only the one named goes.
+        helper.RemoveAttempt(tx, first);
+        EXPECT_EQ(helper.RecentFailureCountForIp(tx, "1.1.1.1", kind, window), 1);
+        EXPECT_EQ(helper.RecentAttemptCountForIp(tx, "1.1.1.1", kind, window), 1);
+    });
+}
+
 TEST(LoginAttemptsTest, PurgeOlderThanZeroIsNoop) {
     // Defensive: a misconfigured retention of "0" must not delete
     // every row (which would lock the gate's view to empty).

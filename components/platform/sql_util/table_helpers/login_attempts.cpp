@@ -29,6 +29,32 @@ void LoginAttempts::RecordAttempt(
         std::string(kind));
 }
 
+int64_t LoginAttempts::RecordPendingAttempt(
+    Transaction& transaction,
+    std::string_view emailLower,
+    std::string_view ip,
+    std::string_view kind) {
+    return std::stoll(transaction.RunSqlStatementReturningOneValue(
+        "INSERT INTO login_attempts "
+        "(email_lower, ip, attempted_at, success, kind) "
+        "VALUES ($1, $2, now_us(), false, $3) RETURNING id",
+        std::string(emailLower),
+        std::string(ip),
+        std::string(kind)));
+}
+
+void LoginAttempts::MarkSucceeded(Transaction& transaction, int64_t attemptId) {
+    transaction.RunSqlStatement(
+        "UPDATE login_attempts SET success = true WHERE id = $1::bigint",
+        std::to_string(attemptId));
+}
+
+void LoginAttempts::RemoveAttempt(Transaction& transaction, int64_t attemptId) {
+    transaction.RunSqlStatement(
+        "DELETE FROM login_attempts WHERE id = $1::bigint",
+        std::to_string(attemptId));
+}
+
 int64_t LoginAttempts::RecentFailureCountForEmail(
     Transaction& transaction,
     std::string_view emailLower,

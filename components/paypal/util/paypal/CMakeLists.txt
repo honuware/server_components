@@ -2,6 +2,8 @@ target_sources(honuware_paypal
     PRIVATE
     paypal_client.h
     paypal_client.cpp
+    paypal_client_cache.h
+    paypal_client_cache.cpp
     paypal_webhook.h
     paypal_webhook.cpp
 )
@@ -16,6 +18,7 @@ target_sources(honuware_testing
 target_sources(${HONUWARE_TESTS_TARGET}
     PUBLIC
     paypal_client_test.cpp
+    paypal_client_cache_test.cpp
     paypal_client_test_util_test.cpp
     paypal_webhook_test.cpp
 )
