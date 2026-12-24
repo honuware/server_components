@@ -12,6 +12,7 @@
 #include "business_logic/migration/migration_runner.h"
 #include "db_schema/make_framework_tables.h"
 #include "db_schema/make_video_tables.h"
+#include "db_schema/video_library.h"
 #include "db_schema/videos.h"
 #include "sql_util/database_access/database_metadata.h"
 #include "sql_util/database_access/db_and_table_operations.h"
@@ -47,6 +48,92 @@ std::string ManageVideosCount(Transaction& transaction) {
     return transaction.RunSqlStatementReturningOneValue(
         "SELECT count(*) FROM permissions WHERE name = $1",
         std::string(DbSchema::kPermissionManageVideos));
+}
+
+// Takes away what 0004 adds, leaving the database as one that ran the first
+// three before finding videos existed.
+void MakeItADatabaseFromBeforeFindingVideos(Transaction& transaction) {
+    for (const char* table : { "video_saved_views", "video_saves", "video_watches",
+             "video_tag_assignments", "video_tags", "video_instructors" }) {
+        DbOps::DropTable(transaction, table);
+    }
+    transaction.RunSqlStatement(
+        "ALTER TABLE videos DROP COLUMN category_id, DROP COLUMN added_at");
+    DbOps::DropTable(transaction, "video_categories");
+}
+
+// Every column, index and constraint of the tables finding videos touches, as
+// text, so two runs can be compared.
+std::string LibrarySchema(Transaction& transaction) {
+    const std::string tables =
+        "('videos', 'video_categories', 'video_instructors', 'video_tags', "
+        "'video_tag_assignments', 'video_watches', 'video_saves', 'video_saved_views')";
+    return transaction.RunSqlStatementReturningOneValue(
+        "SELECT (SELECT string_agg(table_name || '.' || column_name || ':' || data_type || ':' "
+        "|| is_nullable, ',' ORDER BY table_name, column_name) FROM information_schema.columns "
+        "WHERE table_schema = current_schema() AND table_name IN " + tables + ") || ' ' || "
+        "(SELECT string_agg(indexname, ',' ORDER BY indexname) FROM pg_indexes "
+        "WHERE schemaname = current_schema() AND tablename IN " + tables + ") || ' ' || "
+        "(SELECT string_agg(conname, ',' ORDER BY conname) FROM pg_constraint c "
+        "JOIN pg_class t ON t.oid = c.conrelid WHERE t.relname IN " + tables + ")");
+}
+
+TEST(VideoMigrationsTest, FindingVideosReachesADatabaseMadeBeforeIt) {
+    TestDatabaseUtil testDb;
+    testDb.RunInTransaction("VideoMigrationsFinding", [&](Transaction& transaction) {
+        const std::vector<Migration> migrations = BuildVideoMigrations();
+        ASSERT_EQ(migrations.size(), 4u);
+        EXPECT_EQ(migrations[3].id, "honuware_video/0004_finding_videos");
+        // What a new database has, to compare with.
+        DbSchema::CreateVideoLibraryIndexes(transaction);
+        const std::string asNew = LibrarySchema(transaction);
+
+        MakeItADatabaseFromBeforeFindingVideos(transaction);
+        ASSERT_FALSE(DbMeta::FindMissingSchema(transaction, ComposedInfo()).Empty());
+        const std::string owner = std::to_string(
+            testDb.AddPerson(transaction, "migration-owner@example.com", "M", "O", "hash"));
+        const auto addVideo = [&](const std::string& title, const std::string& status) {
+            return transaction.RunSqlStatementReturningOneValue(
+                "INSERT INTO videos (title, owner_person_id, status, created_at) "
+                "VALUES ($1, $2::bigint, $3, 1700000000000000) RETURNING id",
+                title, owner, status);
+        };
+        const std::string onTheSite = addVideo("On the site", "ready");
+        const std::string draft = addVideo("Draft", "draft");
+        const auto addedAt = [&](const std::string& id) {
+            return transaction.RunSqlStatementReturningOneValue(
+                "SELECT COALESCE(added_at::text, 'none') FROM videos WHERE id = $1::bigint", id);
+        };
+
+        migrations[3].apply(transaction);
+
+        const DbMeta::MissingSchema missing =
+            DbMeta::FindMissingSchema(transaction, ComposedInfo());
+        EXPECT_TRUE(missing.Empty()) << DbMeta::DescribeMissingSchema(missing);
+        EXPECT_EQ(LibrarySchema(transaction), asNew);
+        // An older video that's on the site gets the time it was made; a draft none.
+        EXPECT_EQ(addedAt(onTheSite), "1700000000000000");
+        EXPECT_EQ(addedAt(draft), "none");
+
+        // Running it twice changes nothing: not the schema, not a row someone has
+        // changed since, and not a video made ready by hand in between.
+        transaction.RunSqlStatement("INSERT INTO video_categories (name) VALUES ('Rope')");
+        transaction.RunSqlStatement(
+            "UPDATE videos SET added_at = 42, category_id = (SELECT id FROM video_categories) "
+            "WHERE id = $1::bigint", onTheSite);
+        transaction.RunSqlStatement("UPDATE videos SET status = 'ready' WHERE id = $1::bigint", draft);
+        const std::string rows =
+            "SELECT string_agg(id || ':' || COALESCE(added_at::text, 'none') || ':' "
+            "|| COALESCE(category_id::text, 'none') || ':' || updated_at, ',' ORDER BY id) FROM videos";
+        const std::string before = transaction.RunSqlStatementReturningOneValue(rows);
+        migrations[3].apply(transaction);
+        EXPECT_EQ(transaction.RunSqlStatementReturningOneValue(rows), before);
+        EXPECT_EQ(addedAt(onTheSite), "42");
+        EXPECT_EQ(addedAt(draft), "none");
+        EXPECT_EQ(LibrarySchema(transaction), asNew);
+        EXPECT_EQ(transaction.RunSqlStatementReturningOneValue(
+            "SELECT count(*) FROM video_categories"), "1");
+    });
 }
 
 TEST(VideoMigrationsTest, IdsAreInTheComponentsOwnNamespace) {
@@ -126,16 +213,18 @@ TEST(VideoMigrationsTest, TemplatesAndChaptersReachADatabaseThatHasOnlyTheFirst)
     testDb.RunInTransaction("VideoMigrationsLater", [&](Transaction& transaction) {
         DropVideoTables(transaction);
         const std::vector<Migration> migrations = BuildVideoMigrations();
-        ASSERT_EQ(migrations.size(), 3u);
+        ASSERT_EQ(migrations.size(), 4u);
         EXPECT_EQ(migrations[1].id, "honuware_video/0002_video_templates");
         EXPECT_EQ(migrations[2].id, "honuware_video/0003_video_chapters");
         migrations[0].apply(transaction);
+        MakeItADatabaseFromBeforeFindingVideos(transaction);
         for (const char* table : { "video_chapters", "chapter_kinds", "video_templates" }) {
             DbOps::DropTable(transaction, table);
         }
 
         migrations[1].apply(transaction);
         migrations[2].apply(transaction);
+        migrations[3].apply(transaction);
         const DbMeta::MissingSchema missing =
             DbMeta::FindMissingSchema(transaction, ComposedInfo());
         EXPECT_TRUE(missing.Empty()) << DbMeta::DescribeMissingSchema(missing);

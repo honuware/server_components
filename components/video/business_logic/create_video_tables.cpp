@@ -14,6 +14,7 @@
 #include "db_schema/photos.h"
 #include "db_schema/video_access_permissions.h"
 #include "db_schema/video_chapters.h"
+#include "db_schema/video_library.h"
 #include "db_schema/video_share_links.h"
 #include "db_schema/video_sources.h"
 #include "db_schema/video_templates.h"
@@ -59,6 +60,7 @@ void AddRowIfMissing(
 
 const std::vector<std::string_view>& VideoTableCreationOrder() {
     static const std::vector<std::string_view> tables = {
+        DbSchema::kVideoCategoriesTable,
         DbSchema::kVideosTable,
         DbSchema::kVideoSourcesTable,
         DbSchema::kVideoAccessPermissionsTable,
@@ -66,6 +68,12 @@ const std::vector<std::string_view>& VideoTableCreationOrder() {
         DbSchema::kVideoTemplatesTable,
         DbSchema::kChapterKindsTable,
         DbSchema::kVideoChaptersTable,
+        DbSchema::kVideoInstructorsTable,
+        DbSchema::kVideoTagsTable,
+        DbSchema::kVideoTagAssignmentsTable,
+        DbSchema::kVideoWatchesTable,
+        DbSchema::kVideoSavesTable,
+        DbSchema::kVideoSavedViewsTable,
     };
     return tables;
 }
@@ -77,6 +85,7 @@ void CreateVideoTables(Transaction& transaction, DbSchema::DatabaseInfo database
     DbSchema::CreateVideoSourcesIndexes(transaction);
     DbSchema::CreateVideoShareLinksIndexes(transaction);
     DbSchema::CreateVideoTemplatesIndexes(transaction);
+    DbSchema::CreateVideoLibraryIndexes(transaction);
 }
 
 void PopulateVideoSeedData(Transaction& transaction) {

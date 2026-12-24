@@ -10,7 +10,12 @@
 #include "db_schema/video_access_permissions.h"
 #include "db_schema/video_sources.h"
 #include "db_schema/videos.h"
+#include "business_logic/video/text_rules.h"
+#include "db_schema/video_library.h"
 #include "sql_util/table_helpers/video_access_permissions.h"
+#include "sql_util/table_helpers/video_categories.h"
+#include "sql_util/table_helpers/video_instructors.h"
+#include "sql_util/table_helpers/video_tags.h"
 #include "sql_util/table_helpers/video_sources.h"
 #include "sql_util/table_helpers/videos.h"
 #include "util/video_address.h"
@@ -25,13 +30,6 @@ constexpr std::array kVisibilities = {
     DbSchema::kVideoVisibilityPrivate, DbSchema::kVideoVisibilityLink,
     DbSchema::kVideoVisibilitySignedIn, DbSchema::kVideoVisibilityPermission,
     DbSchema::kVideoVisibilityPublic };
-
-std::string Trimmed(const std::string& text) {
-    constexpr std::string_view kSpace = " \t\r\n";
-    const size_t first = text.find_first_not_of(kSpace);
-    return first == std::string::npos
-        ? std::string() : text.substr(first, text.find_last_not_of(kSpace) - first + 1);
-}
 
 // Whether Postgres will take the text as UTF-8. It refuses a sequence that is cut
 // short or longer than its character needs, anything past U+10FFFF, and a
@@ -107,7 +105,7 @@ bool AllPermissionsExist(Transaction& transaction, const std::set<int64_t>& ids)
 
 // Fills `checked` when the outcome is Saved.
 SaveVideoResult Check(Transaction& transaction, const VideoInput& input, CheckedVideo& checked) {
-    const std::string title = Trimmed(input.title);
+    const std::string title = Trimmed(std::string_view(input.title));
     if (title.empty()) {
         return Invalid("title", "Give the video a title.");
     }
@@ -191,14 +189,119 @@ void SavePrimarySource(
     sources.SetPrimary(transaction, source.videoId, sourceId);
 }
 
+// How the video is to be filed, checked. Each part is empty when the save
+// doesn't name it.
+struct CheckedFiling {
+    std::optional<std::vector<int64_t>> instructorPersonIds;
+    std::optional<std::vector<std::string>> tagNames;
+};
+
+// `videoId` is 0 for a video that's being made. Locks the category it names
+// until the transaction ends, so it can't be deleted from under the save.
+SaveVideoResult CheckFiling(
+    Transaction& transaction, DatabaseHelper databaseHelper,
+    const VideoInstructorSource* instructorSource, const VideoInput& input, int64_t videoId,
+    CheckedFiling& checked) {
+    if (input.instructorPersonIds.has_value()) {
+        const std::vector<int64_t>& ids = *input.instructorPersonIds;
+        if (std::set<int64_t>(ids.begin(), ids.end()).size() > VideoService::kMaxInstructorsPerVideo) {
+            return Invalid("instructor_person_ids", "A video has 20 instructors at most.");
+        }
+        std::set<int64_t> allowed;
+        if (videoId != 0) {
+            for (int64_t id : TableHelpers::VideoInstructors(databaseHelper)
+                     .ListPersonIds(transaction, videoId)) {
+                allowed.insert(id);
+            }
+        }
+        if (instructorSource != nullptr && !ids.empty()) {
+            for (int64_t id : instructorSource->GetInstructorPersonIds(transaction, databaseHelper)) {
+                allowed.insert(id);
+            }
+        }
+        for (int64_t id : ids) {
+            if (allowed.count(id) == 0) {
+                return Invalid("instructor_person_ids",
+                    "One of the people can't be an instructor of a video.");
+            }
+        }
+        checked.instructorPersonIds = ids;
+    }
+    if (input.setsCategory && input.categoryId.has_value()
+        && !TableHelpers::VideoCategories(databaseHelper)
+                .LockCategory(transaction, *input.categoryId)) {
+        return Invalid("category_id", "There is no such category.");
+    }
+    if (input.tagNames.has_value()) {
+        if (input.tagNames->size() > VideoService::kMaxTagsPerVideo) {
+            return Invalid("tag_names", "A video has 30 tags at most.");
+        }
+        std::vector<std::string> names;
+        for (const std::string& given : *input.tagNames) {
+            const std::string name = Trimmed(std::string_view(given));
+            if (name.empty()) {
+                return Invalid("tag_names", "A tag needs a name.");
+            }
+            switch (CheckText(name, VideoService::kMaxTagLength, LineBreaks::Refused)) {
+                case TextProblem::None:
+                    break;
+                case TextProblem::TooLong:
+                    return Invalid("tag_names", "A tag is too long: 50 characters at most.");
+                case TextProblem::BadCharacter:
+                    return Invalid("tag_names", "A tag has a character that can't be saved.");
+            }
+            names.push_back(name);
+        }
+        checked.tagNames = std::move(names);
+    }
+    return {};
+}
+
+void SaveFiling(
+    Transaction& transaction, DatabaseHelper databaseHelper, const VideoInput& input,
+    int64_t videoId, const CheckedFiling& checked) {
+    if (checked.instructorPersonIds.has_value()) {
+        TableHelpers::VideoInstructors(databaseHelper)
+            .Replace(transaction, videoId, *checked.instructorPersonIds);
+    }
+    if (input.setsCategory) {
+        // Apart from the save's other columns: a title of "" there would be a
+        // title, and here an empty value is how a category is cleared.
+        transaction.RunSqlStatement(
+            "UPDATE videos SET category_id = NULLIF($2, '')::bigint WHERE id = $1::bigint",
+            StringFromInt(videoId),
+            input.categoryId.has_value() ? StringFromInt(*input.categoryId) : std::string());
+    }
+    if (checked.tagNames.has_value()) {
+        TableHelpers::VideoTags tags(databaseHelper);
+        std::vector<int64_t> tagIds;
+        for (const std::string& name : *checked.tagNames) {
+            tagIds.push_back(tags.FindOrCreate(transaction, name));
+        }
+        tags.ReplaceForVideo(transaction, videoId, tagIds);
+    }
+    // The first time it's on the site, and never again.
+    transaction.RunSqlStatement(
+        "UPDATE videos SET added_at = now_us() "
+        "WHERE id = $1::bigint AND added_at IS NULL AND status = 'ready'",
+        StringFromInt(videoId));
+}
+
 }  // namespace
 
-VideoService::VideoService(DatabaseHelper databaseHelper) : databaseHelper_(databaseHelper) {}
+VideoService::VideoService(
+    DatabaseHelper databaseHelper, const VideoInstructorSource* instructorSource)
+    : databaseHelper_(databaseHelper), instructorSource_(instructorSource) {}
 
 SaveVideoResult VideoService::Create(
     Transaction& transaction, const VideoInput& input, int64_t ownerPersonId) {
     CheckedVideo checked;
     SaveVideoResult result = Check(transaction, input, checked);
+    if (result.outcome != SaveVideoResult::Outcome::Saved) {
+        return result;
+    }
+    CheckedFiling filing;
+    result = CheckFiling(transaction, databaseHelper_, instructorSource_, input, 0, filing);
     if (result.outcome != SaveVideoResult::Outcome::Saved) {
         return result;
     }
@@ -209,6 +312,7 @@ SaveVideoResult VideoService::Create(
         .Replace(transaction, result.id, checked.video.permissionIds);
     checked.source.videoId = result.id;
     SavePrimarySource(transaction, databaseHelper_, checked.source);
+    SaveFiling(transaction, databaseHelper_, input, result.id, filing);
     return result;
 }
 
@@ -226,6 +330,11 @@ SaveVideoResult VideoService::Update(
     if (result.outcome != SaveVideoResult::Outcome::Saved) {
         return result;
     }
+    CheckedFiling filing;
+    result = CheckFiling(transaction, databaseHelper_, instructorSource_, input, videoId, filing);
+    if (result.outcome != SaveVideoResult::Outcome::Saved) {
+        return result;
+    }
     KeyValueTable changes = VideoToKeyValueTable(checked.video);
     changes.erase(std::string(DbSchema::kVideosOwnerPersonId));
     videos.UpdateVideo(transaction, videoId, changes);
@@ -233,6 +342,7 @@ SaveVideoResult VideoService::Update(
         .Replace(transaction, videoId, checked.video.permissionIds);
     checked.source.videoId = videoId;
     SavePrimarySource(transaction, databaseHelper_, checked.source);
+    SaveFiling(transaction, databaseHelper_, input, videoId, filing);
     result.id = videoId;
     return result;
 }

@@ -36,6 +36,13 @@ VideoRecord VideoFromKeyValueTable(const KeyValueTable& row) {
     video.durationMs = OptionalNumber(row, DbSchema::kVideosDurationMs);
     video.createdAtUs = Number(row, DbSchema::kVideosCreatedAt);
     video.updatedAtUs = Number(row, DbSchema::kVideosUpdatedAt);
+    // A row read by a query from before these columns has neither.
+    if (row.count(std::string(DbSchema::kVideosCategoryId)) != 0) {
+        video.categoryId = OptionalNumber(row, DbSchema::kVideosCategoryId);
+    }
+    if (row.count(std::string(DbSchema::kVideosAddedAt)) != 0) {
+        video.addedAtUs = OptionalNumber(row, DbSchema::kVideosAddedAt);
+    }
     return video;
 }
 

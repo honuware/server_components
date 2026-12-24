@@ -5,6 +5,7 @@
 #include <string>
 #include <vector>
 
+#include "business_logic/video/video_instructor_source.h"
 #include "business_logic/video/video_key_value_table.h"
 #include "sql_util/database_access/database_helper.h"
 #include "sql_util/database_access/transaction.h"
@@ -21,6 +22,16 @@ struct VideoInput {
     std::string visibility;
     std::vector<int64_t> permissionIds;
     std::optional<int64_t> durationMs;
+
+    // How the video is filed (finding videos). Unlike the fields above, one that
+    // isn't given is left alone: the creator app publishes through the same
+    // routes and doesn't know these.
+    std::optional<std::vector<int64_t>> instructorPersonIds;
+    // With setsCategory, an empty categoryId takes the video out of its category.
+    bool setsCategory = false;
+    std::optional<int64_t> categoryId;
+    // A tag that doesn't exist yet is made.
+    std::optional<std::vector<std::string>> tagNames;
 };
 
 struct SaveVideoResult {
@@ -40,10 +51,17 @@ public:
     // In characters, not bytes.
     static constexpr size_t kMaxTitleLength = 200;
     static constexpr size_t kMaxDescriptionLength = 5000;
+    static constexpr size_t kMaxTagLength = 50;
+    static constexpr size_t kMaxTagsPerVideo = 30;
+    static constexpr size_t kMaxInstructorsPerVideo = 20;
 
-    explicit VideoService(DatabaseHelper databaseHelper);
+    // `instructorSource` says who can be added as an instructor; with none,
+    // nobody can. A video keeps the instructors it has either way.
+    explicit VideoService(
+        DatabaseHelper databaseHelper, const VideoInstructorSource* instructorSource = nullptr);
 
-    // Nothing is written unless the outcome is Saved.
+    // Nothing is written unless the outcome is Saved. A video that is `ready`
+    // for the first time gets its added_at, which nothing changes afterwards.
     SaveVideoResult Create(Transaction& transaction, const VideoInput& input, int64_t ownerPersonId);
     // Keeps the owner. A new address becomes the primary source and the old one
     // stays as another source of the video.
@@ -58,6 +76,7 @@ public:
 
 private:
     DatabaseHelper databaseHelper_;
+    const VideoInstructorSource* instructorSource_ = nullptr;
 };
 
 }  // namespace Video

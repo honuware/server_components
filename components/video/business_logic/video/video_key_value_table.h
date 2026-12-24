@@ -21,6 +21,9 @@ struct VideoRecord {
     std::optional<int64_t> durationMs;
     int64_t createdAtUs = 0;
     int64_t updatedAtUs = 0;
+    std::optional<int64_t> categoryId;
+    // When it first became `ready`; empty for a video that never has.
+    std::optional<int64_t> addedAtUs;
     // From video_access_permissions, not a column of the video's own.
     std::vector<int64_t> permissionIds;
 };
@@ -46,8 +49,9 @@ struct ShareLinkRecord {
 
 VideoRecord VideoFromKeyValueTable(const KeyValueTable& row);
 
-// The columns a person sets. The ID and the times are the database's, and the
-// permissions are another table's.
+// The columns every save sets. The ID and the times are the database's, the
+// permissions are another table's, and the category is set only by a save that
+// names one (Video::VideoService).
 KeyValueTable VideoToKeyValueTable(const VideoRecord& video);
 
 VideoSourceRecord VideoSourceFromKeyValueTable(const KeyValueTable& row);
