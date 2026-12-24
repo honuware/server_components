@@ -570,7 +570,10 @@ by asking for it. To use it:
 5. **Routes.** Call `Endpoints::RegisterVideoEndpoints()` beside
    `RegisterFrameworkEndpoints()`. The routes and their bodies are described in
    `endpoints/watch_videos.h`, `endpoints/manage_videos.h`, `endpoints/chapters.h`
-   and `endpoints/video_templates.h`.
+   and `endpoints/video_templates.h`; those for finding videos (the filter stack,
+   categories and tags, and what each person watched and saved) in
+   `endpoints/video_library.h`, `endpoints/manage_video_library.h` and
+   `endpoints/video_saved.h`.
 6. **Permissions, if roles aren't the whole story.** A video can be open to the
    holders of a permission. By default those are the permissions of the person's
    roles. An app that grants some another way, a paid membership for example,
@@ -584,6 +587,16 @@ by asking for it. To use it:
    closed, `/api/videos`, `/api/video/<id>` and `/api/video_by_share` answer 404 to
    everyone, and managing videos still works. It doesn't cover posters (step 7's
    rule does) or live sessions.
+9. **Instructors, if videos have them.** Who can be named as a video's
+   instructor is the app's to say: register a `Video::VideoInstructorSource`
+   (`business_logic/video/video_instructor_source.h`) with `SetService`. Without
+   one no instructors are offered. An instructor may edit the title, description,
+   category, tags, poster (`POST /api/video_poster/<id>/<jpeg|png>`) and chapters
+   of a video they're in, and nothing else.
+10. **The studio's time zone and how long a video is new.** Date groups and
+   **New Videos** ask a `Video::VideoLibrarySettingsSource`
+   (`business_logic/video/video_library_settings.h`). Without one it's UTC and
+   five days.
 
 Things to know:
 
@@ -593,6 +606,12 @@ Things to know:
 - Wrong share-link tokens are counted per address in `login_attempts` (kind
   `video_share_link`): 30 in 15 minutes, then 429. Two optional `config_secrets`
   rows change that, named in `business_logic/video/share_link_gate.h`.
+- What someone watched and saved is theirs alone: no route takes a person's ID,
+  and `video_watches`, `video_saves` and `video_saved_views` aren't registered
+  for the admin tables. Keep it so.
+- Every list, group, count and suggestion goes through
+  `TableHelpers::VideoViewerCondition`, so nothing tells a caller about a video
+  they may not watch. A new query over videos uses it too.
 - Who may watch is one function, `Video::MayWatch` (`business_logic/video/access_rule.h`),
   for videos and live sessions alike. Ask it; don't write the rule again.
 - A template's design is a JSON document this component checks and never draws. Its
