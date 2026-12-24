@@ -9,9 +9,11 @@
 
 #include "business_logic/tenancy/tenant_context.h"
 #include "business_logic/tenancy/tenant_header.h"
+#include "endpoints/request_site.h"
 
 namespace Tenancy {
     class TenantResolver;
+    class TenantResourceRegistry;
 }
 
 namespace Endpoints {
@@ -20,17 +22,19 @@ namespace Endpoints {
 //
 // Runs as a Crow middleware so a bad request is rejected uniformly — every
 // /api/* route inherits the behavior with zero per-endpoint edits, exactly like
-// CloudFrontOriginGuard. On each request it reads the X-Honuware-Site header,
-// asks the installed TenantResolver to resolve it, and:
-//   - success -> passes through untouched. EndpointAuthHelper::Initialize()
-//                independently resolves the same site key (the resolver caches)
-//                and routes the request to that tenant's resources.
+// CloudFrontOriginGuard. On each request it finds the site (FindRequestSite,
+// request_site.h), and:
+//   - success -> keeps the site in its context and passes through untouched.
+//                EndpointAuthHelper takes it from there (RequestSiteFor) and
+//                routes the request to that tenant's resources.
 //   - failure -> writes a small JSON error and ends the response before any
 //                handler runs:
 //                  control mode -> 421 Misdirected Request, error one of
 //                    "missing_site_header" / "unknown_site" / "site_suspended".
 //                    NEVER falls through to a default tenant (that would
 //                    cross-serve data).
+//                    503 Service Unavailable, error "site_lookup_unavailable",
+//                    when the control database can't say which site it is.
 //                  fixed mode   -> 400 Bad Request, error "site_mismatch"
 //                    (a single-tenant server was sent a header for a different
 //                    site; an empty header always resolves in fixed mode).
@@ -46,6 +50,8 @@ public:
     struct context {
         bool resolved = false;
         Tenancy::TenantContext tenant;
+        // How the site was found; its outcome is Found when `resolved`.
+        RequestSite site;
     };
 
     // Wires the resolver + mode. Called (out-of-line) by WebApp::SetTenantResolver
@@ -53,6 +59,9 @@ public:
     void SetResolver(
         std::shared_ptr<Tenancy::TenantResolver> resolver,
         Tenancy::TenancyMode mode);
+
+    // The registry a suspended site's resources are dropped from. May be null.
+    void SetResourceRegistry(std::shared_ptr<Tenancy::TenantResourceRegistry> registry);
 
     std::shared_ptr<Tenancy::TenantResolver> GetResolver() const {
         return resolver_;
@@ -63,6 +72,7 @@ public:
 
 private:
     std::shared_ptr<Tenancy::TenantResolver> resolver_;
+    std::shared_ptr<Tenancy::TenantResourceRegistry> registry_;
     Tenancy::TenancyMode mode_ = Tenancy::TenancyMode::Fixed;
 
     // Rate-limited rejection logging, mirroring CloudFrontOriginGuard so a flood

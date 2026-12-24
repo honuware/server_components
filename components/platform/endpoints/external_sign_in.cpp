@@ -16,7 +16,6 @@
 #include "business_logic/tenancy/tenant_resolver.h"
 #include "db_schema/auth_events.h"
 #include "db_schema/login_attempts.h"
-#include "db_schema/tenants.h"
 #include "endpoints/registration_hooks.h"
 #include "sql_util/database_access/transaction_provider.h"
 #include "sql_util/table_helpers/auth_events.h"
@@ -84,8 +83,7 @@ Auth::StudioLookup MakeStudioLookup(EndpointAuthHelper& endpointAuthHelper) {
         if (resolver && registry) {
             std::optional<Tenancy::TenantContext> context =
                 resolver->Resolve(std::string(siteKey));
-            if (!context ||
-                context->status == std::string(DbSchema::kTenantStatusSuspended)) {
+            if (!context || !Tenancy::IsServed(*context)) {
                 return std::nullopt;
             }
             Tenancy::TenantResourcesPtr resources = registry->GetOrCreate(*context);

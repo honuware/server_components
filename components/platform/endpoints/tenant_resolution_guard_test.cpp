@@ -1,6 +1,7 @@
 #include "tenant_resolution_guard.h"
 
 #include <memory>
+#include <stdexcept>
 #include <string>
 
 #include <gtest/gtest.h>
@@ -9,9 +10,13 @@
 #include "business_logic/tenancy/tenant_context.h"
 #include "business_logic/tenancy/tenant_header.h"
 #include "business_logic/tenancy/tenant_resolver.h"
+#include "business_logic/tenancy/tenant_resources.h"
+#include "db_schema/tenant_domains.h"
 #include "db_schema/tenants.h"
 #include "sql_util/database_access/transaction_provider.h"
+#include "sql_util/table_helpers/tenant_domains.h"
 #include "sql_util/table_helpers/tenants.h"
+#include "test/src/util/control_tables.h"
 #include "test/src/util/database_test_helper.h"
 #include "test/src/util/test_transaction_provider.h"
 #include "util/json_value.h"
@@ -267,6 +272,89 @@ TEST(TenantResolutionGuardTest, ControlAllowsHealthHeaderless) {
             EXPECT_FALSE(res.is_completed());  // allow-listed even in control mode
             EXPECT_FALSE(ctx.resolved);
         });
+}
+
+crow::response Guarded(TenantResolutionGuard& guard, const std::string& url,
+    const std::string& site, const std::string& host, TenantResolutionGuard::context& ctx) {
+    crow::request req = MakeReq(url);
+    SetSite(req, site);
+    if (!host.empty()) req.add_header("Host", host);
+    crow::response res;
+    guard.before_handle(req, res, ctx);
+    return res;
+}
+
+TEST(TenantResolutionGuardTest, ControlFindsTheSiteByItsAddress) {
+    TestDatabaseUtil testDb;
+    testDb.RunInTransaction("ControlByHost", [&](Transaction& transaction) {
+        DatabaseHelper db = testDb.GetDatabaseHelper();
+        CreateTenantDomainsTable(transaction);
+        TableHelpers::Tenants tenants(db);
+        TableHelpers::TenantDomains domains(db);
+        TableHelpers::TenantRow row;
+        row.siteKey = "acme";
+        row.databaseName = "guard_acme";
+        row.displayName = "Acme";
+        TableHelpers::TenantDomainRow domain;
+        domain.tenantId = tenants.Insert(transaction, row);
+        domain.domain = "acme.example";
+        domain.status = std::string(DbSchema::kDomainStatusActive);
+        domain.isPrimary = true;
+        domains.Insert(transaction, domain);
+        domain.domain = "soon.example";
+        domain.status = std::string(DbSchema::kDomainStatusPendingDns);
+        domain.isPrimary = false;
+        domains.Insert(transaction, domain);
+
+        TenantResolutionGuard guard;
+        guard.SetResolver(std::make_shared<Tenancy::ControlDbTenantResolver>(
+            MakeTestTransactionProvider(transaction), db), Tenancy::TenancyMode::Control);
+        for (const char* host : {"acme.example", "ACME.example", "acme.example:443"}) {
+            TenantResolutionGuard::context ctx;
+            Guarded(guard, "/classes", "by-host", host, ctx);
+            ASSERT_TRUE(ctx.resolved) << host;
+            EXPECT_EQ(ctx.tenant.siteKey, "acme");
+            EXPECT_TRUE(ctx.site.byHost);
+        }
+        for (const char* host : {"", "nobody.example", "soon.example"}) {
+            TenantResolutionGuard::context ctx;
+            const crow::response res = Guarded(guard, "/classes", "by-host", host, ctx);
+            EXPECT_EQ(res.code, 421) << host;
+            EXPECT_EQ(ErrorOf(res), "unknown_site") << host;
+            EXPECT_EQ(res.headers.find("Cache-Control")->second, "no-store");
+            EXPECT_FALSE(ctx.resolved);
+        }
+    });
+}
+
+TEST(TenantResolutionGuardTest, ControlAnswers503WhenSitesCannotBeLookedUp) {
+    class Down : public TransactionProvider {
+        void RunInTransaction(DatabaseFunc) override { throw std::runtime_error("refused"); }
+    };
+    TestDatabaseUtil testDb;
+    TenantResolutionGuard guard;
+    guard.SetResolver(std::make_shared<Tenancy::ControlDbTenantResolver>(
+        std::make_shared<Down>(), testDb.GetDatabaseHelper()), Tenancy::TenancyMode::Control);
+    TenantResolutionGuard::context ctx;
+    const crow::response res = Guarded(guard, "/api/me", "acme", "", ctx);
+    EXPECT_EQ(res.code, 503);
+    EXPECT_EQ(ErrorOf(res), "site_lookup_unavailable");
+    EXPECT_FALSE(ctx.resolved);
+}
+
+TEST(TenantResolutionGuardTest, DropsASuspendedSitesResources) {
+    Tenancy::TenantContext context = FixedContext();
+    auto registry = std::make_shared<Tenancy::TenantResourceRegistry>(
+        [](const Tenancy::TenantContext&) { return std::make_shared<Tenancy::TenantResources>(); });
+    registry->GetOrCreate(context);
+    context.status = std::string(DbSchema::kTenantStatusSuspended);
+    TenantResolutionGuard guard;
+    guard.SetResourceRegistry(registry);
+    guard.SetResolver(std::make_shared<Tenancy::FixedTenantResolver>(context),
+        Tenancy::TenancyMode::Control);
+    TenantResolutionGuard::context ctx;
+    EXPECT_EQ(ErrorOf(Guarded(guard, "/api/me", "the-site", "", ctx)), "site_suspended");
+    EXPECT_TRUE(registry->GetAll().empty());
 }
 
 }  // namespace

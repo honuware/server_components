@@ -24,7 +24,7 @@ bool IsPlatformSite(std::string_view platformSiteKey, std::string_view siteKey);
 
 // The platform site's resources, its own connections among them, for a request
 // that came to another site. nullptr when this deployment doesn't serve that
-// site or has suspended it: never another site's instead.
+// site, or has suspended or not finished it: never another site's instead.
 //
 // Resolving may use the control database, and the platform site's pool may hold a
 // single connection: call it, and use what it returns, with no transaction open.

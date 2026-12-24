@@ -10,6 +10,7 @@
 
 #include "tenant_context.h"
 #include "sql_util/database_access/pooled_transaction_provider.h"
+#include "sql_util/database_access/production_transaction_provider.h"
 #include "sql_util/database_access/transaction.h"
 #include "util/mail/mail_helper.h"
 #include "util/mail/mail_helper_test_util.h"
@@ -17,6 +18,8 @@
 #include "util/secrets/secrets_at_rest.h"
 #include "util/secrets/secrets_helper.h"
 #include "test/src/util/database_test_helper.h"
+#include "test/src/util/scoped_environment.h"
+#include "test/src/util/scratch_database.h"
 
 namespace Tenancy {
 namespace {
@@ -140,6 +143,64 @@ TEST(TenantResourcesTest, RegistryEvictRebuildsOnNextGet) {
 
     EXPECT_NE(first, second);    // rebuilt after eviction
     EXPECT_EQ(factoryCalls, 2);
+}
+
+TEST(TenantResourcesTest, RegistryRebuildsWhenTheDatabaseOrTheConnectionsChange) {
+    int built = 0;
+    TenantResourceRegistry registry([&](const TenantContext&) {
+        ++built;
+        return std::make_shared<TenantResources>();  // a factory that keeps no context
+    });
+    const TenantResourcesPtr first = registry.GetOrCreate(MakeContext(7, "acme", "db_one"));
+    EXPECT_EQ(registry.GetOrCreate(MakeContext(7, "acme", "db_one")), first);
+    const TenantResourcesPtr moved = registry.GetOrCreate(MakeContext(7, "acme", "db_two"));
+    EXPECT_NE(moved, first);
+    const TenantResourcesPtr widened = registry.GetOrCreate(MakeContext(7, "acme", "db_two", 4));
+    EXPECT_NE(widened, moved);
+    EXPECT_EQ(built, 3);
+    EXPECT_EQ(registry.GetAll().size(), 1u);
+    EXPECT_EQ(first.use_count(), 1) << "only the request still running holds the old ones";
+}
+
+TEST(TenantResourcesTest, RegistryEvictsOnlyWhatIsStale) {
+    TenantResourceRegistry registry(
+        [](const TenantContext&) { return std::make_shared<TenantResources>(); });
+    TenantContext context = MakeContext(7, "acme", "db_one");
+    registry.EvictIfStale(context);  // nothing there
+    const TenantResourcesPtr kept = registry.GetOrCreate(context);
+    registry.EvictIfStale(context);
+    EXPECT_EQ(registry.GetOrCreate(context), kept);
+    registry.EvictIfStale(MakeContext(7, "acme", "db_one", 2));
+    EXPECT_TRUE(registry.GetAll().empty());
+    registry.GetOrCreate(context);
+    context.status = "suspended";
+    registry.EvictIfStale(context);
+    EXPECT_TRUE(registry.GetAll().empty());
+}
+
+// Phase 8.4: with the override applied, both sites would be the one database it
+// names, each showing the other's members.
+TEST(TenantResourcesTest, TwoSitesReachTwoDatabasesWithTheNameOverrideSet) {
+    const ScratchDatabase one("site_1");
+    const ScratchDatabase two("site_2");
+    one.Create();
+    two.Create();
+    ScopedEnvironment environment({{"HONUWARE_DB_NAME", "postgres"}});
+    TenantResourceRegistry registry;
+    const auto databaseOf = [](const TransactionProviderPtr& provider) {
+        std::string name;
+        provider->RunInTransaction([&](Transaction& transaction) {
+            name = transaction.RunSqlStatementReturningOneValue("SELECT current_database()");
+        });
+        return name;
+    };
+    int64_t id = 0;
+    for (const std::string& name : {one.Name(), two.Name()}) {
+        const TenantResourcesPtr site = registry.GetOrCreate(MakeContext(++id, name, name));
+        EXPECT_EQ(databaseOf(site->transactionProvider), name);
+        EXPECT_EQ(site->databaseHelper->GetDatabaseName(), name);
+        EXPECT_EQ(databaseOf(MakeProductionTransactionProvider(*site->databaseHelper)), name);
+    }
 }
 
 TEST(TenantResourcesTest, DefaultFactoryBuildsUsableResourcesAgainstRealDb) {
