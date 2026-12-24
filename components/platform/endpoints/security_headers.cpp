@@ -66,7 +66,8 @@ constexpr std::string_view kFrameSrcBase = "'self' https://www.google.com";
 // Always-on baseline. Cheap, no dev side effects.
 constexpr std::string_view kXContentTypeOptions = "nosniff";
 constexpr std::string_view kReferrerPolicy = "strict-origin-when-cross-origin";
-constexpr std::string_view kPermissionsPolicy =
+// What an app that never calls SetPermissionsPolicy(...) sends.
+constexpr std::string_view kDefaultPermissionsPolicy =
     "camera=(), microphone=(), geolocation=()";
 
 // True when `vary` already lists `token` (case-insensitive, comma-separated)
@@ -222,7 +223,9 @@ void SecurityHeaders::after_handle(
     // Always-on headers.
     res.set_header("X-Content-Type-Options", std::string(kXContentTypeOptions));
     res.set_header("Referrer-Policy", std::string(kReferrerPolicy));
-    res.set_header("Permissions-Policy", std::string(kPermissionsPolicy));
+    res.set_header("Permissions-Policy",
+                   permissionsPolicy_.empty() ? std::string(kDefaultPermissionsPolicy)
+                                              : permissionsPolicy_);
     // The Server banner is brand-specific: emit it only when the app has opted
     // in via SetServerBanner(...). Empty (framework default) means no header.
     if (!serverBanner_.empty()) {

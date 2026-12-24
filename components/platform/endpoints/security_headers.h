@@ -89,6 +89,15 @@ public:
     void SetServerBanner(std::string banner) { serverBanner_ = std::move(banner); }
     const std::string& GetServerBanner() const { return serverBanner_; }
 
+    // App-supplied `Permissions-Policy` header value, for an app with a page
+    // that needs a browser feature the default turns off (a camera that scans
+    // tickets, say):
+    //   ...SetPermissionsPolicy("camera=(self), microphone=(), geolocation=()")
+    // It replaces the default whole, so name every feature that should stay
+    // off. Empty (the default) keeps camera, microphone and geolocation off on
+    // every page. Set at startup, like SetServerBanner.
+    void SetPermissionsPolicy(std::string policy) { permissionsPolicy_ = std::move(policy); }
+
     // Phase 13.3: which processor's card form this response's page may load.
     // The answer depends on the studio (each has its own processor and mode),
     // so it is asked per request. Unset (the default), or answering nothing,
@@ -126,6 +135,7 @@ private:
     bool enabled_ = true;
     std::vector<std::string> frameSources_;
     std::string serverBanner_;
+    std::string permissionsPolicy_;
     PaymentSourcesProvider paymentSourcesProvider_;
     FrameAncestorsProvider frameAncestorsProvider_;
 };

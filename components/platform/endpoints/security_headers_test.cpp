@@ -144,6 +144,47 @@ TEST(SecurityHeadersTest, SetServerBannerEmitsServerHeader) {
     Auth::ServerConfig::Shutdown();
 }
 
+// ---- Permissions policy (app opt-in) ----
+
+TEST(SecurityHeadersTest, SetPermissionsPolicyReplacesTheDefault) {
+    Auth::ServerConfig::Shutdown();
+    Auth::ServerConfig::InitializeTestMode();
+
+    SecurityHeaders mw;
+    mw.SetPermissionsPolicy("camera=(self), microphone=(), geolocation=()");
+    crow::request req;
+    crow::response res;
+    SecurityHeaders::context ctx;
+    mw.after_handle(req, res, ctx);
+
+    EXPECT_EQ(GetHeader(res, "Permissions-Policy"),
+              "camera=(self), microphone=(), geolocation=()");
+    // Sent instead of the default, not beside it: a browser given both would
+    // apply the stricter one and keep the camera off.
+    EXPECT_EQ(res.headers.count("Permissions-Policy"), 1u);
+
+    Auth::ServerConfig::Shutdown();
+}
+
+TEST(SecurityHeadersTest, EmptyPermissionsPolicyKeepsTheDefault) {
+    Auth::ServerConfig::Shutdown();
+    Auth::ServerConfig::InitializeTestMode();
+
+    SecurityHeaders mw;
+    mw.SetPermissionsPolicy("camera=(self)");
+    mw.SetPermissionsPolicy("");
+    crow::request req;
+    crow::response res;
+    SecurityHeaders::context ctx;
+    mw.after_handle(req, res, ctx);
+
+    // Never an empty header, which would let every feature back on.
+    EXPECT_EQ(GetHeader(res, "Permissions-Policy"),
+              "camera=(), microphone=(), geolocation=()");
+
+    Auth::ServerConfig::Shutdown();
+}
+
 TEST(SecurityHeadersTest, EmitsVaryOrigin) {
     // Phase 7.2: Crow's CORSHandler does NOT add Vary: Origin
     // itself, so SecurityHeaders does. Pin the contract — without
