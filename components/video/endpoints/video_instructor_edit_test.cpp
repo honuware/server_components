@@ -248,5 +248,67 @@ TEST(VideoInstructorEditTest, AnInstructorChangesWhatTheyMayAndIsRefusedTheRest)
     });
 }
 
+TEST(VideoInstructorEditTest, AnInstructorSetsThePosterOfAVideoTheyAreIn) {
+    ServerConfigScope scope;
+    TestDatabaseUtil testDb;
+    testDb.RunInTransaction("PosterInstructor", [&](Transaction& transaction) {
+        EndpointTestHelper endpointHelper(transaction, testDb);
+        const int64_t owner = AddPerson(transaction, testDb, "poster-owner@example.com");
+        const int64_t colleague = AddPerson(transaction, testDb, "poster-colleague@example.com");
+        const int64_t theirs = AddPlayableVideo(transaction, testDb, owner, "Theirs");
+        const int64_t someoneElses = AddPlayableVideo(transaction, testDb, owner, "Someone else's");
+        const int64_t oldPoster = AddPoster(transaction, testDb, theirs);
+        const int64_t othersPoster = AddPoster(transaction, testDb, someoneElses);
+        // A whole PNG of one pixel.
+        const unsigned char png[] = {
+            0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a, 0x00, 0x00, 0x00, 0x0d, 0x49, 0x48,
+            0x44, 0x52, 0x00, 0x00, 0x00, 0x01, 0x00, 0x00, 0x00, 0x01, 0x08, 0x06, 0x00, 0x00,
+            0x00, 0x1f, 0x15, 0xc4, 0x89, 0x00, 0x00, 0x00, 0x0d, 0x49, 0x44, 0x41, 0x54, 0x78,
+            0xda, 0x63, 0x64, 0x60, 0xf8, 0x5f, 0x0f, 0x00, 0x02, 0x87, 0x01, 0x80, 0xeb, 0x47,
+            0xba, 0x92, 0x00, 0x00, 0x00, 0x00, 0x49, 0x45, 0x4e, 0x44, 0xae, 0x42, 0x60, 0x82,
+        };
+        const std::string image(reinterpret_cast<const char*>(png), sizeof(png));
+        const auto posterOf = [&](int64_t video) {
+            return transaction.RunSqlStatementReturningOneValue(
+                "SELECT COALESCE(string_agg(source_photo_id::text, ','), '') FROM table_item_photos "
+                "WHERE table_name = 'videos' AND table_item_id = $1::bigint", S(video));
+        };
+
+        // Signed out: 401, and nothing changes.
+        EXPECT_EQ(Post(endpointHelper, "/api/video_poster/" + S(theirs) + "/png", image).code, 401);
+
+        const int64_t teacher =
+            endpointHelper.SignInAsNewPerson(transaction, "poster-teacher@example.com");
+        // Not yet in the video: refused, as for someone else's video.
+        EXPECT_EQ(Post(endpointHelper, "/api/video_poster/" + S(theirs) + "/png", image).code, 403);
+        EXPECT_EQ(posterOf(theirs), S(oldPoster));
+        FileVideo(transaction, testDb, theirs, { teacher }, 0, {});
+        FileVideo(transaction, testDb, someoneElses, { colleague }, 0, {});
+
+        EXPECT_EQ(Post(endpointHelper, "/api/video_poster/" + S(someoneElses) + "/png", image).code, 403);
+        EXPECT_EQ(posterOf(someoneElses), S(othersPoster));
+        EXPECT_EQ(Post(endpointHelper, "/api/video_poster/" + S(theirs) + "/gif", image).code, 400);
+        EXPECT_EQ(Post(endpointHelper, "/api/video_poster/" + S(theirs) + "/png", "").code, 400);
+        EXPECT_EQ(Post(endpointHelper, "/api/video_poster/" + S(theirs) + "/png", "not an image").code, 400);
+        EXPECT_EQ(posterOf(theirs), S(oldPoster));
+
+        // Their own: the new poster takes the old one's place.
+        crow::response response = Post(endpointHelper, "/api/video_poster/" + S(theirs) + "/png", image);
+        ASSERT_EQ(response.code, 200) << response.body;
+        const int64_t newPoster = Parse(response)["poster_photo_id"].Get<int64_t>();
+        EXPECT_NE(newPoster, oldPoster);
+        EXPECT_EQ(posterOf(theirs), S(newPoster));
+        EXPECT_EQ(Parse(Get(endpointHelper, "/api/video/" + S(theirs)))["poster_photo_id"].Get<int64_t>(),
+            newPoster);
+
+        // Whoever manages videos sets any video's, and a video that isn't there is a 404.
+        SignInAsManager(endpointHelper, transaction, "poster-manager@example.com");
+        response = Post(endpointHelper, "/api/video_poster/" + S(someoneElses) + "/png", image);
+        ASSERT_EQ(response.code, 200) << response.body;
+        EXPECT_EQ(posterOf(someoneElses), S(Parse(response)["poster_photo_id"].Get<int64_t>()));
+        EXPECT_EQ(Post(endpointHelper, "/api/video_poster/999999999/png", image).code, 404);
+    });
+}
+
 }  // namespace
 }  // namespace Endpoints

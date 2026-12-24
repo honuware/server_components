@@ -93,6 +93,7 @@ const RouteCensus::MatrixRowRegistrar g_videoMatrixRows({
     Row("GET", "/api/video_instructor_choices", kAdminAccess, kManagers),
     Row("GET", "/api/video_tag_videos/<int>", kAdminAccess, kManagersAndInstructors),
     Row("POST", "/api/video_tag_order_save", kAdminAccess, kManagersAndInstructors),
+    Row("POST", "/api/video_poster/<int>/<string>", kAdminAccess, kManagersAndInstructors),
 });
 
 }  // namespace
@@ -117,7 +118,7 @@ TEST(VideoRouteCensusRowsTest, EveryRowIsARegisteredRoute) {
                 EXPECT_EQ(served.count(row.method + " " + row.rule), 1u) << row.method << " " << row.rule;
             }
         }
-        EXPECT_EQ(rows, 40);
+        EXPECT_EQ(rows, 41);
     });
     Auth::ServerConfig::Shutdown();
 }

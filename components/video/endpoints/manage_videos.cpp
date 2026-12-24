@@ -9,6 +9,7 @@
 #include <vector>
 
 #include "business_logic/auth/session.h"
+#include "business_logic/images/image_helper.h"
 #include "business_logic/video/playback_resolver.h"
 #include "business_logic/video/share_link_service.h"
 #include "business_logic/video/video_instructor_source.h"
@@ -22,6 +23,7 @@
 #include "sql_util/table_helpers/video_sources.h"
 #include "sql_util/table_helpers/videos.h"
 #include "util/error_response.h"
+#include "util/secrets/secret_keys.h"
 #include "util/video_address.h"
 
 namespace Endpoints {
@@ -455,6 +457,57 @@ Json::Value ListShareLinks(
     return Json::Value(Json::JsonObject{ { "items", Json::Value(std::move(items)) } });
 }
 
+// POST /api/video_poster/<id>/<jpeg|png>: the video's poster, as the raw image.
+// The framework's own upload asks for the videos table in the admin editor;
+// this one is for whoever manages videos and for an instructor of that video,
+// who has neither. It takes the place of the poster the video had.
+Json::Value SavePoster(
+    EndpointAuthHelper& helper, Transaction& transaction, const crow::request& req,
+    crow::response& resp, int64_t videoId, const std::string& imageType) {
+    const Video::VideoViewer viewer = CurrentViewer(helper, transaction);
+    if (!viewer.personId.has_value()) {
+        resp = ErrorResponse::NotAuthenticated("Login required");
+        return {};
+    }
+    const DatabaseHelper databaseHelper = helper.GetDatabaseHelper();
+    if (!viewer.ManagesVideos()
+        && !TableHelpers::VideoInstructors(databaseHelper)
+                .IsInstructor(transaction, videoId, *viewer.personId)) {
+        resp = ErrorResponse::NotAuthorized("Managing videos needs a permission you don't have.");
+        return {};
+    }
+    if (!Video::VideoService(databaseHelper).Load(transaction, videoId).has_value()) {
+        resp = VideoNotFound();
+        return {};
+    }
+    if (imageType != "jpeg" && imageType != "png") {
+        resp = ErrorResponse::BadRequest("A poster is a 'jpeg' or a 'png'.");
+        return {};
+    }
+    if (req.body.empty()) {
+        resp = ErrorResponse::BadRequest("No image data in request body");
+        return {};
+    }
+    const auto secrets = helper.GetSecretsHelper();
+    if (secrets) {
+        const std::string maxBytes = secrets->LookupSecret(transaction, Secrets::kImageMaxUploadBytes);
+        if (!maxBytes.empty() && static_cast<int64_t>(req.body.size()) > std::stoll(maxBytes)) {
+            resp = ErrorResponse::BadRequest("Image exceeds maximum upload size");
+            return {};
+        }
+    }
+    Images::ImageHelper images(databaseHelper, secrets);
+    const auto uploaded = images.UploadAndAssociatePhoto(transaction, DbSchema::kVideosTable,
+        videoId, std::vector<char>(req.body.begin(), req.body.end()), imageType);
+    if (!uploaded.success) {
+        resp = ErrorResponse::BadRequest(uploaded.errorMessage);
+        return {};
+    }
+    Json::JsonObject answer;
+    answer["poster_photo_id"] = Json::Value(uploaded.sourcePhoto.id);
+    return Json::Value(std::move(answer));
+}
+
 class ManageVideosRouting : public RoutingBase {
 public:
     void AddRoute(WebApp* webApp) override {
@@ -487,6 +540,16 @@ public:
             .methods(crow::HTTPMethod::Post)(
                 [=](const crow::request& req, crow::response& resp) {
                     Handle(webApp, req, resp, SessionUse::Reads, &RevokeShareLink);
+                });
+        CROW_ROUTE(webApp->GetApp(), "/api/video_poster/<int>/<string>")
+            .methods(crow::HTTPMethod::Post)(
+                [=](const crow::request& req, crow::response& resp, int64_t videoId,
+                    const std::string& imageType) {
+                    Handle(webApp, req, resp, SessionUse::Reads,
+                        [videoId, imageType](EndpointAuthHelper& helper, Transaction& transaction,
+                            const crow::request& request, crow::response& answer) {
+                            return SavePoster(helper, transaction, request, answer, videoId, imageType);
+                        });
                 });
         CROW_ROUTE(webApp->GetApp(), "/api/video_share_links/<int>")
             .methods(crow::HTTPMethod::Get)(
