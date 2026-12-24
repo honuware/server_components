@@ -152,8 +152,14 @@ namespace {
                 static_cast<std::string>(DbSchema::kAdminColumnDataInfoRegex));
             column["html_input_type"] = keyValueTable.at(
                 static_cast<std::string>(DbSchema::kAdminColumnDataInfoHtmlInputType));
-            column["required"] = keyValueTable.at(
-                static_cast<std::string>(DbSchema::kAdminColumnDataInfoRequired));
+            // The form stars a required field and refuses to save it empty.
+            // A column the database lets be empty is optional whatever its
+            // row here says: seeds have marked optional dates and text boxes
+            // required, and they showed the star.
+            column["required"] = columnInfo.IsNullable()
+                ? std::string("f")
+                : keyValueTable.at(
+                    static_cast<std::string>(DbSchema::kAdminColumnDataInfoRequired));
             column["max_length"] = keyValueTable.at(
                 static_cast<std::string>(DbSchema::kAdminColumnDataInfoMaxLength));
             column["default_value"] = keyValueTable.at(
