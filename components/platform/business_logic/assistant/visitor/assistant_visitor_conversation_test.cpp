@@ -24,6 +24,7 @@ namespace Assistant {
 namespace {
 
 using ::testing::HasSubstr;
+using ::testing::Not;
 
 TEST(AssistantVisitorConversationTest, AVisitorHasNoNamePermissionsOrPersonsId) {
     const AssistantPerson visitor = VisitorAsPerson(TableHelpers::AskerIdOfVisitor(7));
@@ -127,6 +128,47 @@ TEST(AssistantVisitorConversationTest, SomeoneElsesConversationIsntThere) {
         EXPECT_EQ(visit.Say(members).outcome, TurnReply::Outcome::NotFound);
         EXPECT_EQ(visit.Status(members), "open");
         EXPECT_EQ(visit.Say(members + 1).outcome, TurnReply::Outcome::NotFound);
+    });
+}
+
+// The runner works out the visitor's tools again for the turn: a set that
+// VisitorTurns sent differently would look changed to it, and it can't start a
+// visitor's conversation.
+TEST(AssistantVisitorConversationTest, ADeferredToolOnASourceWithoutToolSearchIsStillAnswered) {
+    TestDatabaseUtil testDb;
+    testDb.RunInTransaction("VisitorNoToolSearch", [&](Transaction& transaction) {
+        Visit visit(transaction, testDb);
+        AssistantTool find = Assistant::Test::MakeSiteTools(std::make_shared<Assistant::Test::ToolLog>()).front();
+        find.deferred = true;
+        visit.siteTools = {find};
+        visit.claude->SetOffersToolSearch(false);
+
+        const int64_t first = visit.Turns().StartConversation(transaction);
+        visit.claude->QueueText("Hello.");
+        const TurnReply reply = visit.Say(first);
+        EXPECT_EQ(reply.text, "Hello.");
+        EXPECT_FALSE(reply.newConversation);
+        EXPECT_EQ(reply.conversationId, first);
+        EXPECT_THAT(visit.claude->GetRequests().back().toolsJson, HasSubstr("things_find"));
+        EXPECT_THAT(visit.claude->GetRequests().back().toolsJson, Not(HasSubstr("defer_loading")));
+    });
+}
+
+TEST(AssistantVisitorConversationTest, AToolTheSiteKeepsLoadedIsLoadedForAVisitorToo) {
+    TestDatabaseUtil testDb;
+    testDb.RunInTransaction("VisitorAlwaysLoaded", [&](Transaction& transaction) {
+        Visit visit(transaction, testDb);
+        AssistantTool find = Assistant::Test::MakeSiteTools(std::make_shared<Assistant::Test::ToolLog>()).front();
+        find.deferred = true;
+        visit.siteTools = {find};
+        visit.parts.toolLoading.alwaysLoaded = {find.name};
+
+        const int64_t first = visit.Turns().StartConversation(transaction);
+        visit.claude->QueueText("Hello.");
+        const TurnReply reply = visit.Say(first);
+        EXPECT_EQ(reply.text, "Hello.");
+        EXPECT_EQ(reply.conversationId, first);
+        EXPECT_THAT(visit.claude->GetRequests().back().toolsJson, Not(HasSubstr("defer_loading")));
     });
 }
 

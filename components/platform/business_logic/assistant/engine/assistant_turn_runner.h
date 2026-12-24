@@ -61,12 +61,22 @@ struct TurnReply {
     std::optional<int64_t> messagesLeft;
 };
 
+// A source without tool search gets every tool loaded, and the log says so once
+// for as long as the program runs. This lets it be said again, for a test.
+void ForgetToolSearchWasMissing();
+
 // Runs turns: the person's words or their answer to a card, the model's calls,
 // the tools it asks for, and the reply. Every message is stored as it is sent
 // and as it came back, so the next request begins with this one.
 //
 // It waits on the model, so it runs on an AssistantWorkerPool thread, and no
 // database transaction is ever open while it waits or while a tool runs.
+//
+// Claude's searches for deferred tools come back inside its answer, done. They
+// are stored and sent back with the rest of it and are otherwise nothing of
+// ours: not run, not counted against a turn's tool calls, and no row in the
+// tools' usage. A tool Claude found is looked up among the person's own like
+// any other it asks for, so what they aren't allowed is refused the same.
 class TurnRunner {
 public:
     using SteadyTime = std::chrono::steady_clock::time_point;
@@ -84,6 +94,9 @@ public:
         // `page`. ToolSet then drops the ones their permissions don't allow.
         std::function<std::vector<AssistantTool>(
             Transaction&, const AssistantPerson&, std::shared_ptr<PageState> page)> makeTools;
+        // Which of them Claude reads at once: the application's list and size.
+        // As it is, nothing is deferred but a tool the site marked so.
+        ToolLoading toolLoading;
         std::function<SteadyTime()> steadyNow = [] { return std::chrono::steady_clock::now(); };
     };
 

@@ -582,6 +582,25 @@ TEST(ClaudeClientTest, RetriesOnlyWithinTheDeadline) {
     }
 }
 
+// Which sources have tool search, by the documentation's availability table.
+
+TEST(ClaudeClientTest, ToolSearchIsOfferedEverywhereButBedrockRuntime) {
+    const auto offers = [](Source source, BedrockService service) {
+        Bench bench(source);
+        bench.config.bedrockService = service;
+        return HttpClaudeClient(bench.config, bench.http, nullptr).OffersToolSearch();
+    };
+    EXPECT_TRUE(offers(Source::ClaudeApi, BedrockService::Runtime));
+    EXPECT_TRUE(offers(Source::ClaudePlatformAws, BedrockService::Runtime));
+    EXPECT_TRUE(offers(Source::Bedrock, BedrockService::Mantle));
+    // Documented there for InvokeModel only, which this client doesn't call.
+    EXPECT_FALSE(offers(Source::Bedrock, BedrockService::Runtime));
+
+    ClaudeConfig standIn;
+    standIn.source = Source::StandIn;
+    EXPECT_TRUE(MakeClaudeClient(standIn, Http::Test::MakeTestHttpClient())->OffersToolSearch());
+}
+
 // Choosing the client.
 
 TEST(ClaudeClientTest, MakeClaudeClientFollowsTheSource) {

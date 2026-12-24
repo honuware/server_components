@@ -5,6 +5,7 @@
 #include <utility>
 
 #include "util/aws/aws_signature.h"
+#include "util/claude/claude_messages.h"
 
 namespace Assistant {
 
@@ -157,19 +158,44 @@ bool HoldsAny(const std::set<std::string>& held, const std::vector<std::string>&
                [&](const std::string& permission) { return held.count(permission) > 0; });
 }
 
-ToolSet::ToolSet(std::vector<AssistantTool> tools, const std::set<std::string>& permissions) {
-    Json::JsonArray json;
+ToolSet::ToolSet(std::vector<AssistantTool> tools, const std::set<std::string>& permissions,
+    const ToolLoading& loading, bool searchOffered) {
     for (AssistantTool& tool : tools) {
         if (!HoldsAny(permissions, tool.permissions)) continue;
         Require(tool, !tool.name.empty() && Find(tool.name) == nullptr, "needs a name of its own");
+        Require(tool, tool.name != Claude::kToolSearchToolName, "has the name of Claude's tool search");
         Require(tool, static_cast<bool>(tool.run), "has nothing to run");
         Require(tool, (tool.kind == ToolKind::Confirm) == static_cast<bool>(tool.buildCard),
             "needs a card if it's a confirm tool, and only then");
         Require(tool, Member(tool.schema, "properties") != nullptr && IsClosed(tool.schema),
             "has a schema that allows fields it doesn't list");
-        json.push_back(Json::Value(Json::JsonObject{{"name", tool.name},
-            {"description", tool.description}, {"input_schema", tool.schema}}));
         tools_.push_back(std::move(tool));
+    }
+
+    // By the size of what this person has, not of what the site has.
+    const bool sized = loading.deferOver > 0;
+    const bool large = sized && tools_.size() > loading.deferOver;
+    std::set<std::string> wanted;
+    for (const AssistantTool& tool : tools_) {
+        const bool always = std::find(loading.alwaysLoaded.begin(), loading.alwaysLoaded.end(),
+            tool.name) != loading.alwaysLoaded.end();
+        if (!always && (large || (!sized && tool.deferred))) wanted.insert(tool.name);
+    }
+    if (searchOffered) deferred_ = std::move(wanted);
+    else loadedForLackOfSearch_ = !wanted.empty();
+
+    Json::JsonArray json;
+    if (!deferred_.empty()) {
+        // First, and never deferred itself: a request needs one tool that isn't.
+        json.push_back(Json::Value(Json::JsonObject{
+            {"type", Claude::kToolSearchToolType}, {"name", Claude::kToolSearchToolName}}));
+    }
+    for (const AssistantTool& tool : tools_) {
+        Json::JsonObject one{{"name", tool.name}, {"description", tool.description},
+            {"input_schema", tool.schema}};
+        // Only when it's so: a tool that isn't deferred goes out as it always has.
+        if (deferred_.count(tool.name) > 0) one["defer_loading"] = Json::Value(true);
+        json.push_back(Json::Value(std::move(one)));
     }
     if (!json.empty()) toolsJson_ = Json::Value(std::move(json)).ToString();
     hash_ = Aws::Sha256Hex(toolsJson_);

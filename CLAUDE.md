@@ -44,7 +44,11 @@ Layer intent:
   guards, generic CRUD + admin-metadata endpoints). The helpdesk's engine is
   `business_logic/assistant/engine` and its routes `endpoints/assistant.h`. It's
   off until the app calls `InstallAssistant` (`endpoints/assistant_service.h`)
-  with its tools, its pages and what the model is told. Wrapping those in
+  with its tools, its pages and what the model is told. A large tool set is sent
+  mostly deferred, for Claude's tool search to find: the app's `toolLoading`
+  (`assistant_tool.h`) names the tools always loaded and the size past which the
+  rest are deferred, and a `ToolSet` with nothing deferred must stay the request
+  it was, byte for byte (the cached prefix). Wrapping those in
   `WithPlatformRequests` (`endpoints/platform_request_tool.h`) lets staff and
   admins write to the platform team; the requests are kept on the site
   `HONUWARE_PLATFORM_SITE_KEY` names (`endpoints/platform_requests.h`). Never open

@@ -3,6 +3,9 @@
 #include <algorithm>
 #include <functional>
 #include <future>
+#include <iostream>
+#include <set>
+#include <sstream>
 #include <memory>
 #include <stdexcept>
 #include <string>
@@ -75,6 +78,7 @@ struct TurnBench {
             .context = context,
             .studioKey = "studio-one",
         };
+        parts.toolLoading = loading;
         parts.makeTools = [this](Transaction&, const AssistantPerson& who, std::shared_ptr<PageState> page) {
             std::vector<AssistantTool> tools =
                 MakePageTools(Assistant::Test::MakeCatalogs().For(who.permissions), std::move(page));
@@ -86,6 +90,7 @@ struct TurnBench {
                     return run(input);
                 };
                 tool.description += toolNote;
+                tool.deferred = marked.count(tool.name) > 0;
                 tools.push_back(std::move(tool));
             }
             return tools;
@@ -139,7 +144,58 @@ struct TurnBench {
     std::chrono::steady_clock::time_point now = std::chrono::steady_clock::now();
     std::function<void()> onTool;
     std::string toolNote;
+    ToolLoading loading;
+    std::set<std::string> marked;  // the site's tools it marks deferred
 };
+
+// Everything written to the log while it lives.
+class LogCapture {
+public:
+    LogCapture() : out_(std::cout.rdbuf(buffer_.rdbuf())), err_(std::cerr.rdbuf(buffer_.rdbuf())) {}
+    ~LogCapture() {
+        std::cout.rdbuf(out_);
+        std::cerr.rdbuf(err_);
+    }
+    // How many times `text` was written.
+    int Count(const std::string& text) const {
+        const std::string all = buffer_.str();
+        int count = 0;
+        for (size_t at = all.find(text); at != std::string::npos; at = all.find(text, at + 1)) ++count;
+        return count;
+    }
+
+private:
+    std::ostringstream buffer_;
+    std::streambuf* out_;
+    std::streambuf* err_;
+};
+
+// Claude's search for `query` and what it found, as the API sends them.
+std::string ToolSearch(const std::string& id, const std::string& query,
+    const std::vector<std::string>& found) {
+    std::string references;
+    for (const std::string& name : found) {
+        references += (references.empty() ? "" : ",");
+        references += R"({"type":"tool_reference","tool_name":")" + name + R"("})";
+    }
+    return R"({"type":"server_tool_use","id":")" + id
+        + R"(","name":"tool_search_tool_bm25","input":{"query":")" + query + R"("}},)"
+        + R"({"type":"tool_search_tool_result","tool_use_id":")" + id
+        + R"(","content":{"type":"tool_search_tool_search_result","tool_references":[)"
+        + references + "]}}";
+}
+
+// The names of the request's tools, with " deferred" after one that is.
+std::vector<std::string> SentTools(const Claude::MessagesRequest& request) {
+    std::vector<std::string> names;
+    const Json::Value tools = Json::Value::FromText(request.toolsJson);
+    for (const Json::Value& tool : tools.GetArray()) {
+        const Json::Value* deferred = nullptr;
+        names.push_back(tool["name"].Get<std::string>()
+            + (tool.HasChild("defer_loading", &deferred) && deferred->Get<bool>() ? " deferred" : ""));
+    }
+    return names;
+}
 
 // Runs `test` with a bench, in a transaction that is undone afterwards.
 void WithBench(const char* name, const std::function<void(TurnBench&)>& test) {
@@ -873,6 +929,210 @@ TEST(AssistantTurnRunnerTest, AnExtraMessageThatFailsIsntCharged) {
         EXPECT_THAT(bench.secrets->LookupSecretTest(Secrets::kAssistantExtraUsage),
             HasSubstr(R"("charge_millicents":100000)"));
         EXPECT_EQ(bench.Say("Hi").limit.limit, Limit::Allowance);
+    });
+}
+
+// Tool search.
+
+TEST(AssistantTurnRunnerTest, WithNothingDeferredTheRequestsToolsAreWhatTheyAlwaysWere) {
+    WithBench("TurnNothingDeferred", [](TurnBench& bench) {
+        bench.claude->QueueText("Hello.");
+        bench.Say("Hi");
+        const Claude::MessagesRequest before = bench.LastRequest();
+
+        // A size the person's tools don't pass, and a list: nothing changes, the
+        // conversation and its cached prefix included.
+        bench.loading.alwaysLoaded = {"things_find"};
+        bench.loading.deferOver = 50;
+        bench.claude->QueueText("Hello again.");
+        const TurnReply reply = bench.Say("Hi again");
+        const Claude::MessagesRequest after = bench.LastRequest();
+
+        EXPECT_FALSE(reply.newConversation);
+        EXPECT_EQ(after.toolsJson, before.toolsJson);
+        EXPECT_THAT(after.toolsJson, Not(HasSubstr("defer_loading")));
+        EXPECT_THAT(after.toolsJson, Not(HasSubstr("tool_search")));
+        // The request of before is the start of the one after, byte for byte.
+        EXPECT_THAT(BodyStart(after), StartsWith(BodyStart(before)));
+    });
+}
+
+TEST(AssistantTurnRunnerTest, ALargeSetGoesOutDeferredButForTheToolsTheAppKeepsLoaded) {
+    WithBench("TurnDeferred", [](TurnBench& bench) {
+        bench.loading.alwaysLoaded = {"things_find", "page_open"};
+        bench.loading.deferOver = 3;
+        bench.claude->QueueText("Hello.");
+        const TurnReply reply = bench.Say("Hi");
+
+        // Other tools, so another conversation.
+        EXPECT_TRUE(reply.newConversation);
+        const std::vector<std::string> sent = SentTools(bench.LastRequest());
+        EXPECT_EQ(sent.front(), "tool_search_tool_bm25");
+        EXPECT_THAT(sent, Contains("things_find"));
+        EXPECT_THAT(sent, Contains("page_open"));
+        EXPECT_THAT(sent, Contains("cart_add deferred"));
+        EXPECT_THAT(sent, Contains("thing_change deferred"));
+        EXPECT_THAT(sent, Not(Contains(HasSubstr("staff_find"))));  // not this person's
+        // The same tools on the next message, so the same conversation.
+        bench.claude->QueueText("Hello again.");
+        EXPECT_FALSE(bench.Say("Hi again").newConversation);
+        EXPECT_EQ(SentTools(bench.LastRequest()), sent);
+    });
+}
+
+TEST(AssistantTurnRunnerTest, ASearchIsNoToolCallOfOursAndTheToolItFoundRuns) {
+    WithBench("TurnSearchThenCall", [](TurnBench& bench) {
+        bench.marked = {"cart_add"};
+        const std::string answer = R"([{"type":"text","text":"Let me look."},)"
+            + ToolSearch("srvtoolu_1", "add to cart", {"cart_add"}) + ","
+            + ToolUse("t1", "cart_add", R"({"text":"mat"})") + "]";
+        bench.claude->QueueResponse(ResponseJson(answer, "tool_use"));
+        bench.claude->QueueText("It's in your cart.");
+        const LogCapture log;
+
+        const TurnReply reply = bench.Say("Add a mat");
+
+        EXPECT_EQ(reply.text, "It's in your cart.");
+        EXPECT_THAT(SentTools(bench.claude->GetRequests()[0]), Contains("cart_add deferred"));
+        // The one tool ran, once, and is the only one in the steps and the usage.
+        EXPECT_THAT(bench.log->calls, ElementsAre("cart_add mat"));
+        EXPECT_THAT(reply.steps, ElementsAre("Added it to your cart"));
+        EXPECT_EQ(bench.Uses("cart_add"), "1 0");
+        EXPECT_EQ(bench.txn.RunSqlStatementReturningOneValue(
+                      "SELECT COUNT(*) FROM assistant_tool_usage_monthly"), "1");
+        // The answer goes back as it came, and only our own call is answered.
+        const Claude::MessagesRequest next = bench.LastRequest();
+        ASSERT_GE(next.messages.size(), 2u);
+        EXPECT_EQ(next.messages[next.messages.size() - 2].contentJson, answer);
+        EXPECT_EQ(next.messages.back().contentJson,
+            UserContent({{"t1", R"({"in_cart":"mat"})", false}}, ""));
+        EXPECT_THAT(next.messages.back().contentJson, Not(HasSubstr("srvtoolu_1")));
+        EXPECT_EQ(log.Count("event=tool_search conversation="), 1);
+        EXPECT_EQ(log.Count("searches=1 found=cart_add"), 1);
+
+        // And on the next message too: Claude has the tool from then on.
+        bench.claude->QueueText("Anything else?");
+        bench.Say("Thanks");
+        EXPECT_THAT(BodyStart(bench.LastRequest()),
+            HasSubstr(R"({"role":"assistant","content":)" + answer + "}"));
+    });
+}
+
+TEST(AssistantTurnRunnerTest, SearchesDontCountAgainstTheTurnsToolCalls) {
+    WithBench("TurnSearchesUncounted", [](TurnBench& bench) {
+        bench.marked = {"things_find"};
+        // Twelve calls are the most a message gets, with a search beside each.
+        for (int call = 0; call < 6; ++call) {
+            const std::string number = std::to_string(call);
+            bench.claude->QueueResponse(ResponseJson(
+                "[" + ToolSearch("srvtoolu_a" + number, "things", {"things_find"}) + ","
+                    + ToolSearch("srvtoolu_b" + number, "more things", {}) + ","
+                    + ToolUse("a" + number, "things_find", R"({"text":"a"})") + ","
+                    + ToolUse("b" + number, "things_find", R"({"text":"b"})") + "]",
+                "tool_use"));
+        }
+        bench.claude->QueueText("That's all of them.");
+
+        EXPECT_EQ(bench.Say("Find them all").text, "That's all of them.");
+        EXPECT_EQ(bench.log->calls.size(), 12u);
+        EXPECT_THAT(bench.LastContent(), Not(HasSubstr("not_run")));
+        EXPECT_EQ(bench.Uses("things_find"), "12 0");
+    });
+}
+
+TEST(AssistantTurnRunnerTest, ASearchThatFindsNothingIsJustPartOfTheAnswer) {
+    WithBench("TurnSearchNothing", [](TurnBench& bench) {
+        bench.marked = {"cart_add"};
+        const std::string answer = "[" + ToolSearch("srvtoolu_1", "unicorns", {})
+            + R"(,{"type":"text","text":"I can't help with unicorns."}])";
+        bench.claude->QueueResponse(ResponseJson(answer, "end_turn"));
+
+        const TurnReply reply = bench.Say("Book me a unicorn");
+
+        EXPECT_EQ(reply.text, "I can't help with unicorns.");
+        EXPECT_THAT(reply.steps, IsEmpty());
+        EXPECT_THAT(bench.log->calls, IsEmpty());
+        EXPECT_EQ(bench.claude->GetRequests().size(), 1u);
+        EXPECT_EQ(bench.txn.RunSqlStatementReturningOneValue(
+                      "SELECT COUNT(*) FROM assistant_tool_usage_monthly"), "0");
+
+        bench.claude->QueueText("A mat I can do.");
+        bench.Say("A mat, then");
+        const Claude::MessagesRequest next = bench.LastRequest();
+        EXPECT_THAT(BodyStart(next), HasSubstr(R"({"role":"assistant","content":)" + answer + "}"));
+        // Nothing was left to answer for the search.
+        EXPECT_THAT(BodyStart(next), Not(HasSubstr(R"("type":"tool_result")")));
+    });
+}
+
+TEST(AssistantTurnRunnerTest, AFoundToolThePersonIsntAllowedIsRefusedAsALoadedOneIs) {
+    WithBench("TurnSearchNotAllowed", [](TurnBench& bench) {
+        // Ann isn't staff. A loaded tool she can't use, asked for by name:
+        bench.claude->QueueToolUse("t1", "staff_find", R"({"text":"pay"})");
+        bench.claude->QueueText("I can't look that up.");
+        bench.Say("What is staff paid?");
+        const std::string refusedLoaded = bench.LastContent();
+        EXPECT_THAT(refusedLoaded, HasSubstr("not_allowed"));
+        EXPECT_THAT(refusedLoaded, HasSubstr(R"("is_error":true)"));
+
+        // The same tool, deferred for those who have it, and found by a search.
+        bench.marked = {"staff_find", "thing_change"};
+        bench.claude->QueueResponse(ResponseJson(
+            "[" + ToolSearch("srvtoolu_1", "staff pay", {"staff_find"}) + ","
+                + ToolUse("t1", "staff_find", R"({"text":"pay"})") + "]",
+            "tool_use"));
+        bench.claude->QueueText("I can't look that up.");
+        const TurnReply reply = bench.Say("What is staff paid?");
+
+        EXPECT_THAT(SentTools(bench.claude->GetRequests()[2]), Not(Contains(HasSubstr("staff_find"))));
+        EXPECT_EQ(bench.LastContent(), refusedLoaded);
+        EXPECT_THAT(reply.steps, IsEmpty());
+        EXPECT_EQ(bench.txn.RunSqlStatementReturningOneValue(
+                      "SELECT COUNT(*) FROM assistant_tool_usage_monthly"), "0");
+
+        // One she has, that changes something, still waits for her Confirm: being
+        // found is no way around the card.
+        bench.claude->QueueResponse(ResponseJson(
+            "[" + ToolSearch("srvtoolu_2", "change", {"thing_change"}) + ","
+                + ToolUse("t2", "thing_change", R"({"text":"mat"})") + "]",
+            "tool_use"));
+        const TurnReply card = bench.Say("Change the mat");
+        ASSERT_TRUE(card.card);
+        EXPECT_THAT(bench.log->calls, ElementsAre("card mat"));
+        // And a permission taken away before she presses it stops it.
+        bench.person.permissions = {};
+        bench.claude->QueueText("You can't change that any more.");
+        EXPECT_EQ(bench.Answer(card.card->actionId, true).cardStatus, "failed");
+        EXPECT_THAT(bench.log->calls, ElementsAre("card mat"));
+    });
+}
+
+TEST(AssistantTurnRunnerTest, ASourceWithoutToolSearchGetsEveryToolLoadedAndTheLogSaysSoOnce) {
+    WithBench("TurnNoToolSearch", [](TurnBench& bench) {
+        bench.claude->QueueText("Hello.");
+        bench.Say("Hi");
+        const std::string always = bench.LastRequest().toolsJson;
+
+        ForgetToolSearchWasMissing();
+        bench.claude->SetOffersToolSearch(false);
+        bench.loading.deferOver = 1;
+        bench.marked = {"cart_add"};
+        const LogCapture log;
+        bench.claude->QueueText("Hello.");
+        bench.claude->QueueText("Hello again.");
+        const TurnReply first = bench.Say("Hi");
+        bench.Say("Hi again");
+
+        EXPECT_FALSE(first.newConversation);
+        EXPECT_EQ(bench.LastRequest().toolsJson, always);
+        EXPECT_EQ(log.Count("event=tool_search_unavailable"), 1);
+
+        // Where there is tool search, the same settings defer.
+        bench.claude->SetOffersToolSearch(true);
+        bench.claude->QueueText("Hello.");
+        bench.Say("Hi");
+        EXPECT_THAT(SentTools(bench.LastRequest()), Contains("cart_add deferred"));
+        EXPECT_EQ(log.Count("event=tool_search_unavailable"), 1);
     });
 }
 

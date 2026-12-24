@@ -190,6 +190,10 @@ CachePlace HttpClaudeClient::WhereTheCacheMarkGoes() const {
         : CachePlace::TopLevel;
 }
 
+bool HttpClaudeClient::OffersToolSearch() const {
+    return config_.source != Source::Bedrock || config_.bedrockService == BedrockService::Mantle;
+}
+
 SendResult HttpClaudeClient::Send(const MessagesRequest& request) {
     try {
         return SendWithRetry(request);

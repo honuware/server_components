@@ -188,6 +188,8 @@ TurnRunner::Parts MakeParts(EndpointAuthHelper& helper, const crow::request& req
         .context = helper.GetService<AssistantContextProvider>(),
         .studioKey = StudioKey(helper),
     };
+    // A test may register the services without InstallAssistant.
+    if (const auto loading = helper.GetService<ToolLoading>()) parts.toolLoading = *loading;
     parts.makeTools = [catalogs = helper.GetService<AssistantCatalogs>(),
                           provider = helper.GetService<AssistantToolProvider>(),
                           live = std::make_shared<const LiveRequest>(helper.App(), req),

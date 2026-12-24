@@ -158,6 +158,64 @@ TEST(ClaudeClientTest, ParsesEachKindOfBlock) {
     EXPECT_EQ(response->stopReason, StopReason::ToolUse);
 }
 
+TEST(ClaudeClientTest, AToolSearchIsNoToolCallAndSaysWhatItFound) {
+    // As the documentation's response format has it, with BM25's own input.
+    const std::string content =
+        R"([{"type":"text","text":"Looking."},)"
+        R"({"type":"server_tool_use","id":"srvtoolu_1","name":"tool_search_tool_bm25",)"
+        R"("input":{"query":"weather","limit":10}},)"
+        R"({"type":"tool_search_tool_result","tool_use_id":"srvtoolu_1","content":)"
+        R"({"type":"tool_search_tool_search_result","tool_references":)"
+        R"([{"type":"tool_reference","tool_name":"get_weather"},)"
+        R"({"type":"tool_reference","tool_name":"get_forecast"}]}},)"
+        R"({"type":"tool_use","id":"toolu_1","name":"get_weather","input":{"city":"Hilo"}}])";
+
+    const auto response = ParseResponse(Answer(content, "tool_use"));
+
+    ASSERT_TRUE(response);
+    EXPECT_EQ(response->contentJson, content);
+    EXPECT_EQ(response->toolSearches, 1);
+    EXPECT_EQ(response->toolsFound, (std::vector<std::string>{"get_weather", "get_forecast"}));
+    // Only our own tool is one to run.
+    ASSERT_EQ(response->toolCalls.size(), 1u);
+    EXPECT_EQ(response->toolCalls[0].id, "toolu_1");
+    EXPECT_EQ(response->blocks.size(), 4u);
+
+    MessagesRequest request = Question();
+    request.messages.push_back({Role::Assistant, response->contentJson});
+    EXPECT_NE(BuildRequestBody(request, "m").find(R"("content":)" + content + "}"),
+        std::string::npos);
+}
+
+TEST(ClaudeClientTest, AToolSearchThatFindsNothingOrFailsFindsNoTools) {
+    const auto nothing = ParseResponse(Answer(
+        R"([{"type":"server_tool_use","id":"srvtoolu_1","name":"tool_search_tool_bm25",)"
+        R"("input":{"query":"unicorns"}},)"
+        R"({"type":"tool_search_tool_result","tool_use_id":"srvtoolu_1","content":)"
+        R"({"type":"tool_search_tool_search_result","tool_references":[]}},)"
+        R"({"type":"text","text":"I can't do that."}])", "end_turn"));
+    ASSERT_TRUE(nothing);
+    EXPECT_EQ(nothing->toolSearches, 1);
+    EXPECT_TRUE(nothing->toolsFound.empty());
+    EXPECT_TRUE(nothing->toolCalls.empty());
+    EXPECT_EQ(nothing->text, "I can't do that.");
+
+    const auto failed = ParseResponse(Answer(
+        R"([{"type":"server_tool_use","id":"srvtoolu_2","name":"tool_search_tool_bm25","input":{}},)"
+        R"({"type":"tool_search_tool_result","tool_use_id":"srvtoolu_2","content":)"
+        R"({"type":"tool_search_tool_result_error","error_code":"unavailable"}}])", "end_turn"));
+    ASSERT_TRUE(failed);
+    EXPECT_EQ(failed->toolSearches, 1);
+    EXPECT_TRUE(failed->toolsFound.empty());
+
+    // Another of Claude's own tools isn't a tool search.
+    const auto other = ParseResponse(Answer(
+        R"([{"type":"server_tool_use","id":"srvtoolu_3","name":"web_search","input":{}}])",
+        "pause_turn"));
+    ASSERT_TRUE(other);
+    EXPECT_EQ(other->toolSearches, 0);
+}
+
 TEST(ClaudeClientTest, AResponseGoesBackByteForByte) {
     const std::string content =
         R"([ {"signature":"x\/y","type":"thinking","thinking":"" },{"type":"text","text":"\ud83e\uddd8"}])";

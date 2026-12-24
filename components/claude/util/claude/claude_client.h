@@ -61,6 +61,10 @@ public:
     // thread that may wait, with no database transaction open. Never throws.
     virtual SendResult Send(const MessagesRequest& request) = 0;
 
+    // Whether a request may defer tools and send the tool search tool
+    // (kToolSearchToolType). Where it may not, send every tool loaded.
+    virtual bool OffersToolSearch() const { return true; }
+
 protected:
     ClaudeClient() = default;
     ClaudeClient(const ClaudeClient&) = delete;
@@ -98,6 +102,13 @@ public:
         std::shared_ptr<Aws::CredentialChain> credentials, Hooks hooks);
 
     SendResult Send(const MessagesRequest& request) override;
+
+    // The Claude API, Claude Platform on AWS and Bedrock's bedrock-mantle are
+    // documented to have tool search. On bedrock-runtime the documentation has it
+    // for the InvokeModel API only, which isn't the address this client posts to
+    // there, so it's taken as not offered.
+    // https://platform.claude.com/docs/en/agents-and-tools/tool-use/tool-search-tool#availability
+    bool OffersToolSearch() const override;
 
 private:
     struct Attempt;

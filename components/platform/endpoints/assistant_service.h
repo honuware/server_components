@@ -60,11 +60,16 @@ protected:
     AssistantToolProvider& operator=(const AssistantToolProvider&) = delete;
 };
 
-// What the application supplies. All three are needed.
+// What the application supplies. The first three are needed.
 struct AssistantParts {
     std::shared_ptr<AssistantToolProvider> tools;
     std::shared_ptr<Assistant::AssistantCatalogs> catalogs;
     Assistant::AssistantContextProviderPtr context;
+    // Which tools Claude always reads, and past how many of a person's tools the
+    // rest are left for it to search for. As it is, nothing is deferred, and the
+    // requests are what they were. A source without tool search gets every tool
+    // loaded whatever this says.
+    Assistant::ToolLoading toolLoading;
 };
 
 // Registers what the /api/assistant routes need with WebApp::SetService: the
