@@ -586,6 +586,43 @@ TEST(VideoLibraryQueryTest, LimitsAndUnknownThingsAreRefusedByName) {
         EXPECT_EQ(problem(request).field, "search");
         request.search = std::string(100, 'a');
         EXPECT_TRUE(problem(request).Ok());
+        // Or with a line break, or bytes that aren't text.
+        for (const std::string& bad : { std::string("two\nlines"), std::string("cut \xE2\x82 short") }) {
+            request.search = bad;
+            EXPECT_EQ(problem(request).field, "search") << bad;
+            EXPECT_EQ(problem(request).message, "The search has a character that can't be used.") << bad;
+            EXPECT_EQ(query.Videos(transaction, request, 1, 20).problem.field, "search") << bad;
+            const LibrarySuggestions typed = query.Suggestions(transaction, {}, LevelKind::Tag, bad, 20);
+            EXPECT_EQ(typed.problem.field, "text") << bad;
+            EXPECT_EQ(typed.problem.message, "The text has a character that can't be used.") << bad;
+            EXPECT_TRUE(typed.items.empty()) << bad;
+        }
+        const LibrarySuggestions longText =
+            query.Suggestions(transaction, {}, LevelKind::Tag, std::string(101, 'a'), 20);
+        EXPECT_EQ(longText.problem.field, "text");
+        EXPECT_THAT(longText.problem.message, HasSubstr("100 characters"));
+        // The parts of a date, each by its own words.
+        request = {};
+        request.day = 3;
+        EXPECT_EQ(problem(request).message, "A day needs its month.");
+        request = {};
+        request.month = 3;
+        EXPECT_EQ(problem(request).message, "A month needs its year.");
+        request.year = 2026;
+        request.month = 2;
+        request.day = 30;
+        EXPECT_EQ(problem(request).message, "That month has no such day.");
+        // A day is the last group there is.
+        request.day = 10;
+        EXPECT_EQ(problem(request).message, "A day has no groups under it.");
+        EXPECT_TRUE(query.Videos(transaction, request, 1, 20).problem.Ok());
+        // A choice is an ID, so never zero or less.
+        EXPECT_EQ(problem(Stack({ { LevelKind::Tag, { 0 } } })).message, "A choice is an ID.");
+        EXPECT_EQ(problem(Stack({ { LevelKind::Tag, { -4 } } })).message, "A choice is an ID.");
+        EXPECT_EQ(problem(Stack(std::vector<StackLevel>(7, handstand))).message,
+            "A stack has 6 filters at most.");
+        EXPECT_EQ(problem(Stack({ StackLevel{ LevelKind::Tag, std::vector<int64_t>(21, library.handstand) } })).message,
+            "A filter has 20 choices at most.");
     });
 }
 

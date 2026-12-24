@@ -192,6 +192,15 @@ TEST(VideoWatchServiceTest, AViewIsNamedRenamedAndDeletedByItsPerson) {
         EXPECT_EQ(service.SaveView(transaction, std::nullopt, "Rope by Jenn", "two").outcome,
             Outcome::Invalid);
         EXPECT_EQ(service.SaveView(transaction, std::nullopt, "", "two").outcome, Outcome::Invalid);
+        EXPECT_EQ(service.SaveView(transaction, std::nullopt, "  ", "two").message, "Give the view a name.");
+        EXPECT_EQ(service.SaveView(transaction, std::nullopt, "Rope by Jenn", "two").message,
+            "You already have a view with that name.");
+        for (const std::string& bad : { std::string("Two\nlines"), std::string("Cut \xE2\x82 short") }) {
+            const LibraryChange refused = service.SaveView(transaction, std::nullopt, bad, "two");
+            EXPECT_EQ(refused.outcome, Outcome::Invalid) << bad;
+            EXPECT_EQ(refused.field, "name") << bad;
+            EXPECT_EQ(refused.message, "The name has a character that can't be saved.") << bad;
+        }
         EXPECT_EQ(service.SaveView(transaction, std::nullopt, std::string(61, 'a'), "two").outcome,
             Outcome::Invalid);
         // Renamed, and its stack replaced, under the same ID.

@@ -320,6 +320,31 @@ TEST(VideoServiceTest, FilingIsCheckedAndNothingIsSavedWhenItIsWrong) {
         VideoInput input = GoodInput();
         input.instructorPersonIds = std::vector<int64_t>{ jenn, pj };
         EXPECT_EQ(fieldOf(input), "instructor_person_ids");
+        // Twenty instructors at most, even when every one of them can teach.
+        std::vector<int64_t> crowd;
+        for (int i = 0; i < 21; ++i) {
+            crowd.push_back(VideoTest::AddPerson(
+                transaction, testDb, "rules-crowd-" + std::to_string(i) + "@example.com"));
+        }
+        const TheseCanTeach everyone(crowd);
+        VideoService crowded(testDb.GetDatabaseHelper(), &everyone);
+        input = GoodInput();
+        input.instructorPersonIds = crowd;
+        SaveVideoResult tooMany = crowded.Create(transaction, input, owner);
+        EXPECT_EQ(tooMany.outcome, Outcome::Invalid);
+        EXPECT_EQ(tooMany.field, "instructor_person_ids");
+        EXPECT_EQ(tooMany.message, "A video has 20 instructors at most.");
+        crowd.pop_back();
+        input.instructorPersonIds = crowd;
+        tooMany = crowded.Create(transaction, input, owner);
+        EXPECT_EQ(tooMany.outcome, Outcome::Saved);
+        ASSERT_TRUE(crowded.Delete(transaction, tooMany.id));
+        input = GoodInput();
+        input.tagNames = std::vector<std::string>{ "Fine", "" };
+        EXPECT_EQ(service.Create(transaction, input, owner).message, "A tag needs a name.");
+        input.tagNames = std::vector<std::string>(31, "Same");
+        EXPECT_EQ(service.Create(transaction, input, owner).message, "A video has 30 tags at most.");
+
         input = GoodInput();
         input.setsCategory = true;
         input.categoryId = 999999;

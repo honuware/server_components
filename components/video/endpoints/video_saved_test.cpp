@@ -101,6 +101,12 @@ TEST(VideoSavedEndpointTest, ProgressIsKeptAndFinishedAtNinetyPercent) {
             VideoBody(999999, R"("watched":true)")).code, 404);
         EXPECT_EQ(progress("").code, 400);
         EXPECT_EQ(progress(R"("position_ms":-1)").code, 400);
+        {
+            const crow::response refused = progress(R"("position_ms":10,"duration_ms":-1)");
+            EXPECT_EQ(refused.code, 400);
+            EXPECT_THAT(refused.body, HasSubstr("duration_ms"));
+            EXPECT_EQ(progress(R"("position_ms":10,"duration_ms":"long")").code, 400);
+        }
         EXPECT_EQ(progress(R"("position_ms":"half")").code, 400);
         EXPECT_EQ(progress(R"("watched":"yes")").code, 400);
         EXPECT_EQ(Post(endpointHelper, "/api/video_progress", R"({"position_ms":1})").code, 400);
@@ -188,6 +194,16 @@ TEST(VideoSavedEndpointTest, AViewIsSavedRenamedAndDeleted) {
         EXPECT_EQ(response.code, 400);
         EXPECT_THAT(response.body, HasSubstr("teacher"));
         EXPECT_EQ(save(R"({"name":"Long","stack":"new;new;new;new;new;new;new"})").code, 400);
+        // A search longer than any the library would take, and a name that isn't one line.
+        response = save(R"({"name":"Wordy","stack":"new","search":")" + std::string(401, 'a') + R"("})");
+        EXPECT_EQ(response.code, 400);
+        EXPECT_THAT(response.body, HasSubstr("search"));
+        response = save(R"({"name":"Two\nlines","stack":"new"})");
+        EXPECT_EQ(response.code, 400);
+        EXPECT_THAT(response.body, HasSubstr("character"));
+        EXPECT_EQ(save(R"({"name":7,"stack":"new"})").code, 400);
+        EXPECT_EQ(save(R"({"name":"Numbered","stack":"new","search":7})").code, 400);
+        EXPECT_EQ(save("not json").code, 400);
         EXPECT_EQ(save(R"({"id":999999,"name":"Nothing","stack":""})").code, 404);
         EXPECT_EQ(save(R"({"id":0,"name":"Zero","stack":""})").code, 404);
 

@@ -321,5 +321,26 @@ TEST(VideoInstructorEditTest, AnInstructorSetsThePosterOfAVideoTheyAreIn) {
     });
 }
 
+TEST(VideoInstructorEditTest, AnAppThatNamesNoInstructorsOffersNone) {
+    ServerConfigScope scope;
+    TestDatabaseUtil testDb;
+    testDb.RunInTransaction("NoInstructorSource", [&](Transaction& transaction) {
+        EndpointTestHelper endpointHelper(transaction, testDb);
+        const int64_t someone = AddPerson(transaction, testDb, "nosource-someone@example.com");
+        SignInAsManager(endpointHelper, transaction, "nosource-manager@example.com");
+
+        const crow::response response = Get(endpointHelper, "/api/video_instructor_choices");
+        ASSERT_EQ(response.code, 200) << response.body;
+        const Json::Value parsed = Parse(response);
+        EXPECT_TRUE(parsed["items"].GetArray().empty());
+
+        // And nobody can be made one.
+        const crow::response refused = Post(endpointHelper, "/api/video_create",
+            std::string("{") + kPlainVideo + R"(,"instructor_person_ids":[)" + S(someone) + "]}");
+        EXPECT_EQ(refused.code, 400);
+        EXPECT_THAT(refused.body, HasSubstr("instructor_person_ids"));
+    });
+}
+
 }  // namespace
 }  // namespace Endpoints
