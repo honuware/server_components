@@ -55,5 +55,46 @@ TEST(ProcessorClientTest, NoRetryPolicyHasNoRetries) {
     EXPECT_GT(RetryPolicy::Default().maxRetries, 0);
 }
 
+// What the caller hears when `first` was thrown by one attempt and a rate limit
+// ended the last.
+ErrorKind KindAfterRateLimit(bool changesSomething, bool firstUnanswered, std::string* said) {
+    UnansweredAttempt unanswered(changesSomething);
+    if (firstUnanswered) {
+        try {
+            throw NetworkException("connection reset");
+        } catch (const NetworkException&) {
+            unanswered.Remember();
+        }
+    }
+    try {
+        try {
+            throw RateLimitException("slow down");
+        } catch (const RateLimitException&) {
+            unanswered.Throw();
+        }
+    } catch (const std::exception& e) {
+        *said = e.what();
+        return ClassifyError(e);
+    }
+}
+
+TEST(ProcessorClientTest, AnUnansweredAttemptIsThrownInPlaceOfALaterRefusal) {
+    std::string said;
+    EXPECT_EQ(KindAfterRateLimit(true, true, &said), ErrorKind::Unavailable);
+    EXPECT_EQ(said, "connection reset");
+}
+
+TEST(ProcessorClientTest, WithNoUnansweredAttemptTheRefusalItselfIsThrown) {
+    std::string said;
+    EXPECT_EQ(KindAfterRateLimit(true, false, &said), ErrorKind::Unavailable);
+    EXPECT_EQ(said, "slow down");
+}
+
+TEST(ProcessorClientTest, ALookupHasNoUnansweredAttemptToRemember) {
+    std::string said;
+    EXPECT_EQ(KindAfterRateLimit(false, true, &said), ErrorKind::Unavailable);
+    EXPECT_EQ(said, "slow down");
+}
+
 }  // namespace
 }  // namespace Payments

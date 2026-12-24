@@ -445,10 +445,12 @@ private:
 
     // One request, retried on a rate limit, a Stripe 5xx or a lost connection
     // as the policy allows. The same Idempotency-Key goes with every attempt,
-    // so a request Stripe did receive is never run twice.
+    // so a request Stripe did receive is never run twice. An attempt nobody
+    // answered is what the caller hears of, unless a later one settles it.
     Json::Value Send(
         const std::string& method, const std::string& path, const FormBody& form,
         const std::string& idempotencyKey, const Payments::RetryPolicy& retryPolicy) {
+        Payments::UnansweredAttempt unanswered(/*changesSomething=*/method != "GET");
         int attempt = 0;
         while (true) {
             try {
@@ -464,11 +466,17 @@ private:
                 }
                 return body;
             } catch (const Payments::NetworkException&) {
-                if (attempt >= retryPolicy.maxRetries) throw;
-            } catch (const Payments::RateLimitException&) {
+                unanswered.Remember();
                 if (attempt >= retryPolicy.maxRetries) throw;
             } catch (const Payments::ServerException&) {
+                unanswered.Remember();
                 if (attempt >= retryPolicy.maxRetries) throw;
+            } catch (const Payments::RateLimitException&) {
+                if (attempt >= retryPolicy.maxRetries) unanswered.Throw();
+            } catch (const Payments::InvalidRequestException&) {
+                unanswered.Throw();
+            } catch (const Payments::AuthenticationException&) {
+                unanswered.Throw();
             }
             std::this_thread::sleep_for(Payments::BackoffDelay(attempt, retryPolicy));
             ++attempt;

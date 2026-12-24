@@ -36,4 +36,13 @@ std::chrono::milliseconds BackoffDelay(int attempt, const RetryPolicy& policy) {
     return std::chrono::milliseconds(static_cast<int64_t>(delayMs));
 }
 
+void UnansweredAttempt::Remember() {
+    if (changesSomething_) attempt_ = std::current_exception();
+}
+
+void UnansweredAttempt::Throw() const {
+    if (attempt_) std::rethrow_exception(attempt_);
+    throw;
+}
+
 }  // namespace Payments

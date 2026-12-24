@@ -622,7 +622,8 @@ private:
             {"Content-Type", "application/x-www-form-urlencoded"},
             {"Accept", "application/json"},
         };
-        return Execute(request, retryPolicy);
+        Payments::UnansweredAttempt unanswered(/*changesSomething=*/false);
+        return Execute(request, retryPolicy, unanswered);
     }
 
     // The cached access token, or a new one when it is missing or about to run
@@ -666,10 +667,18 @@ private:
     Json::Value SendBody(
         const std::string& method, const std::string& path, const std::string& body,
         const std::string& idempotencyKey, const Payments::RetryPolicy& retryPolicy) {
+        Payments::UnansweredAttempt unanswered(/*changesSomething=*/method != "GET");
         bool retriedWithFreshToken = false;
         while (true) {
             bool wasCached = false;
-            const std::string token = AccessToken(&wasCached);
+            std::string token;
+            try {
+                token = AccessToken(&wasCached);
+            } catch (const std::exception&) {
+                // No new token to try again with: an attempt sent with the old
+                // one may still have gone through.
+                unanswered.Throw();
+            }
 
             Http::HttpRequest request;
             request.url = baseUrl_ + path;
@@ -690,11 +699,11 @@ private:
                 }
             }
             try {
-                return Execute(request, retryPolicy);
+                return Execute(request, retryPolicy, unanswered);
             } catch (const Payments::AuthenticationException&) {
                 // A cached token PayPal no longer accepts (revoked, or the
                 // clock drifted): get a new one and try once more.
-                if (!wasCached || retriedWithFreshToken) throw;
+                if (!wasCached || retriedWithFreshToken) unanswered.Throw();
                 retriedWithFreshToken = true;
                 ForgetToken(token);
             }
@@ -703,8 +712,12 @@ private:
 
     // One request, retried on a rate limit, a PayPal 5xx or a lost connection
     // as the policy allows. The same PayPal-Request-Id goes with every attempt,
-    // so a request PayPal did receive is never run twice.
-    Json::Value Execute(const Http::HttpRequest& request, const Payments::RetryPolicy& retryPolicy) {
+    // so a request PayPal did receive is never run twice. An attempt nobody
+    // answered is what the caller hears of, unless a later one settles it. A
+    // refused token is left to SendBody, which may try again with a new one.
+    Json::Value Execute(
+        const Http::HttpRequest& request, const Payments::RetryPolicy& retryPolicy,
+        Payments::UnansweredAttempt& unanswered) {
         int attempt = 0;
         while (true) {
             try {
@@ -720,11 +733,15 @@ private:
                 }
                 return body;
             } catch (const Payments::NetworkException&) {
-                if (attempt >= retryPolicy.maxRetries) throw;
-            } catch (const Payments::RateLimitException&) {
+                unanswered.Remember();
                 if (attempt >= retryPolicy.maxRetries) throw;
             } catch (const Payments::ServerException&) {
+                unanswered.Remember();
                 if (attempt >= retryPolicy.maxRetries) throw;
+            } catch (const Payments::RateLimitException&) {
+                if (attempt >= retryPolicy.maxRetries) unanswered.Throw();
+            } catch (const Payments::InvalidRequestException&) {
+                unanswered.Throw();
             }
             std::this_thread::sleep_for(Payments::BackoffDelay(attempt, retryPolicy));
             ++attempt;
