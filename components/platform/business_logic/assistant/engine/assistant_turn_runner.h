@@ -114,6 +114,10 @@ private:
         std::vector<Claude::Message> messages;
         ToolSet tools;
         TurnReply reply;
+        // The answer so far: words said beside calls that only acted for the
+        // person, as opening a page does. Words beside a lookup aren't the answer.
+        std::string said;
+        int64_t saidMessageId = 0;
         std::string studioName;
         std::string timeZone;
         AssistantSettings settings;
@@ -123,6 +127,7 @@ private:
         std::vector<std::pair<std::string, bool>> used;  // name, and whether refused
         const Claude::ToolCall* cardCall = nullptr;
         Json::Value card;
+        bool onlyActed = false;  // every call did something in the browser
     };
 
     AssistantContextProvider::Studio Studio(Transaction& transaction) const;

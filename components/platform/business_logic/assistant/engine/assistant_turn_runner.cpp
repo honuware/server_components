@@ -31,6 +31,9 @@ constexpr const char* kUnavailable = "I can't answer right now. Try again in a m
 constexpr const char* kNeverFinished = "I didn't get to finish that answer.";
 constexpr const char* kNoWords = "I don't have an answer to that. Try asking it another way.";
 constexpr const char* kDone = "Done.";
+// For a model that looked things up or acted, then stopped without a word.
+constexpr const char* kSayIt =
+    "The person has read nothing from you yet. Answer their message now, in words, from what the tools told you.";
 
 // Leaves a transaction, undoing it, with an answer for the person.
 struct Stop {
@@ -90,6 +93,12 @@ ToolOutcome Call(const AssistantTool& tool, const AssistantTool::Function& funct
         LogError() << "[assistant] event=tool_failed tool=" << tool.name << "\n";
     }
     return ToolOutcome::Refused("failed", "Something went wrong on the website. Nothing more is known.");
+}
+
+// What the person reads: what was said while acting for them, then the last words.
+std::string Joined(const std::string& before, const std::string& last) {
+    if (IsBlank(last)) return before;
+    return before.empty() ? last : before + "\n\n" + last;
 }
 
 ToolResultText ResultFor(const std::string& toolUseId, const ToolOutcome& outcome) {
@@ -441,12 +450,13 @@ void TurnRunner::Loop(Turn& turn) {
     // The same for the same person each time, and nobody else can tell whose it is.
     const std::string userId = Aws::Sha256Hex(
         "assistant-user:" + parts_.studioKey + ":" + StringFromInt(person_.id));
+    bool askedForWords = false;
     for (int call = 1;; ++call) {
         if (parts_.steadyNow() + kShortestCall >= deadline_) return EndWith(turn, kNoTime);
 
         // The last call the caps allow is for an answer, not another tool.
         const bool answerNow = call >= kMostModelCalls || toolCalls >= kMostToolCalls
-            || turn.reply.conversationOver;
+            || turn.reply.conversationOver || askedForWords;
         Claude::MessagesRequest request;
         request.toolsJson = turn.toolsJson;
         request.toolChoice = answerNow ? Claude::ToolChoice::None : Claude::ToolChoice::Auto;
@@ -498,13 +508,29 @@ void TurnRunner::Loop(Turn& turn) {
             }
             break;
         default:
-            if (IsBlank(response.text)) {
+            const bool blank = IsBlank(response.text);
+            if (blank && turn.said.empty()) {
+                // After tools' results only: the API takes one system message in a place.
+                if (!answerNow && turn.messages.back().role == Claude::Role::User) {
+                    askedForWords = true;
+                    parts_.transactions->RunInTransaction([&](Transaction& transaction) {
+                        Add(transaction, turn, DbSchema::kAssistantMessagesRoleSystem,
+                            TextContent({kSayIt}), "");
+                        RecordCall(transaction, turn, response,
+                            Claude::CostMicros(response.usage, parts_.prices));
+                        LoadConversation(transaction, turn);
+                    });
+                    continue;
+                }
                 return EndWith(turn, turn.reply.actions.empty() ? kNoWords : kDone, &response);
             }
-            turn.reply.text = response.text;
+            turn.reply.text = Joined(turn.said, response.text);
             parts_.transactions->RunInTransaction([&](Transaction& transaction) {
-                turn.reply.messageId = Add(transaction, turn, DbSchema::kAssistantMessagesRoleAssistant,
-                    response.contentJson, response.text, &response);
+                // An empty answer can't be sent back, and what was said is stored already.
+                const int64_t messageId = Add(transaction, turn, DbSchema::kAssistantMessagesRoleAssistant,
+                    blank ? TextContent({kDone}) : response.contentJson, blank ? "" : response.text,
+                    &response);
+                turn.reply.messageId = blank ? turn.saidMessageId : messageId;
                 RecordCall(transaction, turn, response,
                     Claude::CostMicros(response.usage, parts_.prices));
                 if (turn.reply.conversationOver) {
@@ -541,13 +567,17 @@ void TurnRunner::Loop(Turn& turn) {
                         DbSchema::kAssistantActionsCreatedUs));
                 turn.reply.card = std::move(card);
                 turn.reply.messageId = messageId;
-                turn.reply.text = response.text;
+                turn.reply.text = Joined(turn.said, response.text);
                 if (turn.reply.conversationOver) {
                     TableHelpers::AssistantConversations(parts_.database).SetStatus(transaction,
                         turn.conversationId, DbSchema::kAssistantConversationsStatusCapped);
                 }
                 Finish(transaction, turn);
             } else {
+                if (run.onlyActed && !IsBlank(response.text)) {
+                    turn.said = Joined(turn.said, response.text);
+                    turn.saidMessageId = messageId;
+                }
                 LoadConversation(transaction, turn);
             }
         });
@@ -558,6 +588,7 @@ void TurnRunner::Loop(Turn& turn) {
 TurnRunner::ToolsRun TurnRunner::RunTools(
     Turn& turn, const Claude::Response& response, int& toolCalls) {
     ToolsRun run;
+    size_t acted = 0;
     for (const Claude::ToolCall& call : response.toolCalls) {
         const auto skip = [&](std::string_view why) {
             run.results.push_back({call.id, NotRun(why), true});
@@ -597,9 +628,11 @@ TurnRunner::ToolsRun TurnRunner::RunTools(
         }
         if (outcome.kind == ToolOutcome::Kind::BrowserAction) {
             turn.reply.actions.push_back(std::move(outcome.action));
+            ++acted;
         }
         run.results.push_back(ResultFor(call.id, outcome));
     }
+    run.onlyActed = acted == response.toolCalls.size();
     return run;
 }
 
