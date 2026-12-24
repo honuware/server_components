@@ -699,10 +699,62 @@ TEST(AssistantTurnRunnerTest, AnEmptyAnswerIsNeverStoredAsOne) {
         EXPECT_FALSE(bench.Say("Hi").text.empty());
         bench.claude->QueueToolUse("t1", "cart_add", R"({"text":"a"})");
         bench.claude->QueueResponse(ResponseJson("[]", "end_turn"));
-        EXPECT_EQ(bench.Say("Book a").text, "Done.");
+        bench.claude->QueueResponse(ResponseJson("[]", "end_turn"));
+        EXPECT_EQ(bench.Say("Book a").text, "Done.") << "asked for words once, and no more";
         bench.claude->QueueText("Yes.");
         bench.Say("Really?");
         EXPECT_THAT(BodyStart(bench.LastRequest()), Not(HasSubstr(R"("content":[])")));
+    });
+}
+
+TEST(AssistantTurnRunnerTest, AModelThatStopsWithoutAWordIsAskedForOne) {
+    WithBench("TurnWordless", [](TurnBench& bench) {
+        bench.claude->QueueToolUse("t1", "cart_add", R"({"text":"a"})");
+        bench.claude->QueueResponse(ResponseJson("[]", "end_turn"));
+        bench.claude->QueueText("It's 20 dollars, and it's in your cart.");
+        const TurnReply reply = bench.Say("How much is a?");
+        EXPECT_EQ(reply.text, "It's 20 dollars, and it's in your cart.");
+        EXPECT_EQ(reply.actions.size(), 1u);
+        const Claude::MessagesRequest last = bench.LastRequest();
+        EXPECT_EQ(last.toolChoice, Claude::ToolChoice::None);
+        EXPECT_EQ(last.messages.back().role, Claude::Role::System);
+        EXPECT_THAT(last.messages.back().contentJson, HasSubstr("has read nothing from you yet"));
+        bench.claude->QueueText("Yes.");
+        bench.Say("Really?");
+        EXPECT_THAT(BodyStart(bench.LastRequest()), HasSubstr("has read nothing from you yet"))
+            << "the next request begins with this one";
+    });
+}
+
+TEST(AssistantTurnRunnerTest, WordsSaidWhileOpeningAPageArePartOfTheAnswer) {
+    WithBench("TurnWordsBeside", [](TurnBench& bench) {
+        const auto beside = [&](const std::string& id, const std::string& words, const std::string& tool) {
+            bench.claude->QueueResponse(ResponseJson(R"([{"type":"text","text":")" + words + R"("},)"
+                + ToolUse(id, tool, R"({"text":"a"})") + "]", "tool_use"));
+        };
+        beside("t1", "You'd get 160 dollars back.", "cart_add");
+        bench.claude->QueueResponse(ResponseJson("[]", "end_turn"));
+        const TurnReply blank = bench.Say("How much?");
+        EXPECT_EQ(blank.text, "You'd get 160 dollars back.");
+        EXPECT_NE(blank.messageId, 0);
+        EXPECT_EQ(bench.txn.RunSqlStatementReturningOneValue(
+            "SELECT display_text FROM assistant_messages WHERE id = $1", std::to_string(blank.messageId)),
+            "You'd get 160 dollars back.") << "a thumb goes to the words";
+
+        beside("t2", "It opens at 9.", "cart_add");
+        bench.claude->QueueText("The page is open.");
+        EXPECT_EQ(bench.Say("When?").text, "It opens at 9.\n\nThe page is open.");
+
+        // Words beside a lookup only say what it's about to do.
+        beside("t3", "Let me look.", "things_find");
+        bench.claude->QueueText("There are two.");
+        EXPECT_EQ(bench.Say("How many?").text, "There are two.");
+
+        beside("t4", "It costs 5 dollars.", "cart_add");
+        beside("t5", "This changes it.", "thing_change");
+        const TurnReply card = bench.Say("Change it");
+        EXPECT_TRUE(card.card);
+        EXPECT_EQ(card.text, "It costs 5 dollars.\n\nThis changes it.");
     });
 }
 
