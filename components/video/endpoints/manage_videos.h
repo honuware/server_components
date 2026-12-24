@@ -25,6 +25,10 @@ namespace Endpoints {
 //   GET /api/video_share_links/{video_id}
 //     {"items": [{id, video_id, expires_at, revoked_at, created_by_person_id,
 //     created_at}]}, newest first; never a token or its hash.
+//
+// Whoever manages videos may also choose from the permissions, by name, through
+// the framework's /api/get_fk_options and /api/resolve_fk_display: the form's
+// "People with a permission" needs the list. They can't change a permission.
 void RegisterManageVideosRoutes();
 
 }  // namespace Endpoints

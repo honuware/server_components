@@ -10,6 +10,7 @@
 #include "business_logic/video/playback_resolver.h"
 #include "business_logic/video/share_link_service.h"
 #include "business_logic/video/video_service.h"
+#include "db_schema/permissions.h"
 #include "endpoints/video_endpoint_helper.h"
 #include "endpoints/web_app.h"
 #include "sql_util/table_helpers/video_access_permissions.h"
@@ -340,6 +341,10 @@ public:
                             return ListShareLinks(helper, transaction, answer, videoId);
                         });
                 });
+        webApp->AddChoiceRule(DbSchema::kPermissionsTable,
+            [](EndpointAuthHelper& helper, Transaction& transaction) {
+                return CurrentViewer(helper, transaction).ManagesVideos();
+            });
     }
 };
 

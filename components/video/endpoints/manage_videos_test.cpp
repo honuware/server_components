@@ -11,6 +11,7 @@
 
 #include "business_logic/video/video_service.h"
 #include "endpoints/video_endpoint_test_support.h"
+#include "sql_util/table_helpers/admin_table_display_template.h"
 #include "sql_util/table_helpers/video_table_test_support.h"
 #include "test/src/util/database_test_helper.h"
 
@@ -373,6 +374,60 @@ TEST(ManageVideosEndpointTest, NoAnswerOrLogLineHoldsATokenOrItsHash) {
             EXPECT_THAT(logged, Not(HasSubstr(secret)));
         }
         EXPECT_THAT(answers, Not(HasSubstr("token_hash")));
+    });
+}
+
+// ---- the form's choice of permissions ----
+
+TEST(ManageVideosEndpointTest, AManagerWhoIsNoAdminChoosesPermissionsButChangesNone) {
+    ServerConfigScope scope;
+    TestDatabaseUtil testDb;
+    testDb.RunInTransaction("ManagePicker", [&](Transaction& transaction) {
+        EndpointTestHelper endpointHelper(transaction, testDb);
+        // The framework's seed gives a real database this.
+        TableHelpers::AdminTableDisplayTemplate(testDb.GetDatabaseHelper())
+            .SetDisplayTemplate(transaction, "permissions", "{name}");
+        const std::string gold = std::to_string(AddPermission(transaction, testDb, "picker_gold"));
+        const std::string list =
+            R"({"table_name":"permissions","search_text":"picker_g","page_size":50})";
+        const std::string names =
+            R"({"parent_table_name":"permissions","values":[")" + gold + R"("]})";
+
+        EXPECT_EQ(Post(endpointHelper, "/api/get_fk_options", list).code, 401);
+        EXPECT_EQ(Post(endpointHelper, "/api/resolve_fk_display", names).code, 401);
+        const int64_t member =
+            endpointHelper.SignInAsNewPerson(transaction, "picker-member@example.com");
+        endpointHelper.GrantPermissionToPerson(transaction, member, "another_permission");
+        EXPECT_EQ(Post(endpointHelper, "/api/get_fk_options", list).code, 400);
+        EXPECT_EQ(Post(endpointHelper, "/api/resolve_fk_display", names).code, 400);
+
+        SignInAsManager(endpointHelper, transaction, "picker-manager@example.com");
+        const crow::response listed = Post(endpointHelper, "/api/get_fk_options", list);
+        ASSERT_EQ(listed.code, 200) << listed.body;
+        const Json::Value choices = Parse(listed);
+        ASSERT_EQ(choices["options"].GetArray().size(), 1u);
+        EXPECT_EQ(choices["options"].GetArray()[0]["value"].Get<std::string>(), gold);
+        EXPECT_EQ(choices["options"].GetArray()[0]["display"].Get<std::string>(), "picker_gold");
+        const crow::response named = Post(endpointHelper, "/api/resolve_fk_display", names);
+        ASSERT_EQ(named.code, 200) << named.body;
+        EXPECT_EQ(Parse(named)["resolved"][gold].Get<std::string>(), "picker_gold");
+
+        // What they chose saves.
+        EXPECT_EQ(Post(endpointHelper, "/api/video_create",
+            R"({"title":"Gold only","source_url":"https://youtu.be/00123456789","status":"ready",)"
+            R"("visibility":"permission","permission_ids":[)" + gold + "]}").code, 200);
+
+        // Choosing is all it opens: not the table's rows, a change to one, or
+        // another table's choices.
+        const crow::response rows = Get(endpointHelper, "/api/get_table_rows/permissions");
+        EXPECT_EQ(rows.code, 400);
+        EXPECT_THAT(rows.body, HasSubstr("not an allowed table"));
+        EXPECT_EQ(Post(endpointHelper, "/api/update_item",
+            R"({"table_name":"permissions","column_name":"id","column_value":")" + gold
+                + R"(","value":{"is_pricing_eligible":"true"}})").code, 403);
+        EXPECT_EQ(transaction.RunSqlStatementReturningOneValue(
+            "SELECT is_pricing_eligible FROM permissions WHERE id = $1::bigint", gold), "f");
+        EXPECT_EQ(Post(endpointHelper, "/api/get_fk_options", R"({"table_name":"people"})").code, 400);
     });
 }
 
