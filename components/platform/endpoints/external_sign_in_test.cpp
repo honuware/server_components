@@ -652,5 +652,30 @@ TEST(ExternalSignInEndpointTest, AFailedFinishIsAnAuthEventNamingTheProvider) {
     });
 }
 
+// ---- people without a sign-in (VAMP parity Phase 25) -----------------------
+
+// The whole way round: the stand-in provider vouches for the placeholder address
+// of a person without a sign-in, as anyone could have it do.
+TEST(ExternalSignInEndpointTest, AVouchedPlaceholderAddressSignsNobodyIn) {
+    WithFixture("ExternalNoSignIn", [](Fixture& f) {
+        f.UseTwoSites();
+        TableHelpers::People people(f.testDb.GetDatabaseHelper());
+        const int64_t id = people.AddPersonWithoutSignIn(f.transaction, "Ava", "Williams");
+        Auth::StandInIdentity identity;
+        identity.email = TableHelpers::NoSignInEmail(id);
+        identity.subject = "g-ava";
+        const std::string code = f.SignInAtTheProvider("google", identity);
+        ASSERT_FALSE(code.empty());
+
+        crow::response resp = f.Finish(Json::JsonObject{ { "code", Json::Value(code) } }, kStudioSite);
+
+        EXPECT_EQ(resp.code, 401) << resp.body;
+        EXPECT_FALSE(f.SignedIn());
+        EXPECT_EQ(TableHelpers::PersonExternalLogins(f.testDb.GetDatabaseHelper())
+                      .CountForPerson(f.transaction, id), 0);
+        EXPECT_EQ(f.transaction.RunSqlStatementReturningOneValue("SELECT count(*) FROM sessions"), "0");
+    });
+}
+
 }  // namespace
 }  // namespace Endpoints

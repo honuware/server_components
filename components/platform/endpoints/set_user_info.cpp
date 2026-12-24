@@ -7,6 +7,7 @@
 #include "business_logic/auth/session.h"
 #include "db_schema/auth_events.h"
 #include "sql_util/table_helpers/auth_events.h"
+#include "sql_util/table_helpers/people.h"
 #include "util/error_response.h"
 #include "util/json_value.h"
 
@@ -152,7 +153,9 @@ void SetUserInfo(
                     return;
                 case Auth::EmailChangeRequestOutcome::InvalidAddress:
                     resp = ErrorResponse::ValidationError(
-                        "That email address can't be used.");
+                        TableHelpers::IsReservedEmailAddress(newEmail)
+                            ? std::string(Auth::kUnreachableEmailMessage)
+                            : "That email address can't be used.");
                     return;
                 case Auth::EmailChangeRequestOutcome::AddressTaken:
                     resp = ErrorResponse::ValidationError(

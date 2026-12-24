@@ -536,5 +536,41 @@ TEST(PasswordResetHelperTest, ANullMailStoresTheLinkAndSendsNothing) {
     });
 }
 
+// ---------- people without a sign-in (VAMP parity Phase 25) ----------
+
+TEST(PasswordResetHelperTest, AReservedAddressGetsNoLinkAndNoMail) {
+    TestDatabaseUtil testDb;
+    testDb.RunInTransaction("ResetReserved", [&](Transaction& tx) {
+        const int64_t id = TableHelpers::People(testDb.GetDatabaseHelper())
+                               .AddPersonWithoutSignIn(tx, "Ava", "Williams");
+        TestMailHelperPtr mail = MakeTestMailHelper();
+        PasswordResetHelper helper(testDb.GetDatabaseHelper());
+
+        EXPECT_EQ(helper.RequestReset(tx, MakeSecrets(), mail, TableHelpers::NoSignInEmail(id)), 0);
+        ThreadPool::GetInstance().Shutdown();
+
+        EXPECT_TRUE(mail->GetMessages().empty());
+        EXPECT_EQ(tx.RunSqlStatementReturningOneValue(
+                      "SELECT count(*) FROM password_reset_tokens WHERE person_id = $1",
+                      std::to_string(id)), "0");
+    });
+}
+
+// A link made while the person had a sign-in does nothing once they have none.
+TEST(PasswordResetHelperTest, CompleteResetRefusesAReservedAddress) {
+    TestDatabaseUtil testDb;
+    testDb.RunInTransaction("CompleteReserved", [&](Transaction& tx) {
+        auto secrets = MakeSecrets();
+        const int64_t id = AddVerifiedPerson(tx, testDb, "ava@example.com");
+        const std::string secret = RequestAndReadSecret(tx, testDb, secrets, "ava@example.com");
+        const std::string placeholder = TableHelpers::NoSignInEmail(id);
+        TableHelpers::People people(testDb.GetDatabaseHelper());
+        people.UpdatePerson(tx, id, { { std::string(DbSchema::kPeopleEmail), placeholder } });
+
+        EXPECT_EQ(Complete(tx, testDb, secrets, placeholder, secret), PasswordResetOutcome::InvalidLink);
+        EXPECT_FALSE(PasswordIs(tx, testDb, placeholder, kNewPassword));
+    });
+}
+
 }  // namespace
 }  // namespace Auth

@@ -60,6 +60,23 @@ std::vector<DbMeta::UniqueIndexInfo> IndexesWithColumn(
     return result;
 }
 
+// True for a row (whose columns are named bare) that links the two accounts, or
+// either to itself, through the rule's two columns: moved, it would link the
+// kept account to itself. "FALSE" for a table with no such rule. The ids are
+// written in, not passed: a query can't be given a parameter it never names, and
+// most of the queries this goes into don't name both.
+std::string SelfLinkPredicate(
+    const TableRule& rule, int64_t keptPersonId, int64_t duplicatePersonId) {
+    const auto& [first, second] = rule.selfLinkColumns;
+    if (first.empty()) {
+        return "FALSE";
+    }
+    const std::string either =
+        " IN (" + std::to_string(keptPersonId) + ", " + std::to_string(duplicatePersonId) + ")";
+    // An empty column makes the comparison NULL, which is not a self-link.
+    return "((" + Quote(first) + either + " AND " + Quote(second) + either + ") IS TRUE)";
+}
+
 // Says why the default move can't be trusted for this column, or "" when it can.
 // A unique index with a WHERE clause or an expression holds only for some rows
 // or for something other than the columns, so two rows with equal columns may
@@ -105,11 +122,15 @@ std::string ColumnProblem(
 // clash is judged on the row as it will be then: d is read through a copy of the
 // row with that column false, so an index that reads the flag (WHERE is_default)
 // doesn't make the duplicate's flagged row a copy of the kept account's.
+//
+// selfLink (SelfLinkPredicate) leaves out the kept account's rows that the merge
+// deletes: a row that will be gone is no copy.
 std::string ConflictPredicate(
     std::string_view tableName,
     std::string_view columnName,
     const std::vector<DbMeta::UniqueIndexInfo>& indexes,
-    std::string_view clearedFlag = {}) {
+    const std::string& selfLink,
+    std::string_view clearedFlag) {
     const std::string row = clearedFlag.empty() ? "d" : "dc";
     std::string predicate;
     for (const DbMeta::UniqueIndexInfo& index : IndexesWithColumn(indexes, columnName)) {
@@ -117,7 +138,7 @@ std::string ConflictPredicate(
             continue;
         }
         std::string exists = "EXISTS (SELECT 1 FROM " + Quote(tableName) + " AS k WHERE k." +
-            Quote(columnName) + " = $1::bigint";
+            Quote(columnName) + " = $1::bigint AND NOT " + selfLink;
         for (const std::string& other : index.columns) {
             if (other != columnName) {
                 exists += " AND k." + Quote(other) + " = " + row + "." + Quote(other);
@@ -249,6 +270,24 @@ std::vector<PersonColumn> PersonMergeHelper::ListPersonColumns(Transaction& tran
                 ", which is not a column of it that points at a person: fix its rule";
         }
     }
+    // The same for a self-link rule: named wrong, it would drop nothing, or
+    // fail halfway.
+    for (PersonColumn& personColumn : result) {
+        const auto [first, second] = rules_.RuleFor(personColumn.tableName).selfLinkColumns;
+        if (!personColumn.problem.empty() || (first.empty() && second.empty())) {
+            continue;
+        }
+        auto isAPersonColumn = [&](const std::string& columnName) {
+            return std::any_of(result.begin(), result.end(), [&](const PersonColumn& other) {
+                return other.tableName == personColumn.tableName && other.columnName == columnName;
+            });
+        };
+        if (first == second || !isAPersonColumn(first) || !isAPersonColumn(second)) {
+            personColumn.problem = "Table " + personColumn.tableName + " drops self-links by " +
+                first + " and " + second +
+                ", which are not two columns of it that point at a person: fix its rule";
+        }
+    }
     return result;
 }
 
@@ -279,6 +318,9 @@ MergeResult PersonMergeHelper::Merge(
     MergeResult result = Plan(transaction, keptPersonId, duplicatePersonId, /*apply=*/true);
     if (!result.Ok()) {
         return result;
+    }
+    for (const AfterMergeStep& step : rules_.AfterMergeSteps()) {
+        step(transaction, keptPersonId, duplicatePersonId);
     }
     TableHelpers::People(databaseHelper_).Deactivate(
         transaction, duplicatePersonId, MergedAwayEmail(duplicatePersonId));
@@ -344,6 +386,13 @@ MergeResult PersonMergeHelper::Plan(
                       "The account to merge away was already merged into another account");
     }
 
+    if (TableHelpers::IsNoSignInEmail(result.keptEmail) &&
+        !TableHelpers::IsNoSignInEmail(result.duplicateEmail)) {
+        return refuse(MergeProblem::KeptAccountCannotSignIn,
+                      "The account to keep can't sign in. Keep the one that can, and merge "
+                      "the one without a sign-in into it.");
+    }
+
     // Everything that points at a person, and whether each can be handled,
     // before the first row changes.
     std::vector<PersonColumn> columns = ListPersonColumns(transaction);
@@ -351,6 +400,23 @@ MergeResult PersonMergeHelper::Plan(
         if (!column.Covered()) {
             return refuse(MergeProblem::TableNeedsARule, column.problem);
         }
+    }
+
+    // Rows linking the two accounts go before any row moves, not after: a table
+    // may well refuse a row that links a person to themselves, even for a moment,
+    // and a row about to go must not make another one a copy of it.
+    std::map<std::string, int64_t> selfLinksByTable;
+    for (const PersonColumn& column : columns) {
+        const TableRule rule = rules_.RuleFor(column.tableName);
+        if (rule.selfLinkColumns.first != column.columnName) {
+            continue;
+        }
+        const std::string table = Quote(column.tableName);
+        const std::string selfLink = SelfLinkPredicate(rule, keptPersonId, duplicatePersonId);
+        selfLinksByTable[column.tableName] = std::stoll(transaction.RunSqlStatementReturningOneValue(
+            apply ? "WITH gone AS (DELETE FROM " + table + " WHERE " + selfLink +
+                        " RETURNING 1) SELECT count(*) FROM gone"
+                  : "SELECT count(*) FROM " + table + " WHERE " + selfLink));
     }
 
     std::map<std::string, std::vector<DbMeta::UniqueIndexInfo>> indexesByTable;
@@ -368,9 +434,16 @@ MergeResult PersonMergeHelper::Plan(
         change.tableName = column.tableName;
         change.columnName = column.columnName;
         change.action = rule.action;
+        const std::string selfLink = SelfLinkPredicate(rule, keptPersonId, duplicatePersonId);
+        if (rule.selfLinkColumns.first == column.columnName) {
+            change.deleted = selfLinksByTable[column.tableName];
+        }
 
+        // A preview still has the self-links, so each count leaves them out.
         const int64_t rowsOfDuplicate = Count(
-            transaction, "SELECT count(*) FROM " + table + " WHERE " + personColumn + " = $1::bigint",
+            transaction,
+            "SELECT count(*) FROM " + table + " WHERE " + personColumn + " = $1::bigint AND NOT " +
+                selfLink,
             { duplicate });
         if (rowsOfDuplicate > 0 && rule.action == RowAction::Delete) {
             if (apply) {
@@ -391,7 +464,7 @@ MergeResult PersonMergeHelper::Plan(
                     " = $1::bigint AND " + Quote(rule.keepKeptFlagColumn) + " IS TRUE",
                 { kept }) > 0;
             const std::string conflict = ConflictPredicate(
-                column.tableName, column.columnName, indexes->second,
+                column.tableName, column.columnName, indexes->second, selfLink,
                 keptHasFlag ? std::string_view(rule.keepKeptFlagColumn) : std::string_view());
             if (apply && !rule.addedColumn.empty()) {
                 // One at most, as ColumnProblem checked.
@@ -414,7 +487,7 @@ MergeResult PersonMergeHelper::Plan(
                     change.droppedAsDuplicate = Count(
                         transaction,
                         "SELECT count(*) FROM " + table + " AS d WHERE d." + personColumn +
-                            " = $2::bigint AND (" + conflict + ")",
+                            " = $2::bigint AND NOT " + selfLink + " AND (" + conflict + ")",
                         { kept, duplicate });
                 }
             }

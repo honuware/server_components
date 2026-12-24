@@ -26,6 +26,9 @@ enum class MergeProblem {
     // Either account is one the system signs in as (the rules' refused email
     // domain), which can't be merged or merged into.
     SystemAccount,
+    // The account to keep is a person without a sign-in and the duplicate can
+    // sign in: merging that way would lock the person out.
+    KeptAccountCannotSignIn,
     // A table with a person foreign key that the default move can't handle and
     // no rule covers. Nothing is changed.
     TableNeedsARule,
@@ -38,7 +41,9 @@ struct TableChange {
     RowAction action = RowAction::Move;
     // Rows that now point at the kept account.
     int64_t moved = 0;
-    // Rows deleted, by a Delete rule.
+    // Rows deleted: by a Delete rule, or because they linked the two accounts
+    // to each other (MoveRowsDroppingSelfLinks), counted under the first of the
+    // pair's columns. A deleted row is counted here only.
     int64_t deleted = 0;
     // Rows of the duplicate's that the kept account already had a copy of, so
     // the kept account's copy stays and these are removed (after their number
@@ -107,7 +112,7 @@ public:
     // Moves (or deletes, by the rules) every row that points at the duplicate,
     // deactivates the duplicate's account (its email becomes
     // merged-<id>@merged.invalid, its password can't match, and it is no longer
-    // verified) and records the merge. `mergedByPersonId` is who asked, empty for
+    // verified), runs the rules' after-merge steps before that, and records the merge. `mergedByPersonId` is who asked, empty for
     // a script. When the result has a problem, nothing was changed.
     MergeResult Merge(
         Transaction& transaction,

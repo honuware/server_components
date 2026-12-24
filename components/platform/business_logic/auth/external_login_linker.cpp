@@ -165,13 +165,21 @@ ExternalSignInResult ExternalLoginLinker::Finish(
         return result;
     };
 
+    // Before any lookup: a claim of a person without a sign-in's placeholder
+    // must not find them, and a claim of a future one must not take it.
+    if (TableHelpers::IsReservedEmailAddress(email)) {
+        return refuse();
+    }
+
     // 1. A link we already have signs straight in.
     KeyValueTable link = logins_.FindBySubject(transaction, provider, subject);
     if (!link.empty()) {
         const int64_t personId = std::stoll(Column(link, DbSchema::kPersonExternalLoginsPersonId));
         const int64_t linkId = std::stoll(Column(link, DbSchema::kPersonExternalLoginsId));
         KeyValueTable person = people_.GetPersonById(transaction, personId);
-        if (person.empty() || !mayJoin(personId)) {
+        if (person.empty() ||
+            TableHelpers::IsNoSignInEmail(Column(person, DbSchema::kPeopleEmail)) ||
+            !mayJoin(personId)) {
             return refuse();
         }
         if (!codes_.Consume(transaction, codeId)) {

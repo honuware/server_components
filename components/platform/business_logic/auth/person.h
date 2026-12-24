@@ -24,6 +24,11 @@ using MailHelperPtr = std::shared_ptr<MailHelper>;
 
 namespace Auth {
 
+// What to tell someone who gives a reserved address (one nobody can receive
+// mail at) for their account.
+inline constexpr std::string_view kUnreachableEmailMessage =
+    "Enter an email address you can receive mail at.";
+
 struct PersonInfo {
     std::string email;
     std::string firstName;
@@ -39,7 +44,9 @@ public:
     PersonHelper& operator=(const PersonHelper&) = default;
     ~PersonHelper() = default;
 
-    // Email validation workflow
+    // Makes an account whose address is not verified yet, and mails its
+    // activation link. Throws for a reserved address
+    // (TableHelpers::IsReservedEmailAddress): nobody can receive mail there.
     void PreliminaryRegisterPerson(
         Transaction& transaction,
         Secrets::SecretsHelperPtr secrets,
@@ -50,7 +57,8 @@ public:
     // PreliminaryRegisterPerson for a caller who mustn't learn whether the
     // address already has an account. When it has one, nothing is made or
     // changed: the owner gets an email saying so, at the stored address, and
-    // this returns false. True when a new account was made.
+    // this returns false. True when a new account was made. A reserved address
+    // throws std::invalid_argument, as it does there.
     //
     // Every other failure throws the same thing for both kinds of address, an
     // email that can't be written, a mail server that can't be reached and one
@@ -129,6 +137,10 @@ public:
     // one (acceptable). The lockout is committed by the time the
     // endpoint returns.
     //
+    // A person without a sign-in (TableHelpers::IsNoSignInEmail) is
+    // refused as an unknown address is, before any password is checked
+    // and without counting a failure.
+    //
     // VerifyPassword (above) remains for callers that don't want
     // the lockout side effect — e.g. tests that need to assert on
     // hash semantics directly. Endpoints in the live auth path go
@@ -154,6 +166,10 @@ public:
         Secrets::SecretsHelperPtr secrets,
         std::string_view email,
         std::string_view password);
+    // Every session and every remember-me token is made by one of the next
+    // methods (CreateSessionToken, CreateDeviceToken, TryLoginWithDeviceToken).
+    // Each returns false for a person without a sign-in, so no way of signing
+    // in, present or future, can start a session for one.
     bool CreateSessionToken(
         Transaction& transaction,
         Secrets::SecretsHelperPtr secrets,
@@ -205,6 +221,8 @@ public:
     // CreateFullyValidatedUser. Production callers (the
     // /api/update_user_password endpoint) pass their SecretsHelper.
     // Phase 2.5 of the security review.
+    // Returns false for a person without a sign-in, who may not have a
+    // password: QuickAccountHelper::GiveSignIn gives them an address first.
     bool UpdatePassword(
         Transaction& transaction,
         std::string_view email,

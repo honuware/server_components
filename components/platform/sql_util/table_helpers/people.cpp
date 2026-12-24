@@ -4,12 +4,25 @@
 #include "sql_util/database_access/database_crud_helpers.h"
 #include "sql_util/database_access/database_util.h"
 #include "util/date_time_util.h"
+#include "util/mail/mail_helper.h"
 #include "util/types.h"
 
 namespace TableHelpers {
 
 std::string NormalizePersonEmail(std::string_view email) {
     return StringToLower(StringTrim(email));
+}
+
+std::string NoSignInEmail(int64_t personId) {
+    return "no-sign-in-" + StringFromInt(personId) + "@" + std::string(kNoSignInEmailDomain);
+}
+
+bool IsNoSignInEmail(std::string_view email) {
+    return NormalizePersonEmail(email).ends_with("@" + std::string(kNoSignInEmailDomain));
+}
+
+bool IsReservedEmailAddress(std::string_view email) {
+    return ::Mail::IsUndeliverableAddress(NormalizePersonEmail(email));
 }
 
 People::People(DatabaseHelper databaseHelper)
@@ -32,6 +45,24 @@ int64_t People::AddPerson(
         databaseHelper_,
         DbSchema::kPeopleTable,
         kv);
+}
+
+// The address holds the id, which isn't known until the row is in, so the row
+// goes in under a random one first. "!" is Deactivate's password hash: not a
+// valid Argon2 hash string, so no password verifies against it.
+int64_t People::AddPersonWithoutSignIn(
+    Transaction& transaction,
+    std::string_view firstName,
+    std::string_view lastName) {
+    const int64_t personId = std::stoll(transaction.RunSqlStatementReturningOneValue(
+        "INSERT INTO people (email, first_name, last_name, password_hash, email_verified_at) "
+        "VALUES ('no-sign-in-pending-' || replace(gen_random_uuid()::text, '-', '') || '@' || $1, "
+        "$2, $3, '!', now_us()) RETURNING id",
+        std::string(kNoSignInEmailDomain), std::string(firstName), std::string(lastName)));
+    transaction.RunSqlStatement(
+        "UPDATE people SET email = $2 WHERE id = $1",
+        StringFromInt(personId), NoSignInEmail(personId));
+    return personId;
 }
 
 KeyValueTableArray People::GetPeople(Transaction& transaction) const {

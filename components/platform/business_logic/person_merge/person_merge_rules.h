@@ -1,8 +1,14 @@
 #pragma once
 
+#include <cstdint>
+#include <functional>
 #include <map>
 #include <string>
 #include <string_view>
+#include <utility>
+#include <vector>
+
+class Transaction;
 
 namespace PersonMerge {
 
@@ -35,7 +41,15 @@ struct TableRule {
     // account already has the same row, the duplicate's number is added to the
     // kept account's before the duplicate's copy is dropped.
     std::string addedColumn;
+    // Move only. Two columns of a table that links one person to another, such
+    // as a guardian and their dependent. A row that would end with the kept
+    // account in both is deleted. Both empty when the table has no such pair.
+    std::pair<std::string, std::string> selfLinkColumns;
 };
+
+// Something an application does once a merge's rows have moved.
+using AfterMergeStep = std::function<
+    void(Transaction& transaction, int64_t keptPersonId, int64_t duplicatePersonId)>;
 
 // The rules for a database's tables, by table name. A framework table's rule is
 // here already (Framework()); an application adds its own for the tables it
@@ -61,6 +75,21 @@ public:
     // one: it says which two rows are added together.
     PersonMergeRules& MoveRowsAddingUp(std::string_view tableName, std::string_view addedColumn);
 
+    // Rows move as usual, except that one linking the two accounts to each
+    // other, which would end up linking the kept account to itself, is deleted.
+    // Only these two columns are compared, so the table may have other columns
+    // that point at a person (who sent the invitation, say).
+    PersonMergeRules& MoveRowsDroppingSelfLinks(
+        std::string_view tableName,
+        std::string_view firstColumn,
+        std::string_view secondColumn);
+
+    // Runs on Merge, in its transaction, once every row has moved and before
+    // the duplicate is deactivated. Preview doesn't run it, and nothing it
+    // changes is in the merge's counts. More than one runs in the order added.
+    PersonMergeRules& AfterMerge(AfterMergeStep step);
+    const std::vector<AfterMergeStep>& AfterMergeSteps() const { return afterMergeSteps_; }
+
     // Accounts whose email ends with this domain (the ones the system itself
     // signs in as, such as the scheduler) are refused as either side of a merge:
     // merging one away would lock the system out. The application says which
@@ -75,7 +104,8 @@ public:
     bool RefusesTheSignedInAccountAsDuplicate() const { return refuseSignedInAccount_; }
 
     // Adds every rule of `other`, replacing a rule for the same table, and its
-    // refused email domain and signed-in-account refusal when it has them.
+    // refused email domain and signed-in-account refusal when it has them. Its
+    // after-merge steps run after the ones already here.
     PersonMergeRules& Add(const PersonMergeRules& other);
 
     bool HasRule(std::string_view tableName) const;
@@ -87,6 +117,7 @@ private:
     std::map<std::string, TableRule, std::less<>> rules_;
     std::string refusedEmailDomain_;
     bool refuseSignedInAccount_ = false;
+    std::vector<AfterMergeStep> afterMergeSteps_;
 };
 
 }  // namespace PersonMerge

@@ -4,6 +4,7 @@
 #include <gmock/gmock.h>
 
 #include "db_schema/login_attempts.h"
+#include "db_schema/people.h"
 #include "endpoints/endpoint_test_helper.h"
 #include "endpoints/web_app.h"
 #include "sql_util/table_helpers/login_attempts.h"
@@ -152,6 +153,44 @@ TEST(RegisterTest, OnlyRequestsThatWereLetThroughCount) {
                       DbSchema::kLoginAttemptsKindRegister, kHourUs), 1);
         EXPECT_EQ(attempts.RecentAttemptCountForEmail(transaction, "one@example.com",
                       DbSchema::kLoginAttemptsKindRegister, kHourUs), 1);
+    });
+}
+
+TEST(RegisterTest, RegisterMakesAnUnverifiedAccountAndMailsItsLink) {
+    TestDatabaseUtil testDb;
+    testDb.RunInTransaction("RegisterBasic", [&](Transaction& transaction) {
+        EndpointTestHelper endpointHelper(transaction, testDb);
+
+        EXPECT_EQ(PostRegister(endpointHelper, "pat@example.com").code, 200);
+
+        KeyValueTable person = TableHelpers::People(testDb.GetDatabaseHelper())
+                                   .LookupPersonByEmail(transaction, "pat@example.com");
+        ASSERT_FALSE(person.empty());
+        EXPECT_TRUE(person.at(std::string(DbSchema::kPeopleEmailVerifiedAt)).empty());
+        ASSERT_EQ(endpointHelper.GetMailHelper()->GetMessages().size(), 1u);
+        EXPECT_EQ(endpointHelper.GetMailHelper()->GetMessages()[0].GetTo()[0].address, "pat@example.com");
+    });
+}
+
+// VAMP parity Phase 25: an account at the placeholder address of a person
+// without a sign-in who doesn't exist yet would stop them from being added.
+TEST(RegisterTest, AReservedAddressIsRefusedAndMakesNoAccount) {
+    TestDatabaseUtil testDb;
+    testDb.RunInTransaction("RegisterReserved", [&](Transaction& transaction) {
+        EndpointTestHelper endpointHelper(transaction, testDb);
+
+        for (const std::string& email : {
+                 std::string("no-sign-in-999@no-sign-in.invalid"),
+                 std::string("Merged-7@MERGED.invalid") }) {
+            crow::response resp = PostRegister(endpointHelper, email);
+
+            EXPECT_EQ(resp.code, 400) << email;
+            EXPECT_EQ(Json::Value::FromText(resp.body)["detail"].Get<std::string>(),
+                      "Enter an email address you can receive mail at.");
+            EXPECT_TRUE(TableHelpers::People(testDb.GetDatabaseHelper())
+                            .LookupPersonByEmail(transaction, email).empty());
+        }
+        EXPECT_TRUE(endpointHelper.GetMailHelper()->GetMessages().empty());
     });
 }
 

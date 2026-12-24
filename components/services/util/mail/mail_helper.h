@@ -54,6 +54,8 @@ public:
     void SetBodyHtml(const std::string_view bodyHtml) { bodyHtml_ = bodyHtml; }
     void AddAttachment(const std::string& filename, const std::string& content,
                        const std::string& contentType);
+    // This message, whole, addressed to `to` instead.
+    MailMessage WithRecipients(MailAddressList to) const;
 
     // Adds a header of the app's own, such as List-Unsubscribe. It goes out on
     // one line, whole, whatever its length.
@@ -137,6 +139,16 @@ protected:
 };
 
 using MailHelperPtr = std::shared_ptr<MailHelper>;
+
+// True for an address no mail can reach: any whose domain ends in `.invalid`,
+// the name RFC 2606 reserves for that. Accounts that were merged away and people
+// without a sign-in have one.
+bool IsUndeliverableAddress(std::string_view address);
+
+// `inner`, except that recipients IsUndeliverableAddress names are left out, and
+// a message with no other recipient isn't sent at all. Every helper
+// MakeMailHelper makes is one of these. A null `inner` gives null.
+MailHelperPtr WithoutUndeliverableRecipients(MailHelperPtr inner);
 
 // A fixed underlying type, so a value outside the list (MakeMailHelper refuses
 // one, and its test passes -1) is a defined value rather than undefined

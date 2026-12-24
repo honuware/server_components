@@ -98,6 +98,9 @@ std::string EmailChangeHelper::HashLink(
 }
 
 bool EmailChangeHelper::IsUsableAddress(std::string_view email) {
+    if (TableHelpers::IsReservedEmailAddress(email)) {
+        return false;
+    }
     if (email.size() < 3 || email.size() > kMaxAddressLength) {
         return false;
     }

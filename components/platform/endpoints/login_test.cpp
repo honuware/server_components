@@ -916,5 +916,42 @@ TEST(LoginTest, LoginAnswers503WhenTheDatabaseIsUnreachable) {
     Auth::ServerConfig::Shutdown();
 }
 
+// VAMP parity Phase 25: a person without a sign-in answers like an unknown
+// address, and the tries aren't counted against them.
+TEST(LoginTest, LoginAsAPersonWithoutASignInIs401AndNotCounted) {
+    Auth::ServerConfig::Shutdown();
+    Auth::ServerConfig::InitializeTestMode();
+
+    TestDatabaseUtil testDb;
+    testDb.RunInTransaction("LoginNoSignIn", [&](Transaction& tx) {
+        EndpointTestHelper endpointHelper(tx, testDb);
+        SeedAuthDurationSecrets(tx, endpointHelper.GetSecretsHelper());
+        TableHelpers::People people(testDb.GetDatabaseHelper());
+        const int64_t id = people.AddPersonWithoutSignIn(tx, "Ava", "Williams");
+
+        std::vector<std::string> answers;
+        for (const std::string& email : { TableHelpers::NoSignInEmail(id), std::string("ghost@example.com") }) {
+            for (const char* password : { "!", "Anything!" }) {
+                crow::request req;
+                req.method = crow::HTTPMethod::Post;
+                req.url = "/api/login";
+                req.body = PostLoginBody(email, password, true);
+                crow::response resp;
+                endpointHelper.GetWebApp().GetApp().handle_full(req, resp);
+                ThreadPool::GetInstance().Shutdown();
+                EXPECT_EQ(resp.code, 401) << email;
+                answers.push_back(Json::Value::FromText(resp.body)["detail"].Get<std::string>());
+            }
+        }
+
+        EXPECT_THAT(answers, ::testing::Each(answers.front()));
+        EXPECT_TRUE(endpointHelper.GetCookieManagerTest()->GetCookies().empty());
+        KeyValueTable person = people.GetPersonById(tx, id);
+        EXPECT_EQ(person.at(std::string(DbSchema::kPeopleFailedLoginAttempts)), "0");
+        EXPECT_TRUE(person.at(std::string(DbSchema::kPeopleLockedUntil)).empty());
+    });
+    Auth::ServerConfig::Shutdown();
+}
+
 } // namespace
 } // namespace Endpoints

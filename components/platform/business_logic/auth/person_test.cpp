@@ -1940,5 +1940,121 @@ TEST(PersonHelperTest, LoginPersonUnknownEmailReturnsFailureWithNoSideEffect) {
     });
 }
 
+// VAMP parity Phase 25: no session, remember-me token or password for a person
+// without a sign-in, whichever way it is asked for.
+
+// The secrets every kind of token needs, so a refusal below is the person's.
+static Secrets::Test::SecretsHelperTestPtr MakeTokenSecrets(Transaction& transaction) {
+    auto secrets = Secrets::Test::MakeTestSecretsHelper();
+    const std::string twentyMinutes = std::to_string(20LL * 60LL * 1000000LL);
+    secrets->AddSecret(transaction, Secrets::kAuthSessionMaxDuractioninMicros, twentyMinutes);
+    secrets->AddSecret(transaction, Secrets::kAuthDeviceTokenMaxDurationInMicros, twentyMinutes);
+    return secrets;
+}
+
+TEST(PersonHelperTest, APersonWithoutASignInGetsNoSessionTokenDeviceTokenOrPassword) {
+    TestDatabaseUtil testDb;
+    testDb.RunInTransaction("NoSignInNoTokens", [&](Transaction& transaction) {
+        auto secrets = MakeTokenSecrets(transaction);
+        TableHelpers::People people(testDb.GetDatabaseHelper());
+        const int64_t id = people.AddPersonWithoutSignIn(transaction, "Ava", "Williams");
+        const std::string email = TableHelpers::NoSignInEmail(id);
+        PersonHelper helper = MakePersonHelper(transaction, testDb.GetDatabaseHelper());
+
+        std::string token, tokenId, tokenSecret;
+        EXPECT_FALSE(helper.CreateSessionToken(transaction, secrets, email, token));
+        EXPECT_TRUE(token.empty());
+        EXPECT_FALSE(helper.CreateDeviceToken(transaction, secrets, email, tokenId, tokenSecret));
+        EXPECT_TRUE(tokenId.empty());
+        EXPECT_FALSE(helper.UpdatePassword(transaction, email, "Password!"));
+
+        EXPECT_EQ(people.GetPersonById(transaction, id).at(std::string(DbSchema::kPeoplePasswordHash)), "!");
+        for (const char* table : { "sessions", "device_tokens" }) {
+            EXPECT_EQ(transaction.RunSqlStatementReturningOneValue(
+                          "SELECT count(*) FROM " + std::string(table) + " WHERE person_id = $1",
+                          std::to_string(id)), "0") << table;
+        }
+    });
+}
+
+// Even a password hash that would match (put there by hand, say) signs nobody in,
+// and a wrong one is not counted.
+TEST(PersonHelperTest, LoginPersonRefusesAPersonWithoutASignInAndCountsNothing) {
+    TestDatabaseUtil testDb;
+    testDb.RunInTransaction("NoSignInLogin", [&](Transaction& transaction) {
+        auto secrets = MakeTokenSecrets(transaction);
+        TableHelpers::People people(testDb.GetDatabaseHelper());
+        const int64_t id = people.AddPersonWithoutSignIn(transaction, "Ava", "Williams");
+        people.UpdatePassword(transaction, id, AuthHelper::HashPasswordWithSecrets(
+            transaction, secrets, "Password!"));
+        PersonHelper helper = MakePersonHelper(transaction, testDb.GetDatabaseHelper());
+
+        for (const std::string& email : {
+                 TableHelpers::NoSignInEmail(id),
+                 " No-Sign-In-" + std::to_string(id) + "@NO-SIGN-IN.invalid" }) {
+            for (const char* password : { "Password!", "Wrong!" }) {
+                PersonHelper::LoginAttemptResult result =
+                    helper.LoginPerson(transaction, secrets, email, password);
+                EXPECT_FALSE(result.success) << email;
+                EXPECT_EQ(result.personId, -1);
+            }
+        }
+        EXPECT_EQ(people.GetPersonById(transaction, id)
+                      .at(std::string(DbSchema::kPeopleFailedLoginAttempts)), "0");
+    });
+}
+
+TEST(PersonHelperTest, ADeviceTokenOfAPersonWhoNowHasNoSignInIsRefused) {
+    TestDatabaseUtil testDb;
+    testDb.RunInTransaction("NoSignInDeviceToken", [&](Transaction& transaction) {
+        auto secrets = MakeTokenSecrets(transaction);
+        PersonHelper helper = MakePersonHelper(transaction, testDb.GetDatabaseHelper());
+        PersonInfo info{ "ava@example.com", "Ava", "Williams" };
+        helper.CreateFullyValidatedUser(transaction, info, "Password!");
+        std::string tokenId, tokenSecret;
+        ASSERT_TRUE(helper.CreateDeviceToken(transaction, secrets, info.email, tokenId, tokenSecret));
+        PersonInfo stored;
+        int64_t id = 0;
+        ASSERT_TRUE(helper.LookupPerson(transaction, info.email, stored, id));
+        TableHelpers::People(testDb.GetDatabaseHelper()).UpdatePerson(
+            transaction, id,
+            { { std::string(DbSchema::kPeopleEmail), TableHelpers::NoSignInEmail(id) } });
+
+        // The second try is the token as another tab would send it, within the
+        // seconds a just-used one is still taken.
+        for (const char* attempt : { "first", "again" }) {
+            std::string nextId = "x", nextSecret = "x";
+            int64_t personId = -1;
+            EXPECT_FALSE(helper.TryLoginWithDeviceToken(
+                transaction, secrets, tokenId, tokenSecret, nextId, nextSecret, personId)) << attempt;
+            EXPECT_TRUE(nextId.empty()) << attempt;
+            EXPECT_TRUE(nextSecret.empty()) << attempt;
+            EXPECT_EQ(personId, 0) << attempt;
+        }
+    });
+}
+
+TEST(PersonHelperTest, PreliminaryRegisterPersonThrowsForAReservedAddress) {
+    TestDatabaseUtil testDb;
+    testDb.RunInTransaction("RegisterReserved", [&](Transaction& transaction) {
+        TestMailHelperPtr mailHelper = MakeTestMailHelper();
+        auto secrets = Secrets::Test::MakeTestSecretsHelper();
+        PersonHelper helper = MakePersonHelper(transaction, testDb.GetDatabaseHelper());
+
+        for (const char* email : { "no-sign-in-999@no-sign-in.invalid", " Merged-9@Merged.INVALID " }) {
+            try {
+                helper.PreliminaryRegisterPerson(
+                    transaction, secrets, mailHelper, PersonInfo{ email, "A", "B" }, "Password!");
+                FAIL() << "Expected std::invalid_argument for " << email;
+            } catch (const std::invalid_argument& e) {
+                EXPECT_EQ(std::string(e.what()), "Enter an email address you can receive mail at.");
+            }
+            EXPECT_TRUE(TableHelpers::People(testDb.GetDatabaseHelper())
+                            .LookupPersonByEmail(transaction, email).empty());
+        }
+        EXPECT_TRUE(mailHelper->GetMessages().empty());
+    });
+}
+
 }  // namespace
 }  // namespace Auth {

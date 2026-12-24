@@ -64,6 +64,19 @@ PersonMergeRules& PersonMergeRules::MoveRowsAddingUp(
     return *this;
 }
 
+PersonMergeRules& PersonMergeRules::MoveRowsDroppingSelfLinks(
+    std::string_view tableName, std::string_view firstColumn, std::string_view secondColumn) {
+    TableRule rule;
+    rule.selfLinkColumns = { std::string(firstColumn), std::string(secondColumn) };
+    rules_[std::string(tableName)] = std::move(rule);
+    return *this;
+}
+
+PersonMergeRules& PersonMergeRules::AfterMerge(AfterMergeStep step) {
+    afterMergeSteps_.push_back(std::move(step));
+    return *this;
+}
+
 PersonMergeRules& PersonMergeRules::RefuseAccountsWithEmailDomain(std::string_view domain) {
     refusedEmailDomain_ = std::string(domain);
     return *this;
@@ -82,6 +95,9 @@ PersonMergeRules& PersonMergeRules::Add(const PersonMergeRules& other) {
         refusedEmailDomain_ = other.refusedEmailDomain_;
     }
     refuseSignedInAccount_ = refuseSignedInAccount_ || other.refuseSignedInAccount_;
+    // A copy, so that adding a set of rules to itself is safe.
+    const std::vector<AfterMergeStep> steps = other.afterMergeSteps_;
+    afterMergeSteps_.insert(afterMergeSteps_.end(), steps.begin(), steps.end());
     return *this;
 }
 

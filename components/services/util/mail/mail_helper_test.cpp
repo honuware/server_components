@@ -789,5 +789,112 @@ TEST(MailHelperTest, TestMailHelperCapturesAttachments) {
     EXPECT_EQ(sent, message);
 }
 
+// ---- addresses that can't receive mail ----
+
+TEST(MailHelperTest, IsUndeliverableAddressIsAnyInvalidDomain) {
+    EXPECT_TRUE(IsUndeliverableAddress("no-sign-in-5@no-sign-in.invalid"));
+    EXPECT_TRUE(IsUndeliverableAddress("merged-5@merged.invalid"));
+    EXPECT_TRUE(IsUndeliverableAddress(" Merged-5@Merged.INVALID "));
+    EXPECT_TRUE(IsUndeliverableAddress("a@merged.invalid."));
+    EXPECT_TRUE(IsUndeliverableAddress("a@invalid"));
+
+    EXPECT_FALSE(IsUndeliverableAddress("kit@example.com"));
+    EXPECT_FALSE(IsUndeliverableAddress("kit@notinvalid"));
+    EXPECT_FALSE(IsUndeliverableAddress("kit@merged.invalid.example.com"));
+    EXPECT_FALSE(IsUndeliverableAddress("kit.invalid@example.com"));
+    EXPECT_FALSE(IsUndeliverableAddress("merged.invalid"));
+    EXPECT_FALSE(IsUndeliverableAddress(""));
+}
+
+TEST(MailHelperTest, WithRecipientsKeepsEverythingButTheRecipients) {
+    MailMessage message(
+        MailAddress{ "Studio", "studio@example.com" }, MailAddress{ "Kit", "kit@example.com" });
+    message.SetSubject("Subject");
+    message.SetBodyText("Text");
+    message.SetBodyHtml("<p>Html</p>");
+    message.AddAttachment("booking.ics", "content", "calendar");
+
+    const MailMessage readdressed =
+        message.WithRecipients({ MailAddress{ "Lee", "lee@example.com" } });
+
+    MailMessage expected(
+        MailAddress{ "Studio", "studio@example.com" }, MailAddress{ "Lee", "lee@example.com" });
+    expected.SetSubject("Subject");
+    expected.SetBodyText("Text");
+    expected.SetBodyHtml("<p>Html</p>");
+    expected.AddAttachment("booking.ics", "content", "calendar");
+    EXPECT_EQ(readdressed, expected);
+    EXPECT_EQ(message.GetTo()[0].address, "kit@example.com");
+}
+
+TEST(MailHelperTest, AnUndeliverableRecipientIsLeftOutOfTheMessage) {
+    Mail::Test::TestMailHelperPtr inner = Mail::Test::MakeTestMailHelper();
+    MailHelperPtr helper = WithoutUndeliverableRecipients(inner);
+    const MailAddress good{ "Kit", "kit@example.com" };
+    MailMessage message(
+        MailAddress{ "Studio", "studio@example.com" },
+        MailAddressList{ MailAddress{ "Ava", "no-sign-in-5@no-sign-in.invalid" }, good });
+    message.SetSubject("Hello");
+    message.AddAttachment("booking.ics", "content", "calendar");
+
+    helper->SendMail(message);
+
+    ASSERT_EQ(inner->GetMessages().size(), 1u);
+    EXPECT_EQ(inner->GetMessages()[0], message.WithRecipients({ good }));
+}
+
+TEST(MailHelperTest, AMessageWithOnlyUndeliverableRecipientsIsNotSent) {
+    Mail::Test::TestMailHelperPtr inner = Mail::Test::MakeTestMailHelper();
+    MailHelperPtr helper = WithoutUndeliverableRecipients(inner);
+
+    helper->SendMail(MailMessage(
+        MailAddress{ "Studio", "studio@example.com" },
+        MailAddressList{ MailAddress{ "Ava", "no-sign-in-5@no-sign-in.invalid" },
+                         MailAddress{ "Old", "merged-6@merged.invalid" } }));
+
+    EXPECT_TRUE(inner->GetMessages().empty());
+}
+
+TEST(MailHelperTest, AMessageToGoodAddressesPassesThroughUnchanged) {
+    Mail::Test::TestMailHelperPtr inner = Mail::Test::MakeTestMailHelper();
+    MailHelperPtr helper = WithoutUndeliverableRecipients(inner);
+    const MailMessage message(
+        MailAddress{ "Studio", "studio@example.com" },
+        MailAddressList{ MailAddress{ "Kit", "kit@example.com" },
+                         MailAddress{ "Lee", "lee@example.com" } });
+
+    helper->SendMail(message);
+
+    ASSERT_EQ(inner->GetMessages().size(), 1u);
+    EXPECT_EQ(inner->GetMessages()[0], message);
+    EXPECT_EQ(WithoutUndeliverableRecipients(nullptr), nullptr);
+}
+
+// Nothing listens on port 1, so any send that got as far as the real transport
+// would throw.
+TEST(MailHelperTest, EveryMakeMailHelperLeavesUndeliverableRecipientsOut) {
+    const MailAddress from{ "Studio", "studio@example.com" };
+    const MailMessage undeliverable(from, MailAddress{ "Old", "merged-6@merged.invalid" });
+    const MailAuthMethod login = MailAuthMethod::MAIL_AUTH_METHOD_LOGIN;
+
+    EXPECT_NO_THROW(
+        MakeMailHelper("127.0.0.1", 1, "password", login)->SendMail(undeliverable));
+    EXPECT_NO_THROW(
+        MakeMailHelper("127.0.0.1", 1, "user", "password", login)->SendMail(undeliverable));
+
+    auto secrets = Secrets::Test::MakeTestSecretsHelper();
+    secrets->AddSecretTest(Secrets::kMailAppPassword, "seeded-app-password");
+    secrets->AddSecretTest(Secrets::kMailServerName, "127.0.0.1");
+    secrets->AddSecretTest(Secrets::kMailServerPort, "1");
+    TestDatabaseUtil testDb;
+    testDb.RunInTransaction("MakeMailHelperLeavesUndeliverableOut",
+        [&](Transaction& transaction) {
+            MailHelperPtr helper = MakeMailHelper(transaction, secrets);
+            EXPECT_NO_THROW(helper->SendMail(undeliverable));
+            EXPECT_ANY_THROW(helper->SendMail(
+                MailMessage(from, MailAddress{ "Kit", "kit@example.com" })));
+        });
+}
+
 } // namespace {
 } // namespace Mail

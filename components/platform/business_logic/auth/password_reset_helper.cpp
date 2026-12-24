@@ -75,6 +75,10 @@ int64_t PasswordResetHelper::RequestReset(
         throw std::invalid_argument(
             "PasswordResetHelper::RequestReset - secrets is null");
     }
+    // Nobody receives mail there: answered as an address with no account.
+    if (TableHelpers::IsReservedEmailAddress(email)) {
+        return 0;
+    }
     KeyValueTable person = people_.LookupPersonByEmail(transaction, email);
     if (person.empty()) {
         return 0;
@@ -141,6 +145,9 @@ PasswordResetResult PasswordResetHelper::CompleteReset(
     // The rules registration enforces: a password is required.
     if (newPassword.empty()) {
         result.outcome = PasswordResetOutcome::PasswordRejected;
+        return result;
+    }
+    if (TableHelpers::IsReservedEmailAddress(email)) {
         return result;
     }
 

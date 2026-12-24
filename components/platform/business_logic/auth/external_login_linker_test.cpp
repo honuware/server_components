@@ -717,5 +717,52 @@ TEST(ExternalLoginLinkerTest, TheSignInOfAnAccountMergedAwayDoesNotSignInAsTheKe
     });
 }
 
+// ---- people without a sign-in (VAMP parity Phase 25) ----
+
+TEST(ExternalLoginLinkerTest, AVouchedPlaceholderAddressIsRefusedAndLinksNothing) {
+    WithFixture("LinkerNoSignInVouched", [](Fixture& f) {
+        const int64_t id = f.people.AddPersonWithoutSignIn(f.transaction, "Ava", "Williams");
+        const std::string code = f.MakeCode("google", "g-1", TableHelpers::NoSignInEmail(id), true);
+
+        const ExternalSignInResult result = f.Finish(code);
+
+        EXPECT_EQ(result.outcome, Outcome::Refused);
+        EXPECT_EQ(result.personId, 0);
+        EXPECT_EQ(f.LinkCount(id), 0);
+        EXPECT_FALSE(f.CodeIsLive(code));
+    });
+}
+
+// The address of a person who doesn't exist yet: an account there would stop
+// them from ever being added.
+TEST(ExternalLoginLinkerTest, NoAccountIsMadeAtAReservedAddress) {
+    WithFixture("LinkerReservedNew", [](Fixture& f) {
+        for (const std::string& email : {
+                 std::string("no-sign-in-999999@no-sign-in.invalid"),
+                 std::string("Merged-999999@Merged.INVALID") }) {
+            for (const std::string& provider : { std::string("google"), std::string("microsoft") }) {
+                const std::string code = f.MakeCode(provider, "s-" + email, email, provider == "google");
+                EXPECT_EQ(f.Finish(code, "", "Pat", "Lee").outcome, Outcome::Refused) << provider << email;
+                EXPECT_TRUE(f.people.LookupPersonByEmail(f.transaction, email).empty()) << provider << email;
+            }
+        }
+        EXPECT_TRUE(f.mail->GetMessages().empty());
+    });
+}
+
+TEST(ExternalLoginLinkerTest, ALinkOfAPersonWithoutASignInIsRefusedWhateverTheGuardSays) {
+    WithFixture("LinkerNoSignInLinked", [](Fixture& f) {
+        const int64_t id = f.people.AddPersonWithoutSignIn(f.transaction, "Ava", "Williams");
+        f.logins.AddLink(f.transaction, id, "google", "g-1", "ava@example.com");
+        const std::string code = f.MakeCode("google", "g-1", "ava@example.com", true);
+
+        const ExternalSignInResult result =
+            f.Finish(code, "", "", "", [](Transaction&, int64_t) { return true; });
+
+        EXPECT_EQ(result.outcome, Outcome::Refused);
+        EXPECT_EQ(result.personId, 0);
+    });
+}
+
 }  // namespace
 }  // namespace Auth
