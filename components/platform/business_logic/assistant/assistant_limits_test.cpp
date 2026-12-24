@@ -175,6 +175,24 @@ TEST(AssistantLimitsTest, AVisitorsMonthAndTheirAddresssAtTheirEdges) {
     });
 }
 
+TEST(AssistantLimitsTest, UncountingAVisitorsTurnGivesTheirMessageBack) {
+    TestDatabaseUtil testDb;
+    testDb.RunInTransaction("LimitsVisitorUncount", [&](Transaction& transaction) {
+        AssistantSettings settings = RoomySettings();
+        settings.For(Tier::Visitor).dailyMessages = 1;
+        AssistantLimits limits = MakeLimits(testDb, settings);
+        const Person visitor = AddVisitor(transaction, testDb, "1", "home");
+        const TurnDecision sent =
+            limits.StartTurn(transaction, Tier::Visitor, visitor.id, visitor.conversation);
+        limits.FinishTurn(transaction, visitor.conversation, sent.startedUs);
+        EXPECT_EQ(limits.Check(transaction, Tier::Visitor, visitor.id).limit, Limit::PersonDay);
+        limits.UncountTurn(transaction, Tier::Visitor, visitor.id, sent);
+        EXPECT_TRUE(limits.Check(transaction, Tier::Visitor, visitor.id).Allowed());
+        EXPECT_EQ(limits.CheckAddress(transaction, "home").messagesLeft,
+                  settings.For(Tier::Visitor).dailyMessages * kVisitorAddressTimes - 1);
+    });
+}
+
 TEST(AssistantLimitsTest, TheVisitorsTotalRestsVisitorsOnly) {
     TestDatabaseUtil testDb;
     testDb.RunInTransaction("LimitsVisitorGroup", [&](Transaction& transaction) {

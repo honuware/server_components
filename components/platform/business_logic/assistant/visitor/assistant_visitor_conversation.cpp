@@ -79,7 +79,7 @@ int64_t VisitorTurns::StartConversation(Transaction& transaction) {
         .contentJson = TextContent({VisitorOpeningText()}),
     });
     AssistantLimits(parts_.database, LoadAssistantSettings(transaction, *parts_.secrets),
-        parts_.context->StudioTimeZone(studio)).RecordConversation(transaction, Tier::Visitor);
+        parts_.context->StudioTimeZone(studio), parts_.secrets).RecordConversation(transaction, Tier::Visitor);
     return id;
 }
 
@@ -105,7 +105,7 @@ TurnReply VisitorTurns::SendMessage(int64_t conversationId, const std::string& t
         const AssistantContextProvider::Studio studio{transaction, parts_.database, *parts_.secrets};
         const AssistantLimits limits(parts_.database,
             LoadAssistantSettings(transaction, *parts_.secrets),
-            parts_.context->StudioTimeZone(studio));
+            parts_.context->StudioTimeZone(studio), parts_.secrets);
         if (!limits.Check(transaction, Tier::Visitor, visitor_.id).Allowed()) return;
         if (open) {
             conversations.SetStatus(

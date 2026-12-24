@@ -13,6 +13,10 @@ constexpr std::string_view kSqlAddMessage =
     "VALUES ($1, $2, $3, 1) "
     "ON CONFLICT (counted_by, counted_key, day_date_us) DO UPDATE SET messages = u.messages + 1";
 
+constexpr std::string_view kSqlRemoveMessage =
+    "UPDATE assistant_visitor_usage_daily SET messages = messages - 1 "
+    "WHERE counted_by = $1 AND counted_key = $2 AND day_date_us = $3 AND messages > 0";
+
 constexpr std::string_view kSqlGetCounts =
     "SELECT COALESCE(SUM(messages) FILTER (WHERE day_date_us = $3), 0)::bigint AS day, "
     "COALESCE(SUM(messages), 0)::bigint AS month FROM assistant_visitor_usage_daily "
@@ -32,6 +36,12 @@ void AssistantVisitorUsageDaily::AddMessage(
     Transaction& transaction, std::string_view countedBy, std::string_view key,
     int64_t dayDateUs) {
     transaction.RunSqlStatement(kSqlAddMessage, countedBy, key, StringFromInt(dayDateUs));
+}
+
+void AssistantVisitorUsageDaily::RemoveMessage(
+    Transaction& transaction, std::string_view countedBy, std::string_view key,
+    int64_t dayDateUs) {
+    transaction.RunSqlStatement(kSqlRemoveMessage, countedBy, key, StringFromInt(dayDateUs));
 }
 
 AssistantVisitorUsageDaily::Counts AssistantVisitorUsageDaily::GetCounts(

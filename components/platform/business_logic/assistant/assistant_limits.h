@@ -201,6 +201,8 @@ private:
         Transaction& transaction, const Moment& moment, std::string_view addressKey) const;
     void CountMessage(
         Transaction& transaction, const Moment& moment, Tier tier, int64_t personId);
+    void UncountMessage(
+        Transaction& transaction, const Moment& moment, Tier tier, int64_t personId);
     TurnDecision CheckAt(
         Transaction& transaction, const Moment& moment, Tier tier, int64_t personId) const;
     TurnDecision CheckSent(

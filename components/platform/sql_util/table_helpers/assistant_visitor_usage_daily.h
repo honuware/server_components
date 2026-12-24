@@ -23,6 +23,11 @@ public:
         Transaction& transaction, std::string_view countedBy, std::string_view key,
         int64_t dayDateUs);
 
+    // Takes back one AddMessage. Never goes below nothing.
+    void RemoveMessage(
+        Transaction& transaction, std::string_view countedBy, std::string_view key,
+        int64_t dayDateUs);
+
     struct Counts {
         int64_t day = 0;
         int64_t month = 0;  // up to and including the day

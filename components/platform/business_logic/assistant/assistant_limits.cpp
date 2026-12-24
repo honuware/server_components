@@ -214,6 +214,22 @@ void AssistantLimits::CountMessage(
         visitor.at(std::string(DbSchema::kAssistantVisitorsAddressKey)), moment.dayDateUs);
 }
 
+void AssistantLimits::UncountMessage(
+    Transaction& transaction, const Moment& moment, Tier tier, int64_t personId) {
+    if (!TableHelpers::IsVisitorAsker(personId)) {
+        personUsageDaily_.RemoveMessage(transaction, personId, moment.dayDateUs, TierName(tier));
+        return;
+    }
+    const KeyValueTable visitor =
+        visitors_.GetVisitor(transaction, TableHelpers::VisitorIdOfAsker(personId));
+    visitorUsageDaily_.RemoveMessage(
+        transaction, DbSchema::kAssistantVisitorUsageDailyByBrowser,
+        visitor.at(std::string(DbSchema::kAssistantVisitorsVisitorKey)), moment.dayDateUs);
+    visitorUsageDaily_.RemoveMessage(
+        transaction, DbSchema::kAssistantVisitorUsageDailyByAddress,
+        visitor.at(std::string(DbSchema::kAssistantVisitorsAddressKey)), moment.dayDateUs);
+}
+
 TurnDecision AssistantLimits::CheckAt(
     Transaction& transaction, const Moment& moment, Tier tier, int64_t personId) const {
     if (conversations_.HasTurnStartedSince(transaction, personId, moment.nowUs - kStaleTurnUs)) {
@@ -336,7 +352,7 @@ void AssistantLimits::UncountTurn(
     TakeLock(transaction);
     // The day and month it was counted in, which may be over.
     const Moment moment = MomentAt(decision.startedUs);
-    personUsageDaily_.RemoveMessage(transaction, personId, moment.dayDateUs, TierName(tier));
+    UncountMessage(transaction, moment, tier, personId);
     TableHelpers::AssistantUsage usage;
     usage.messages = -1;
     usageMonthly_.Add(transaction, moment.monthDateUs, TierName(tier), usage);

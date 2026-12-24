@@ -70,6 +70,7 @@ const char* LimitName(const TurnDecision& decision) {
     case Limit::PersonDay: return decision.wholeAddress ? "address_day" : "person_day";
     case Limit::PersonMonth: return decision.wholeAddress ? "address_month" : "person_month";
     case Limit::GroupMonth: return "group_month";
+    case Limit::Allowance: return "allowance";
     case Limit::Budget: return "budget";
     }
     return "none";
@@ -136,7 +137,8 @@ struct Caller {
     bool noticeSeen = false;
 
     AssistantLimits Limits(EndpointAuthHelper& helper) const {
-        return AssistantLimits(helper.GetDatabaseHelper(), settings, timeZone);
+        return AssistantLimits(
+            helper.GetDatabaseHelper(), settings, timeZone, helper.GetSecretsHelper());
     }
 };
 
