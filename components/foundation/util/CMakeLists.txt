@@ -18,6 +18,8 @@ target_sources(honuware_foundation
     destructive_guard.cpp
     env.h
     env.cpp
+    domain_name.h
+    domain_name.cpp
     error_codes.h
     error_response.h
     error_response.cpp
@@ -63,6 +65,7 @@ target_sources(${HONUWARE_TESTS_TARGET}
     date_time_util_test.cpp
     date_time_util_property_test.cpp
     destructive_guard_test.cpp
+    domain_name_test.cpp
     env_test.cpp
     error_response_test.cpp
     html_escape_test.cpp

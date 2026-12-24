@@ -8,7 +8,9 @@
 #include "make_framework_tables.h"
 #include "schema_migrations.h"
 #include "tenants.h"
+#include "sql_util/database_access/db_and_table_operations.h"
 #include "sql_util/schema/database_info.h"
+#include "tenant_domains.h"
 
 namespace DbSchema {
 namespace {
@@ -20,13 +22,14 @@ bool Contains(const StringArray& tables, std::string_view name) {
     return false;
 }
 
-TEST(MakeControlDatabaseInfoTest, ContainsExactlyTenantsAndSchemaMigrations) {
+TEST(MakeControlDatabaseInfoTest, ContainsExactlyTheControlTables) {
     DatabaseInfo info = MakeControlDatabaseInfo("test_honuware_control");
     StringArray tables = info.GetAllTables();
 
     std::set<std::string> unique(tables.begin(), tables.end());
-    EXPECT_EQ(unique.size(), 2u);
+    EXPECT_EQ(unique.size(), 3u);
     EXPECT_TRUE(Contains(tables, kTenantsTable));
+    EXPECT_TRUE(Contains(tables, kTenantDomainsTable));
     EXPECT_TRUE(Contains(tables, kSchemaMigrationsTable));
     EXPECT_EQ(info.GetDatabaseName(), "test_honuware_control");
 }
@@ -38,6 +41,7 @@ TEST(MakeControlDatabaseInfoTest, FrameworkTablesDoNotIncludeTenants) {
     MakeFrameworkTables(info);
 
     EXPECT_FALSE(Contains(info.GetAllTables(), kTenantsTable));
+    EXPECT_FALSE(Contains(info.GetAllTables(), kTenantDomainsTable));
     // schema_migrations, by contrast, IS a framework table (present in both).
     EXPECT_TRUE(Contains(info.GetAllTables(), kSchemaMigrationsTable));
 }
@@ -61,6 +65,33 @@ TEST(MakeControlDatabaseInfoTest, TenantsTableColumnsUniquesAndDefaults) {
     EXPECT_EQ(defaultValue, "now_us()");
     ASSERT_TRUE(table.GetColumn(kTenantsUpdatedUs).IsDefault(defaultValue));
     EXPECT_EQ(defaultValue, "now_us()");
+}
+
+TEST(MakeControlDatabaseInfoTest, TenantDomainsColumnsDefaultsAndChecks) {
+    const DatabaseInfo info = MakeControlDatabaseInfo("test_honuware_control");
+    const TableInfo& table = info.GetTableInfo(kTenantDomainsTable);
+    EXPECT_TRUE(table.GetColumn(kTenantDomainsId).IsPrimaryKey());
+    EXPECT_TRUE(table.GetColumn(kTenantDomainsDomain).IsUnique());
+
+    std::string defaultValue;
+    ASSERT_TRUE(table.GetColumn(kTenantDomainsIsPrimary).IsDefault(defaultValue));
+    EXPECT_EQ(defaultValue, "FALSE");
+    ASSERT_TRUE(table.GetColumn(kTenantDomainsDnsMode).IsDefault(defaultValue));
+    EXPECT_EQ(defaultValue, "'external'");
+    ASSERT_TRUE(table.GetColumn(kTenantDomainsStatus).IsDefault(defaultValue));
+    EXPECT_EQ(defaultValue, "'pending_dns'");
+    ASSERT_TRUE(table.GetColumn(kTenantDomainsStatusDetail).IsDefault(defaultValue));
+    EXPECT_EQ(defaultValue, "''");
+
+    const std::string sql = DbOps::GenerateCreateTableSql(info, kTenantDomainsTable);
+    EXPECT_NE(sql.find("CHECK (dns_mode IN ('platform', 'external', 'route53'))"),
+        std::string::npos) << sql;
+    EXPECT_NE(sql.find(
+        "CHECK (status IN ('pending_dns', 'pending_certificate', 'active', 'failed'))"),
+        std::string::npos) << sql;
+    EXPECT_EQ(TenantDomainsOnePrimaryIndexSql(),
+        "CREATE UNIQUE INDEX IF NOT EXISTS tenant_domains_one_primary_idx "
+        "ON tenant_domains (tenant_id) WHERE is_primary");
 }
 
 }  // namespace

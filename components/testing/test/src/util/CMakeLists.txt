@@ -4,6 +4,7 @@
 # main injects MakeDatabaseInfo) rather than calling the app composition root.
 target_sources(honuware_testing
     PUBLIC
+        control_tables.h
         counting_transaction.h
         counting_transaction.cpp
         database_test_helper.h

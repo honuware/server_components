@@ -8,6 +8,14 @@
 
 #include <gtest/gtest.h>
 
+#include "db_schema/make_control_database_info.h"
+#include "db_schema/schema_migrations.h"
+#include "db_schema/tenants.h"
+#include "sql_util/database_access/db_and_table_operations.h"
+#include "sql_util/stored_procedures/now_us.h"
+#include "test/src/util/scoped_environment.h"
+#include "test/src/util/scratch_database.h"
+
 namespace Tenancy {
 namespace {
 
@@ -91,11 +99,53 @@ TEST(ControlDatabaseTest, EmptyEnvUsesDefault) {
     EXPECT_EQ(ControlDatabaseName(), "honuware_control");
 }
 
-// EnsureControlDatabase() + MakeControlDatabaseHelper() create / connect to a
-// real database, so they are exercised live in tenancy Phase 5.1 (--create-tenant)
-// rather than in this transaction-rolled-back unit suite. The control schema
-// itself is validated by MakeControlDatabaseInfoTest (structure) and TenantsTest
-// (the table working in the composed primary test database).
+std::string OneValue(DatabaseHelper database, std::string_view sql) {
+    std::string value;
+    database.RunInTransaction("ControlDatabaseTest", [&](Transaction& transaction) {
+        value = transaction.RunSqlStatementReturningOneValue(sql);
+    });
+    return value;
+}
+
+// A control database as it was before tenant_domains: what CREATE TABLE IF NOT
+// EXISTS alone could not bring up to date.
+TEST(ControlDatabaseTest, OneMadeBeforeTheDomainsTableGainsItAndKeepsItsRows) {
+    const ScratchDatabase scratch("ctl_old");
+    ScopedEnvironment environment({
+        {"HONUWARE_CONTROL_DB_NAME", scratch.Name()}, {"HONUWARE_DB_NAME", "postgres"}});
+    scratch.Create();
+    MakeNamedDatabaseHelper(scratch.Name()).RunInTransaction("old", [&](Transaction& transaction) {
+        StoredProcedures::CreateNowUs(transaction);
+        const auto info = DbSchema::MakeControlDatabaseInfo(scratch.Name());
+        DbOps::CreateTable(transaction, info, DbSchema::kTenantsTable);
+        DbOps::CreateTable(transaction, info, DbSchema::kSchemaMigrationsTable);
+        transaction.RunSqlStatement("INSERT INTO tenants (site_key, database_name, display_name) "
+            "VALUES ('kept', 'kept_db', 'Kept Studio')");
+    });
+
+    EnsureControlDatabase();
+    EnsureControlDatabase();  // running it again changes nothing
+
+    DatabaseHelper control = MakeControlDatabaseHelper();
+    EXPECT_EQ(OneValue(control, "SELECT current_database()"), scratch.Name())
+        << "HONUWARE_DB_NAME must not move the control database";
+    EXPECT_EQ(OneValue(control, "SELECT display_name FROM tenants"), "Kept Studio");
+    EXPECT_EQ(OneValue(control, "SELECT COUNT(*) FROM tenant_domains"), "0");
+    EXPECT_EQ(OneValue(control, "SELECT COUNT(*) FROM schema_migrations "
+        "WHERE id = 'control/0001_tenant_domains'"), "1");
+    EXPECT_EQ(OneValue(control, "SELECT COUNT(*) FROM pg_indexes "
+        "WHERE indexname = 'tenant_domains_one_primary_idx'"), "1");
+}
+
+TEST(ControlDatabaseTest, ANewOneHasEveryTable) {
+    const ScratchDatabase scratch("ctl_new");
+    ScopedEnvironment environment({{"HONUWARE_CONTROL_DB_NAME", scratch.Name()}});
+    EnsureControlDatabase();
+    DatabaseHelper control = MakeControlDatabaseHelper();
+    EXPECT_EQ(OneValue(control, "SELECT COUNT(*) FROM tenants"), "0");
+    EXPECT_EQ(OneValue(control, "SELECT COUNT(*) FROM tenant_domains"), "0");
+    EXPECT_EQ(OneValue(control, "SELECT COUNT(*) FROM schema_migrations"), "1");
+}
 
 }  // namespace
 }  // namespace Tenancy

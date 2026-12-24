@@ -24,6 +24,9 @@ inline constexpr std::string_view kTenantsUpdatedUs = "updated_us";
 // Allowed values for the `status` column.
 inline constexpr std::string_view kTenantStatusActive = "active";
 inline constexpr std::string_view kTenantStatusSuspended = "suspended";
+// Being set up, or its setup failed part way: the database this row names is
+// unfinished, isn't served, and is dropped when the setup is run again.
+inline constexpr std::string_view kTenantStatusProvisioning = "provisioning";
 
 void MakeTenantsTable(DatabaseInfo databaseInfo);
 

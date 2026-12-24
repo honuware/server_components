@@ -1,5 +1,6 @@
 #include "tenants.h"
 
+#include <stdexcept>
 #include <string>
 
 #include "db_schema/tenants.h"
@@ -45,6 +46,11 @@ int64_t Tenants::Insert(Transaction& transaction, const TenantRow& row) {
         transaction, databaseHelper_, DbSchema::kTenantsTable, kv);
 }
 
+void Tenants::DeleteProvisioning(Transaction& transaction, int64_t id) {
+    transaction.RunSqlStatement("DELETE FROM tenants WHERE id = $1 AND status = $2",
+        StringFromInt(id), DbSchema::kTenantStatusProvisioning);
+}
+
 std::optional<TenantRow> Tenants::LookupBySiteKey(
     Transaction& transaction, std::string_view siteKey) const {
     KeyValueTable row = DbCrud::LookupRowByValue(
@@ -54,6 +60,36 @@ std::optional<TenantRow> Tenants::LookupBySiteKey(
         return std::nullopt;
     }
     return RowFromKeyValueTable(row);
+}
+
+std::optional<TenantRow> Tenants::LookupById(Transaction& transaction, int64_t id) const {
+    KeyValueTable row = DbCrud::LookupRowByValue(transaction, databaseHelper_,
+        DbSchema::kTenantsTable, DbSchema::kTenantsId, StringFromInt(id));
+    if (row.empty()) {
+        return std::nullopt;
+    }
+    return RowFromKeyValueTable(row);
+}
+
+std::optional<TenantRow> Tenants::LookupByDatabaseName(
+    Transaction& transaction, std::string_view databaseName) const {
+    KeyValueTable row = DbCrud::LookupRowByValue(
+        transaction, databaseHelper_,
+        DbSchema::kTenantsTable, DbSchema::kTenantsDatabaseName, databaseName);
+    if (row.empty()) {
+        return std::nullopt;
+    }
+    return RowFromKeyValueTable(row);
+}
+
+std::vector<TenantRow> Tenants::ListAll(Transaction& transaction) const {
+    std::vector<TenantRow> result;
+    for (const KeyValueTable& row :
+         transaction.RunSqlStatementReturningKeyValueTableArray(
+             "SELECT * FROM tenants ORDER BY id")) {
+        result.push_back(RowFromKeyValueTable(row));
+    }
+    return result;
 }
 
 std::vector<TenantRow> Tenants::ListActive(Transaction& transaction) const {
@@ -72,17 +108,33 @@ std::vector<TenantRow> Tenants::ListActive(Transaction& transaction) const {
     return result;
 }
 
+void Tenants::SetColumn(Transaction& transaction, std::string_view siteKey,
+    std::string_view column, std::string_view value) {
+    // Not DbCrud::UpdateRow: that takes a value of "now_us()" for the SQL
+    // expression in every column, and a display name is whatever was typed.
+    transaction.RunSqlStatement(
+        "UPDATE tenants SET " + std::string(column) +
+            " = $1, updated_us = now_us() WHERE site_key = $2",
+        value, siteKey);
+}
+
 void Tenants::SetStatus(
     Transaction& transaction, std::string_view siteKey, std::string_view status) {
-    KeyValueTable kv = {
-        {std::string(DbSchema::kTenantsStatus), std::string(status)},
-        {std::string(DbSchema::kTenantsUpdatedUs), "now_us()"},
-    };
-    // now_us() is a SQL expression, not a bound literal — whitelist it.
-    StringSet allowedSqlKeywords = {"now_us()"};
-    DbCrud::UpdateRow(
-        transaction, databaseHelper_, DbSchema::kTenantsTable,
-        DbSchema::kTenantsSiteKey, siteKey, kv, allowedSqlKeywords);
+    SetColumn(transaction, siteKey, DbSchema::kTenantsStatus, status);
+}
+
+void Tenants::SetDisplayName(
+    Transaction& transaction, std::string_view siteKey, std::string_view displayName) {
+    SetColumn(transaction, siteKey, DbSchema::kTenantsDisplayName, displayName);
+}
+
+void Tenants::SetMaxConnections(
+    Transaction& transaction, std::string_view siteKey, int64_t maxConnections) {
+    if (maxConnections < 1) {
+        throw std::invalid_argument("A site needs at least 1 connection");
+    }
+    SetColumn(transaction, siteKey, DbSchema::kTenantsMaxConnections,
+        StringFromInt(maxConnections));
 }
 
 }  // namespace TableHelpers
