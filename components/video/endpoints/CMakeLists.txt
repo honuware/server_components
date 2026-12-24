@@ -2,6 +2,8 @@ target_sources(honuware_video
     PRIVATE
     chapters.h
     chapters.cpp
+    manage_video_library.h
+    manage_video_library.cpp
     manage_videos.h
     manage_videos.cpp
     request_fields.h
@@ -10,6 +12,10 @@ target_sources(honuware_video
     register_video_endpoints.cpp
     video_endpoint_helper.h
     video_endpoint_helper.cpp
+    video_library.h
+    video_library.cpp
+    video_saved.h
+    video_saved.cpp
     video_templates.h
     video_templates.cpp
     watch_videos.h
@@ -22,6 +28,11 @@ target_sources(${HONUWARE_VIDEO_TESTS_TARGET}
     manage_videos_test.cpp
     register_video_endpoints_test.cpp
     request_fields_test.cpp
+    video_category_test.cpp
+    video_instructor_edit_test.cpp
+    video_library_test.cpp
+    video_saved_test.cpp
+    video_tag_test.cpp
     video_templates_test.cpp
     video_route_census_rows_test.cpp
     watch_videos_test.cpp

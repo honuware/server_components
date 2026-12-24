@@ -18,12 +18,22 @@ target_sources(honuware_video
     text_rules.cpp
     video_access_policy.h
     video_access_policy.cpp
+    video_details.h
+    video_details.cpp
+    video_instructor_source.h
     video_key_value_table.h
     video_key_value_table.cpp
+    video_library_query.h
+    video_library_query.cpp
+    video_library_service.h
+    video_library_service.cpp
+    video_library_settings.h
     video_service.h
     video_service.cpp
     video_template_service.h
     video_template_service.cpp
+    video_watch_service.h
+    video_watch_service.cpp
     watch_routes_gate.h
 )
 
@@ -38,7 +48,12 @@ target_sources(${HONUWARE_VIDEO_TESTS_TARGET}
     template_design_test.cpp
     text_rules_test.cpp
     video_access_policy_test.cpp
+    video_details_test.cpp
     video_key_value_table_test.cpp
+    video_library_query_test.cpp
+    video_library_service_test.cpp
+    video_next_test.cpp
     video_service_test.cpp
     video_template_service_test.cpp
+    video_watch_service_test.cpp
 )

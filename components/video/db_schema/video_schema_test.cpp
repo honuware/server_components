@@ -83,7 +83,9 @@ TEST(VideoSchemaTest, CreationOrderMatchesMakeVideoTables) {
     EXPECT_EQ(added, created);
     EXPECT_EQ(added, (std::set<std::string>{
         "videos", "video_sources", "video_access_permissions", "video_share_links",
-        "video_templates", "chapter_kinds", "video_chapters" }));
+        "video_templates", "chapter_kinds", "video_chapters", "video_categories",
+        "video_instructors", "video_tags", "video_tag_assignments", "video_watches",
+        "video_saves", "video_saved_views" }));
 }
 
 // An app that calls none of the video functions gets no video table.
@@ -99,7 +101,51 @@ TEST(VideoSchemaTest, EveryChildTableReferencesVideos) {
     TestDatabaseUtil testDb;
     testDb.RunInTransaction("VideoSchemaChildren", [&](Transaction& transaction) {
         EXPECT_THAT(DbMeta::ListChildTables(transaction, kVideosTable), UnorderedElementsAre(
-            "video_sources", "video_access_permissions", "video_share_links", "video_chapters"));
+            "video_sources", "video_access_permissions", "video_share_links", "video_chapters",
+            "video_instructors", "video_tag_assignments", "video_watches", "video_saves"));
+    });
+}
+
+TEST(VideoSchemaTest, AVideoStartsWithNoCategoryAndNoAddedTime) {
+    TestDatabaseUtil testDb;
+    testDb.RunInTransaction("VideoSchemaLibraryDefaults", [&](Transaction& transaction) {
+        const std::string video = AddVideo(transaction, testDb);
+        EXPECT_EQ(transaction.RunSqlStatementReturningOneValue(
+            "SELECT count(*) FROM videos WHERE id = $1::bigint AND category_id IS NULL "
+            "AND added_at IS NULL", video), "1");
+    });
+}
+
+TEST(VideoSchemaTest, OneRowForEachPairInTheLibraryTables) {
+    TestDatabaseUtil testDb;
+    testDb.RunInTransaction("VideoSchemaLibraryPairs", [&](Transaction& transaction) {
+        const std::string video = AddVideo(transaction, testDb);
+        const std::string person = transaction.RunSqlStatementReturningOneValue(
+            "SELECT owner_person_id FROM videos WHERE id = $1::bigint", video);
+        transaction.RunSqlStatement("INSERT INTO video_tags (name) VALUES ('Rope')");
+        transaction.RunSqlStatement("INSERT INTO video_categories (name) VALUES ('Rope')");
+        const std::string pair = "(" + video + ", " + person + ")";
+        const std::vector<std::string> inserts = {
+            "INSERT INTO video_instructors (video_id, person_id) VALUES " + pair,
+            "INSERT INTO video_watches (video_id, person_id) VALUES " + pair,
+            "INSERT INTO video_saves (video_id, person_id) VALUES " + pair,
+            "INSERT INTO video_tag_assignments (video_id, tag_id) SELECT " + video
+                + ", id FROM video_tags",
+            "INSERT INTO video_saved_views (person_id, name, stack) VALUES (" + person
+                + ", 'Mine', '{}')",
+        };
+        for (const std::string& insert : inserts) {
+            transaction.RunSqlStatement(insert);
+            EXPECT_TRUE(IsRefused(transaction, insert)) << insert;
+        }
+        // Names are one whatever their capitals, and have no outer spaces.
+        EXPECT_TRUE(IsRefused(transaction, "INSERT INTO video_tags (name) VALUES ('ROPE')"));
+        EXPECT_TRUE(IsRefused(transaction, "INSERT INTO video_tags (name) VALUES (' Rope ')"));
+        EXPECT_TRUE(IsRefused(transaction, "INSERT INTO video_tags (name) VALUES ('')"));
+        EXPECT_TRUE(IsRefused(transaction, "INSERT INTO video_categories (name) VALUES ('rope')"));
+        EXPECT_TRUE(IsRefused(transaction,
+            "INSERT INTO video_watches (video_id, person_id, position_ms) VALUES (" + video
+                + ", " + person + ", -1)"));
     });
 }
 

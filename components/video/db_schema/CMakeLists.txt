@@ -6,6 +6,8 @@ target_sources(honuware_video
     video_access_permissions.cpp
     video_chapters.h
     video_chapters.cpp
+    video_library.h
+    video_library.cpp
     video_share_links.h
     video_share_links.cpp
     video_sources.h

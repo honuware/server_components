@@ -4,12 +4,22 @@ target_sources(honuware_video
     video_access_permissions.cpp
     video_chapters.h
     video_chapters.cpp
+    video_categories.h
+    video_categories.cpp
+    video_instructors.h
+    video_instructors.cpp
+    video_saves.h
+    video_saves.cpp
     video_share_links.h
     video_share_links.cpp
     video_sources.h
     video_sources.cpp
+    video_tags.h
+    video_tags.cpp
     video_templates.h
     video_templates.cpp
+    video_watches.h
+    video_watches.cpp
     videos.h
     videos.cpp
 )
@@ -17,10 +27,15 @@ target_sources(honuware_video
 target_sources(${HONUWARE_VIDEO_TESTS_TARGET}
     PUBLIC
     video_access_permissions_test.cpp
+    video_categories_test.cpp
     video_chapters_test.cpp
+    video_instructors_test.cpp
+    video_saves_test.cpp
     video_share_links_test.cpp
     video_sources_test.cpp
+    video_tags_test.cpp
     video_templates_test.cpp
+    video_watches_test.cpp
     videos_test.cpp
     video_table_test_support.h
     video_table_test_support.cpp

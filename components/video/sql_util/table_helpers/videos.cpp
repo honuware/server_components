@@ -14,12 +14,18 @@ namespace {
 
 constexpr std::string_view kColumns =
     "v.id, v.title, v.description, v.owner_person_id, v.status, v.visibility, "
-    "v.duration_ms, v.created_at, v.updated_at";
+    "v.duration_ms, v.created_at, v.updated_at, v.category_id, v.added_at";
 
 constexpr std::string_view kNewestFirst = " ORDER BY v.created_at DESC, v.id DESC";
 
-// "{1,2}", which Postgres reads as a bigint[].
-std::string BigintArray(const std::vector<int64_t>& values) {
+// The WHERE clause for the filter; its values become parameters.
+std::string WhereClause(const VideosFilter& filter, ExecParamsHelper& params) {
+    return filter.everything ? std::string() : " WHERE " + VideoViewerCondition(filter, params);
+}
+
+}  // namespace
+
+std::string BigintArrayText(const std::vector<int64_t>& values) {
     std::string array = "{";
     for (size_t i = 0; i < values.size(); ++i) {
         array += (i == 0 ? "" : ",") + StringFromInt(values[i]);
@@ -27,10 +33,9 @@ std::string BigintArray(const std::vector<int64_t>& values) {
     return array + "}";
 }
 
-// The WHERE clause for the filter; its values become parameters.
-std::string WhereClause(const VideosFilter& filter, ExecParamsHelper& params) {
+std::string VideoViewerCondition(const VideosFilter& filter, ExecParamsHelper& params) {
     if (filter.everything) {
-        return "";
+        return "(TRUE)";
     }
     std::string mayWatch = "v.visibility = 'public'";
     if (filter.viewerPersonId.has_value()) {
@@ -44,12 +49,22 @@ std::string WhereClause(const VideosFilter& filter, ExecParamsHelper& params) {
     if (!filter.permissionIds.empty()) {
         mayWatch += " OR (v.visibility = 'permission' AND EXISTS (SELECT 1 "
             "FROM video_access_permissions a WHERE a.video_id = v.id AND a.permission_id = ANY("
-            + params.AddParam(BigintArray(filter.permissionIds)) + "::bigint[])))";
+            + params.AddParam(BigintArrayText(filter.permissionIds)) + "::bigint[])))";
     }
-    return " WHERE v.status = 'ready' AND v.visibility <> 'link' AND (" + mayWatch + ")";
+    return "(v.status = 'ready' AND v.visibility <> 'link' AND (" + mayWatch + "))";
 }
 
-}  // namespace
+std::string VideoWatchCondition(const VideosFilter& filter, ExecParamsHelper& params) {
+    if (filter.everything || filter.managesVideos) {
+        return "(TRUE)";
+    }
+    std::string listed = VideoViewerCondition(filter, params);
+    if (!filter.viewerPersonId.has_value()) {
+        return listed;
+    }
+    return "(" + listed + " OR v.owner_person_id = "
+        + params.AddParam(StringFromInt(*filter.viewerPersonId)) + "::bigint)";
+}
 
 VideosFilter VideosFilter::Everything() {
     VideosFilter filter;
@@ -73,9 +88,12 @@ Videos::Videos(DatabaseHelper databaseHelper) : databaseHelper_(databaseHelper) 
 int64_t Videos::AddVideo(Transaction& transaction, const KeyValueTable& video) {
     KeyValueTable row = video;
     // A column left out is null; an empty string is not a number.
-    const auto duration = row.find(std::string(DbSchema::kVideosDurationMs));
-    if (duration != row.end() && duration->second.empty()) {
-        row.erase(duration);
+    for (std::string_view nullable : {
+             DbSchema::kVideosDurationMs, DbSchema::kVideosCategoryId, DbSchema::kVideosAddedAt }) {
+        const auto found = row.find(std::string(nullable));
+        if (found != row.end() && found->second.empty()) {
+            row.erase(found);
+        }
     }
     return DbCrud::AddRowToTableFetchInt64PrimaryKey(
         transaction, databaseHelper_, DbSchema::kVideosTable, row);
@@ -100,12 +118,16 @@ bool Videos::UpdateVideo(
         return false;
     }
     KeyValueTable row = changes;
-    const auto duration = row.find(std::string(DbSchema::kVideosDurationMs));
-    if (duration != row.end() && duration->second.empty()) {
-        row.erase(duration);
-        transaction.RunSqlStatement(
-            "UPDATE videos SET duration_ms = NULL WHERE id = $1::bigint",
-            StringFromInt(videoId));
+    // Column names from the schema's own constants, never the caller's.
+    for (std::string_view nullable : {
+             DbSchema::kVideosDurationMs, DbSchema::kVideosCategoryId, DbSchema::kVideosAddedAt }) {
+        const auto found = row.find(std::string(nullable));
+        if (found != row.end() && found->second.empty()) {
+            row.erase(found);
+            transaction.RunSqlStatement(
+                "UPDATE videos SET " + std::string(nullable) + " = NULL WHERE id = $1::bigint",
+                StringFromInt(videoId));
+        }
     }
     // The time is read first and passed as a value. DbCrud's way of writing
     // now_us() (allowedSqlKeywords) looks at every column's value, so a video

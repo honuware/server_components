@@ -9,6 +9,7 @@
 #include "db_schema/make_framework_tables.h"
 #include "db_schema/make_video_tables.h"
 #include "db_schema/video_chapters.h"
+#include "db_schema/video_library.h"
 #include "db_schema/video_share_links.h"
 #include "db_schema/video_sources.h"
 #include "db_schema/video_templates.h"
@@ -74,6 +75,39 @@ std::vector<Migration> BuildVideoMigrations() {
                 CreateMissingTables(transaction,
                     { DbSchema::kChapterKindsTable, DbSchema::kVideoChaptersTable });
                 PopulateChapterKinds(transaction);
+            },
+        },
+        // Finding videos (part 13): categories, instructors, tags, and what each
+        // person watched and saved. A database that had videos before gets the
+        // tables and the two new columns of `videos`; one that 0001 just made has
+        // them all, and a second run finds nothing to do.
+        Migration{
+            NamespacedMigrationId(kVideoMigrationNamespace, "0004_finding_videos"),
+            [](Transaction& transaction) {
+                CreateMissingTables(transaction, {
+                    DbSchema::kVideoCategoriesTable, DbSchema::kVideoInstructorsTable,
+                    DbSchema::kVideoTagsTable, DbSchema::kVideoTagAssignmentsTable,
+                    DbSchema::kVideoWatchesTable, DbSchema::kVideoSavesTable,
+                    DbSchema::kVideoSavedViewsTable });
+                // The column's first appearance is what says a video is from before:
+                // only then do the videos on the site get the time they were made.
+                // A later run must not date a video that was made ready by hand.
+                const bool hadAddedAt = !transaction.RunSqlStatementReturningKeyValueTableArray(
+                    "SELECT 1 AS found FROM information_schema.columns "
+                    "WHERE table_schema = current_schema() AND table_name = 'videos' "
+                    "AND column_name = 'added_at'").empty();
+                // The constraint's name is the one the table would have had from
+                // the start (fk_<table>_<column>).
+                transaction.RunSqlStatement(
+                    "ALTER TABLE videos ADD COLUMN IF NOT EXISTS category_id BIGINT "
+                    "CONSTRAINT fk_videos_category_id REFERENCES video_categories(id) "
+                    "ON DELETE CASCADE, ADD COLUMN IF NOT EXISTS added_at BIGINT");
+                if (!hadAddedAt) {
+                    transaction.RunSqlStatement(
+                        "UPDATE videos SET added_at = created_at "
+                        "WHERE added_at IS NULL AND status = 'ready'");
+                }
+                DbSchema::CreateVideoLibraryIndexes(transaction);
             },
         },
     };

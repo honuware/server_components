@@ -12,6 +12,9 @@
 // a holder of manage_videos. Everyone else reads a video's chapters with the
 // video, in GET /api/video/{id} (watch_videos.h).
 //
+// An instructor of a video may save its chapters too, and anyone who is an
+// instructor of some video may read the kinds to choose from.
+//
 //   POST /api/video_chapters_save {video_id, chapters: [{start_ms, title,
 //     kind_id}]} -> {id}, the video's. Puts these in place of all the video has;
 //     [] leaves none. kind_id may be null. 400 naming the field when the starts

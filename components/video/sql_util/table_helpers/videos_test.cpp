@@ -227,5 +227,40 @@ TEST(VideosTableTest, ListPageOffersEachViewerTheirOwn) {
     });
 }
 
+TEST(VideosTableTest, AnEmptyCategoryOrAddedTimeIsNone) {
+    TestDatabaseUtil testDb;
+    testDb.RunInTransaction("VideosNoFiling", [&](Transaction& transaction) {
+        Videos videos(testDb.GetDatabaseHelper());
+        const int64_t owner = AddPerson(transaction, testDb, "videos-filing@example.com");
+        const int64_t id = videos.AddVideo(transaction, {
+            { "title", "T" }, { "owner_person_id", std::to_string(owner) },
+            { "category_id", "" }, { "added_at", "" } });
+        EXPECT_EQ(Column(videos.GetVideo(transaction, id), "category_id"), "");
+        EXPECT_EQ(Column(videos.GetVideo(transaction, id), "added_at"), "");
+
+        const std::string category = transaction.RunSqlStatementReturningOneValue(
+            "INSERT INTO video_categories (name, sort_order) VALUES ('Rope', 1) RETURNING id");
+        ASSERT_TRUE(videos.UpdateVideo(transaction, id, {
+            { "category_id", category }, { "added_at", "1773144000000000" } }));
+        EXPECT_EQ(Column(videos.GetVideo(transaction, id), "category_id"), category);
+        EXPECT_EQ(Column(videos.GetVideo(transaction, id), "added_at"), "1773144000000000");
+        // The page's rows carry both, as the one video does.
+        const KeyValueTableArray listed = videos.ListAll(transaction, VideosFilter::Everything());
+        ASSERT_EQ(listed.size(), 1u);
+        EXPECT_EQ(Column(listed[0], "category_id"), category);
+        EXPECT_EQ(Column(listed[0], "added_at"), "1773144000000000");
+
+        ASSERT_TRUE(videos.UpdateVideo(transaction, id, { { "category_id", "" }, { "added_at", "" } }));
+        EXPECT_EQ(Column(videos.GetVideo(transaction, id), "category_id"), "");
+        EXPECT_EQ(Column(videos.GetVideo(transaction, id), "added_at"), "");
+    });
+}
+
+TEST(VideosTableTest, AListOfIdsIsWrittenAsPostgresReadsAnArray) {
+    EXPECT_EQ(BigintArrayText({}), "{}");
+    EXPECT_EQ(BigintArrayText({ 7 }), "{7}");
+    EXPECT_EQ(BigintArrayText({ 1, -2, 9000000000 }), "{1,-2,9000000000}");
+}
+
 }  // namespace
 }  // namespace TableHelpers

@@ -3,6 +3,7 @@
 #include <string>
 
 #include "db_schema/people.h"
+#include "db_schema/video_library.h"
 
 namespace DbSchema {
 
@@ -30,6 +31,11 @@ namespace DbSchema {
 			kVideosTable, kVideosCreatedAt, DB_TYPE_BIGINT, kDatabaseInfoDefaultNow);
 		databaseInfo.AddColumnNotNullableWithDefault(
 			kVideosTable, kVideosUpdatedAt, DB_TYPE_BIGINT, kDatabaseInfoDefaultNow);
+		// Video::VideoLibraryService refuses to delete a category in use: the
+		// foreign key alone would delete its videos.
+		databaseInfo.AddColumnForeignKeyRefNullable(
+			kVideoCategoriesTable, kVideoCategoriesId, kVideosTable, kVideosCategoryId);
+		databaseInfo.AddColumnNullable(kVideosTable, kVideosAddedAt, DB_TYPE_BIGINT);
 		databaseInfo.AddCheckConstraint(
 			kVideosTable, "videos_status_check",
 			std::string(kVideosStatus) + " IN ('" + std::string(kVideoStatusDraft)

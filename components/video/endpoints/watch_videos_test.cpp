@@ -265,7 +265,14 @@ TEST(VideoEndpointTest, AShareLinkOpensItsVideoSignedOut) {
         EXPECT_THAT(response.body, Not(HasSubstr(token)));
         // The same body as the video's own route gives someone who may see it.
         SignInAsManager(endpointHelper, transaction, "by-share-manager@example.com");
-        EXPECT_EQ(response.body, Get(endpointHelper, VideoUrl(id)).body);
+        // which also says what that person saved and watched: a share link has nobody to say it of.
+        std::string theirs = Get(endpointHelper, VideoUrl(id)).body;
+        for (const std::string own : { "\"finished\":false,", "\"position_ms\":0,", "\"saved\":false," }) {
+            const size_t at = theirs.find(own);
+            ASSERT_NE(at, std::string::npos) << own;
+            theirs.erase(at, own.size());
+        }
+        EXPECT_EQ(response.body, theirs);
     });
 }
 

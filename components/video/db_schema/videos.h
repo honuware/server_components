@@ -27,6 +27,13 @@ namespace DbSchema {
 	// Microseconds since epoch, like every other *_at column.
 	inline constexpr std::string_view kVideosCreatedAt = "created_at";
 	inline constexpr std::string_view kVideosUpdatedAt = "updated_at";
+	// The video's category (db_schema/video_library.h), or null for none.
+	inline constexpr std::string_view kVideosCategoryId = "category_id";
+	// When the video first went on the site, that is, first became `ready`. Null
+	// for one that never has; archiving it and putting it back doesn't change it.
+	// Video::VideoService sets it. A row made ready some other way has none, and
+	// the library then goes by created_at.
+	inline constexpr std::string_view kVideosAddedAt = "added_at";
 
 	// kVideosStatus. Only a `ready` video is shown to anyone but its owner and
 	// the people who manage videos.
