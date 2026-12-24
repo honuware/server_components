@@ -422,6 +422,29 @@ TEST(UpdateUserPasswordTest, OneAccountsWrongPasswordsLeaveAnotherAccountAndSign
     Auth::ServerConfig::Shutdown();
 }
 
+TEST(UpdateUserPasswordTest, WrongPasswordsFromOneIpCountWhicheverAccountTheyWereFor) {
+    Auth::ServerConfig::Shutdown();
+    Auth::ServerConfig::InitializeTestMode();
+
+    TestDatabaseUtil testDb;
+    testDb.RunInTransaction("UpdateUserPasswordGuessesPerIp", [&](Transaction& transaction) {
+        EndpointTestHelper endpointHelper(transaction, testDb);
+        endpointHelper.GetSecretsHelper()->AddSecret(
+            transaction, Secrets::kAuthLoginMaxFailuresPerIpPerWindow, "1");
+        SignIn(transaction, testDb, endpointHelper, "pw_first@example.com");
+        EXPECT_EQ(ChangePassword(endpointHelper, "guess", "10.0.0.1").code, 401);
+
+        // Another member, with no failures of their own.
+        SignIn(transaction, testDb, endpointHelper, "pw_second@example.com");
+
+        crow::response refused = ChangePassword(endpointHelper, kRight, "10.0.0.1");
+        EXPECT_EQ(refused.code, 429);
+        EXPECT_EQ(TypeOf(refused), ErrorCodes::kTooManyAttempts);
+        EXPECT_EQ(ChangePassword(endpointHelper, kRight, "10.0.0.2").code, 200);
+    });
+    Auth::ServerConfig::Shutdown();
+}
+
 TEST(UpdateUserPasswordTest, GuessesAtTheEmailChangeCountHereToo) {
     Auth::ServerConfig::Shutdown();
     Auth::ServerConfig::InitializeTestMode();
