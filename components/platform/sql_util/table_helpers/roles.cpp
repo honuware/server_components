@@ -54,7 +54,16 @@ KeyValueTable Roles::GetRole(Transaction& transaction, std::string_view name) co
 }
 
 KeyValueTableArray Roles::GetRoles(Transaction& transaction) const {
-    return DbCrud::GetTableRows(transaction, databaseHelper_, DbSchema::kRolesTable);
+    // Every role (page size 0), in the order they were added.
+    return DbCrud::GetRowsByValues(
+        transaction,
+        databaseHelper_,
+        DbSchema::kRolesTable,
+        DbSchema::kRolesId,
+        KeyValueTable(),
+        /*asc=*/true,
+        /*pageSize=*/0,
+        /*page=*/0);
 }
 
 void Roles::SetName(Transaction& transaction, int64_t id, std::string_view name) {
