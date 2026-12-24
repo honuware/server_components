@@ -113,6 +113,7 @@ constexpr size_t kLongestMatchedText = 2000;
 
 struct Step {
     std::string tool;  // empty for the text that ends the turn
+    std::string as;    // another name for its result, or empty
     Json::Value input;
     std::string text;
 };
@@ -127,6 +128,7 @@ struct Turn {
     std::string words;        // the person's latest
     size_t repliesSince = 0;  // the model's, since those words
     std::map<std::string, std::string> results;  // by tool name, since those words
+    std::vector<std::string> resultOfReply;      // each reply's, since those words
     std::optional<std::string> refusal;  // the latest result's, when it was one
     std::vector<std::string> match;      // the rule's pattern and its groups
 };
@@ -152,7 +154,8 @@ std::string ResultText(const Json::Value& block) {
     return text;
 }
 
-// What a tool said no with: {"refused": code, "message": ...}, or an error.
+// What a tool said no with: {"refused": code, "message": ...}, or an error. A card
+// the person cancelled, {"cancelled": true, "message": ...}, is a no as well.
 std::optional<std::string> RefusalIn(const Json::Value& block, const std::string& text) {
     const Json::Value* child = nullptr;
     if (IsJson(text)) {
@@ -160,6 +163,10 @@ std::optional<std::string> RefusalIn(const Json::Value& block, const std::string
         if (json.HasChild("refused", &child)) {
             const std::string message = TextMember(json, "message");
             return message.empty() ? text : message;
+        }
+        if (json.HasChild("cancelled", &child) && child->Is<bool>() && child->Get<bool>()) {
+            const std::string message = TextMember(json, "message");
+            if (!message.empty()) return message;
         }
     }
     if (block.HasChild("is_error", &child) && child->Is<bool>() && child->Get<bool>()) return text;
@@ -199,6 +206,8 @@ Turn ReadTurn(const MessagesRequest& request) {
             for (const Json::Value* block : results) {
                 const std::string text = ResultText(*block);
                 turn.results[toolNames[TextMember(*block, "tool_use_id")]] = text;
+                turn.resultOfReply.resize(turn.repliesSince);
+                if (!turn.resultOfReply.empty()) turn.resultOfReply.back() = text;
                 if (!turn.refusal) turn.refusal = RefusalIn(*block, text);
             }
         }
@@ -236,6 +245,9 @@ Json::Value ValueOf(const std::string& placeholder, const Turn& turn) {
     for (std::string part; std::getline(parts, part, '.');) path.push_back(part);
     if (path.empty()) throw NoValue(placeholder);
 
+    if (path[0] == "text" && path.size() > 1) {
+        return Json::Value(ValueOf(placeholder.substr(5), turn).ToSimpleString());
+    }
     if (path[0] == "date" && path.size() == 2) return Json::Value(DateFor(path[1]));
     if (path[0] == "match" && path.size() == 2) {
         const size_t group = IndexFrom(path[1], turn.match.size());
@@ -324,10 +336,18 @@ Rule ReadRule(const Json::Value& json, const std::string& where) {
         throw std::runtime_error(where + " has no 'steps'");
     }
     for (const Json::Value& stepJson : steps->GetArray()) {
-        AllowOnly(stepJson, {"tool", "input", "text"}, where + ", in a step,");
+        AllowOnly(stepJson, {"tool", "input", "as", "text"}, where + ", in a step,");
         Step step;
         step.tool = TextMember(stepJson, "tool");
         step.text = TextMember(stepJson, "text");
+        const Json::Value* as = nullptr;
+        if (stepJson.HasChild("as", &as)) {
+            step.as = TextMember(stepJson, "as");
+            if (step.tool.empty() || step.as.empty() || step.as.find('.') != std::string::npos
+                || step.as == "date" || step.as == "match" || step.as == "text") {
+                throw std::runtime_error(where + " has an 'as' that can't name a tool's result");
+            }
+        }
         step.input = Json::Value(Json::JsonObject{});
         const Json::Value* input = nullptr;
         if (stepJson.HasChild("input", &input)) step.input = *input;
@@ -396,6 +416,9 @@ SendResult RulesClaude::Send(const MessagesRequest& request) {
             std::smatch match;
             if (!std::regex_search(words, match, rule.when)) continue;
             for (const auto& group : match) turn.match.push_back(group.str());
+            for (size_t i = 0; i < std::min(turn.resultOfReply.size(), rule.steps.size()); ++i) {
+                if (!rule.steps[i].as.empty()) turn.results[rule.steps[i].as] = turn.resultOfReply[i];
+            }
             const Step& step = rule.steps[std::min(turn.repliesSince, rule.steps.size() - 1)];
             try {
                 if (step.tool.empty()) return say(Fill(step.text, turn).ToSimpleString());
@@ -417,59 +440,88 @@ SendResult RulesClaude::Send(const MessagesRequest& request) {
 }
 
 std::string_view BuiltInRules() {
-    // One rule per question of the walkthrough. The tools are the ones the plan's
-    // section 4 names; the application that registers them owns their fields.
+    // One rule per question of the walkthrough. The application that registers the
+    // tools owns their fields: these are the inputs its schemas take, every one of
+    // them, and the results it answers with. page_open is the engine's own.
     static constexpr std::string_view kRules = R"json({
 "rules": [
   {"when": "massage.*\\b(and|plus|with)\\b.*\\bspa\\b",
    "steps": [
-     {"tool": "services_find", "input": {"text": "massage"}},
-     {"tool": "services_find_openings", "input": {
-       "service_id": "{{services_find.rows.0.id}}",
-       "from": "{{date.tomorrow}}", "to": "{{date.tuesday}}"}},
-     {"tool": "shop_find_products", "input": {"text": "spa"}},
+     {"tool": "services_find", "as": "massage", "input": {"text": "massage", "provider": ""}},
+     {"tool": "services_find_openings", "as": "massage_times", "input": {
+       "product_id": "{{massage.services.0.product_id}}",
+       "variant_id": 0, "provider_person_id": 0, "facility_id": 0,
+       "from_date": "{{date.tuesday}}", "to_date": "{{date.tuesday}}",
+       "days": [], "time_of_day": "any"}},
+     {"tool": "services_find", "as": "spa", "input": {"text": "spa", "provider": ""}},
+     {"tool": "services_find_openings", "as": "spa_times", "input": {
+       "product_id": "{{spa.services.0.product_id}}",
+       "variant_id": 0, "provider_person_id": 0, "facility_id": 0,
+       "from_date": "{{date.wednesday}}", "to_date": "{{date.wednesday}}",
+       "days": [], "time_of_day": "any"}},
      {"tool": "cart_add_items", "input": {"items": [
        {"type": "service",
-        "service_id": "{{services_find.rows.0.id}}",
-        "provider_id": "{{services_find_openings.rows.0.provider_id}}",
-        "start": "{{services_find_openings.rows.0.start}}"},
-       {"type": "product", "product_id": "{{shop_find_products.rows.0.id}}", "quantity": 1}]}},
-     {"text": "I've put {{services_find.rows.0.name}} and {{shop_find_products.rows.0.name}} in your cart. Nothing is booked until you pay."}]},
+        "id": "{{massage.services.0.product_id}}",
+        "variant_id": "{{massage_times.openings.0.lengths.0.variant_id}}",
+        "date": "{{massage_times.openings.0.date}}",
+        "time": "{{massage_times.openings.0.time}}",
+        "provider_person_id": "{{massage_times.openings.0.provider_person_id}}",
+        "facility_id": "{{massage_times.openings.0.facility_id}}",
+        "quantity": 1},
+       {"type": "service",
+        "id": "{{spa.services.0.product_id}}",
+        "variant_id": "{{spa_times.openings.0.lengths.0.variant_id}}",
+        "date": "{{spa_times.openings.0.date}}",
+        "time": "{{spa_times.openings.0.time}}",
+        "provider_person_id": 0,
+        "facility_id": "{{spa_times.openings.0.facility_id}}",
+        "quantity": 1}]}},
+     {"text": "I've put {{massage.services.0.name}} and {{spa.services.0.name}} in your cart. Nothing is booked until you pay."}]},
   {"when": "\\b(openings?|open|free|available)\\b.*massage|massage.*\\b(openings?|open|free|available)\\b",
    "steps": [
-     {"tool": "services_find", "input": {"text": "massage"}},
+     {"tool": "services_find", "input": {"text": "massage", "provider": ""}},
      {"tool": "services_find_openings", "input": {
-       "service_id": "{{services_find.rows.0.id}}",
-       "from": "{{date.tuesday}}", "to": "{{date.tuesday}}", "time_of_day": "afternoon"}},
+       "product_id": "{{services_find.services.0.product_id}}",
+       "variant_id": 0, "provider_person_id": 0, "facility_id": 0,
+       "from_date": "{{date.tuesday}}", "to_date": "{{date.tuesday}}",
+       "days": [], "time_of_day": "afternoon"}},
      {"tool": "page_open", "input": {
        "route": "service_booking",
-       "params": {
-         "service_id": "{{services_find.rows.0.id}}",
-         "provider_id": "{{services_find_openings.rows.0.provider_id}}",
-         "date": "{{date.tuesday}}"}}},
-     {"text": "Here are Tuesday's openings for {{services_find.rows.0.name}} with {{services_find_openings.rows.0.provider}}. Pick a time on this page."}]},
+       "params": [
+         {"name": "productId", "value": "{{text.services_find.services.0.product_id}}"},
+         {"name": "provider", "value": "{{text.services_find_openings.openings.0.provider_person_id}}"},
+         {"name": "date", "value": "{{services_find_openings.openings.0.date}}"}]}},
+     {"text": "Here are Tuesday's openings for {{services_find.services.0.name}} with {{services_find_openings.openings.0.provider}}. Pick a time on this page."}]},
   {"when": "\\b(can|won).{0,3}t make\\b|\\bskip\\b",
    "steps": [
      {"tool": "account_get_weekly_plan", "input": {}},
      {"tool": "plan_update", "input": {
-       "action": "mark_date", "status": "not_going",
-       "slot_id": "{{account_get_weekly_plan.dates.0.slot_id}}",
-       "date": "{{account_get_weekly_plan.dates.0.date}}"}},
-     {"text": "Done. {{account_get_weekly_plan.dates.0.class}} on {{account_get_weekly_plan.dates.0.date}} is marked Can't make it."}]},
+       "action": "not_going",
+       "class_schedule_slot_id": "{{account_get_weekly_plan.next_four_weeks.dates.0.class_schedule_slot_id}}",
+       "date": "{{account_get_weekly_plan.next_four_weeks.dates.0.date}}",
+       "note": "", "with_linked_classes": false}},
+     {"text": "{{account_get_weekly_plan.next_four_weeks.dates.0.class_name}} on {{account_get_weekly_plan.next_four_weeks.dates.0.when}}: {{plan_update.done}}"}]},
   {"when": "\\bcancel\\b.*\\b(booking|appointment|massage|class)\\b",
    "steps": [
-     {"tool": "account_find_bookings", "input": {"status": "upcoming"}},
+     {"tool": "account_find_bookings", "input": {
+       "status": "upcoming", "type": "any", "booking_id": 0}},
      {"tool": "page_open", "input": {
        "route": "my_bookings",
-       "params": {"booking": "{{account_find_bookings.rows.0.id}}"}}},
-     {"text": "Here's {{account_find_bookings.rows.0.name}}. The page shows what you'd get back. Press Cancel there if you want to go ahead."}]},
+       "params": [
+         {"name": "booking", "value": "{{text.account_find_bookings.bookings.0.booking_id}}"}]}},
+     {"text": "Here's {{account_find_bookings.bookings.0.name}}. The page shows what you'd get back. Press Cancel there if you want to go ahead."}]},
   {"when": "\\b(add|plan|put)\\b.*\\b(class|plan|week|every)\\b",
    "steps": [
      {"tool": "schedule_find_times", "input": {
-       "from": "{{date.tomorrow}}", "to": "{{date.tuesday}}", "kinds": ["class"]}},
+       "class_id": 0, "instructor": "", "facility_id": 0, "kinds": ["class"],
+       "only_mine": false, "only_bookable": true,
+       "from_date": "{{date.tomorrow}}", "to_date": "{{date.tuesday}}",
+       "days": [], "time_of_day": "any"}},
      {"tool": "plan_update", "input": {
-       "action": "add_weekly", "slot_id": "{{schedule_find_times.rows.0.slot_id}}"}},
-     {"text": "Done. {{schedule_find_times.rows.0.class}} is on your weekly plan."}]}
+       "action": "add_weekly",
+       "class_schedule_slot_id": "{{schedule_find_times.times.0.class_schedule_slot_id}}",
+       "date": "", "note": "", "with_linked_classes": false}},
+     {"text": "{{schedule_find_times.times.0.name}}: {{plan_update.done}}"}]}
 ],
 "otherwise": "I can only help with this website and what you can do on it."
 })json";
