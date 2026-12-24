@@ -31,7 +31,7 @@ using ::testing::Not;
 const std::vector<std::string> kWrittenTables = {
     "permissions", "photo_support_tables", "admin_top_level_tables", "admin_nested_tables",
     "admin_column_data_info", "admin_column_friendly_names", "admin_table_friendly_names",
-    "admin_table_display_template", "admin_column_redactions",
+    "admin_table_display_template", "admin_column_redactions", "chapter_kinds",
 };
 
 std::map<std::string, std::string> RowCounts(Transaction& transaction) {

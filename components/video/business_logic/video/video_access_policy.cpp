@@ -1,9 +1,9 @@
 #include "business_logic/video/video_access_policy.h"
 
-#include <algorithm>
 #include <string>
 #include <vector>
 
+#include "business_logic/video/access_rule.h"
 #include "db_schema/videos.h"
 
 namespace Video {
@@ -33,27 +33,12 @@ VideoViewer MakeSignedInViewer(
 }
 
 bool VideoAccessPolicy::CanView(const VideoViewer& viewer, const VideoRecord& video) {
-    if (viewer.ManagesVideos()) {
-        return true;
-    }
-    if (viewer.personId.has_value() && *viewer.personId == video.ownerPersonId) {
-        return true;
-    }
-    if (video.status != DbSchema::kVideoStatusReady) {
-        return false;
-    }
-    if (video.visibility == DbSchema::kVideoVisibilityPublic) {
-        return true;
-    }
-    if (video.visibility == DbSchema::kVideoVisibilitySignedIn) {
-        return viewer.personId.has_value();
-    }
-    if (video.visibility == DbSchema::kVideoVisibilityPermission) {
-        return viewer.personId.has_value()
-            && std::any_of(video.permissionIds.begin(), video.permissionIds.end(),
-                   [&](int64_t id) { return viewer.permissionIds.count(id) != 0; });
-    }
-    return false;
+    return MayWatch(viewer, {
+        video.ownerPersonId,
+        video.status == DbSchema::kVideoStatusReady,
+        video.visibility,
+        video.permissionIds,
+    });
 }
 
 bool VideoAccessPolicy::CanViewThroughShareLink(const VideoRecord& video) {

@@ -1,0 +1,24 @@
+target_sources(honuware_live
+    PRIVATE
+    admin_cleanup_live_signals.h
+    admin_cleanup_live_signals.cpp
+    live_participation.h
+    live_participation.cpp
+    live_sessions.h
+    live_sessions.cpp
+    live_signals.h
+    live_signals.cpp
+    register_live_endpoints.h
+    register_live_endpoints.cpp
+)
+
+target_sources(${HONUWARE_LIVE_TESTS_TARGET}
+    PUBLIC
+    admin_cleanup_live_signals_test.cpp
+    live_endpoint_test_support.h
+    live_endpoint_test_support.cpp
+    live_participation_test.cpp
+    live_route_census_rows_test.cpp
+    live_sessions_test.cpp
+    live_signals_test.cpp
+)

@@ -1,0 +1,31 @@
+target_sources(honuware_live
+    PRIVATE
+    connection_settings.h
+    connection_settings.cpp
+    guest_view_key.h
+    guest_view_key.cpp
+    live_records.h
+    live_records.cpp
+    live_session_service.h
+    live_session_service.cpp
+    live_settings.h
+    live_settings.cpp
+    live_signal_service.h
+    live_signal_service.cpp
+    participation_service.h
+    participation_service.cpp
+    relay_credentials.h
+    relay_credentials.cpp
+)
+
+target_sources(${HONUWARE_LIVE_TESTS_TARGET}
+    PUBLIC
+    connection_settings_test.cpp
+    guest_view_key_test.cpp
+    live_records_test.cpp
+    live_session_service_test.cpp
+    live_settings_test.cpp
+    live_signal_service_test.cpp
+    participation_service_test.cpp
+    relay_credentials_test.cpp
+)

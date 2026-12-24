@@ -68,6 +68,10 @@ Layer intent:
   tables, access rules, share links and `/api/video*` routes. **Opt-in**: nothing
   below it may name it, and its tests go to `${HONUWARE_VIDEO_TESTS_TARGET}`, never
   `${HONUWARE_TESTS_TARGET}`, which runs in every app (README, "Video").
+- **live** — `components/live`, one layer above `video`: live sessions, guests who join
+  on camera, the mailbox that connects them, and `/api/live*` routes. **Opt-in** the
+  same way, with its tests in `${HONUWARE_LIVE_TESTS_TARGET}`; nothing in `video` may
+  name it (README, "Live").
 - **claude** — `util/claude`, the client for Claude (Amazon Bedrock, Claude
   Platform on AWS or the Claude API), its prices, and the stand-in models that
   tests and walkthroughs use. It knows nothing of an assistant or a database.

@@ -13,8 +13,10 @@
 #include "db_schema/permissions.h"
 #include "db_schema/photos.h"
 #include "db_schema/video_access_permissions.h"
+#include "db_schema/video_chapters.h"
 #include "db_schema/video_share_links.h"
 #include "db_schema/video_sources.h"
+#include "db_schema/video_templates.h"
 #include "db_schema/videos.h"
 #include "sql_util/database_access/db_and_table_operations.h"
 
@@ -61,6 +63,9 @@ const std::vector<std::string_view>& VideoTableCreationOrder() {
         DbSchema::kVideoSourcesTable,
         DbSchema::kVideoAccessPermissionsTable,
         DbSchema::kVideoShareLinksTable,
+        DbSchema::kVideoTemplatesTable,
+        DbSchema::kChapterKindsTable,
+        DbSchema::kVideoChaptersTable,
     };
     return tables;
 }
@@ -71,6 +76,7 @@ void CreateVideoTables(Transaction& transaction, DbSchema::DatabaseInfo database
     }
     DbSchema::CreateVideoSourcesIndexes(transaction);
     DbSchema::CreateVideoShareLinksIndexes(transaction);
+    DbSchema::CreateVideoTemplatesIndexes(transaction);
 }
 
 void PopulateVideoSeedData(Transaction& transaction) {
@@ -82,6 +88,18 @@ void PopulateVideoSeedData(Transaction& transaction) {
     AddRowIfMissing(transaction, DbSchema::kPhotoSupportTables, {
         { DbSchema::kPhotoSupportTablesTableName, DbSchema::kVideosTable },
     }, 1);
+    PopulateChapterKinds(transaction);
+}
+
+void PopulateChapterKinds(Transaction& transaction) {
+    // All or none: a site that renamed or deleted one doesn't get it back.
+    transaction.RunSqlStatement(
+        "INSERT INTO chapter_kinds (name, icon, sort_order) "
+        "SELECT k.name, k.icon, k.sort_order FROM (VALUES "
+        "('Explanation', 'lightbulb', 1), ('Breakdown', 'format_list_numbered', 2), "
+        "('Demo', 'play_circle', 3), ('Practice', 'fitness_center', 4), "
+        "('Q&A', 'help', 5)) AS k (name, icon, sort_order) "
+        "WHERE NOT EXISTS (SELECT 1 FROM chapter_kinds)");
 }
 
 void PopulateVideoAdminMetadata(Transaction& transaction) {

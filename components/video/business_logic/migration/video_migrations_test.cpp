@@ -120,6 +120,46 @@ TEST(VideoMigrationsTest, TwiceOnADatabaseThatHasTheTables) {
     });
 }
 
+// A database that had 0001 before templates and chapters existed.
+TEST(VideoMigrationsTest, TemplatesAndChaptersReachADatabaseThatHasOnlyTheFirst) {
+    TestDatabaseUtil testDb;
+    testDb.RunInTransaction("VideoMigrationsLater", [&](Transaction& transaction) {
+        DropVideoTables(transaction);
+        const std::vector<Migration> migrations = BuildVideoMigrations();
+        ASSERT_EQ(migrations.size(), 3u);
+        EXPECT_EQ(migrations[1].id, "honuware_video/0002_video_templates");
+        EXPECT_EQ(migrations[2].id, "honuware_video/0003_video_chapters");
+        migrations[0].apply(transaction);
+        for (const char* table : { "video_chapters", "chapter_kinds", "video_templates" }) {
+            DbOps::DropTable(transaction, table);
+        }
+
+        migrations[1].apply(transaction);
+        migrations[2].apply(transaction);
+        const DbMeta::MissingSchema missing =
+            DbMeta::FindMissingSchema(transaction, ComposedInfo());
+        EXPECT_TRUE(missing.Empty()) << DbMeta::DescribeMissingSchema(missing);
+        bool hasDefaultIndex = false;
+        for (const auto& index : DbMeta::ListUniqueIndexes(transaction, "video_templates")) {
+            hasDefaultIndex = hasDefaultIndex || index.predicate == "is_default";
+        }
+        EXPECT_TRUE(hasDefaultIndex);
+
+        // A site renames a kind and saves a template; a second run keeps both.
+        transaction.RunSqlStatement("UPDATE chapter_kinds SET name = 'Theory' WHERE name = 'Explanation'");
+        transaction.RunSqlStatement(
+            "INSERT INTO video_templates (name, kind, design) VALUES ('Kept', 'intro', '{}')");
+        const std::string contents =
+            "SELECT string_agg(name, ',' ORDER BY id) || (SELECT string_agg(name, ',') "
+            "FROM video_templates) FROM chapter_kinds";
+        const std::string before = transaction.RunSqlStatementReturningOneValue(contents);
+        EXPECT_EQ(before, "Theory,Breakdown,Demo,Practice,Q&AKept");
+        migrations[1].apply(transaction);
+        migrations[2].apply(transaction);
+        EXPECT_EQ(transaction.RunSqlStatementReturningOneValue(contents), before);
+    });
+}
+
 // Through the runner an app's --migrate uses: recorded once, skipped after.
 TEST(VideoMigrationsTest, TheRunnerAppliesItOnce) {
     TestDatabaseUtil testDb;

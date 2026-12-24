@@ -4,9 +4,11 @@
 #include <gtest/gtest.h>
 
 #include "db_schema/make_framework_tables.h"
+#include "db_schema/make_live_tables.h"
 #include "db_schema/make_video_tables.h"
 #include "db_schema/tenants.h"
 #include "endpoints/register_framework_endpoints.h"
+#include "endpoints/register_live_endpoints.h"
 #include "endpoints/register_video_endpoints.h"
 #include "sql_util/schema/database_info.h"
 #include "test/src/util/global_database_test_support.h"
@@ -28,6 +30,8 @@ int main(int argc, char** argv)
     Endpoints::RegisterFrameworkEndpoints();
     // The opt-in video routes, as an app that uses video adds them.
     Endpoints::RegisterVideoEndpoints();
+    // The opt-in live routes, likewise.
+    Endpoints::RegisterLiveEndpoints();
 
     // Phase 10.2: compose the base name with the compile-time platform token, so
     // a Linux gate and a Windows run of this repo drive different physical
@@ -43,6 +47,7 @@ int main(int argc, char** argv)
     DbSchema::MakeTenantsTable(databaseInfo);
     // The opt-in video component, composed as an app that uses video does.
     DbSchema::MakeVideoTables(databaseInfo);
+    DbSchema::MakeLiveTables(databaseInfo);
 
     if(!GlobalDatabaseTestSupport::Initialize(databaseInfo)) {
         std::cout << "Failed to initialize GlobalDatabaseTestSupport." << std::endl;

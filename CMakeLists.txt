@@ -161,6 +161,8 @@ honuware_add_component(NAME honuware_testing)
 honuware_add_component(NAME honuware_tests)
 honuware_add_component(NAME honuware_video)
 honuware_add_component(NAME honuware_video_tests)
+honuware_add_component(NAME honuware_live)
+honuware_add_component(NAME honuware_live_tests)
 
 # The shared component CMakeLists register their *_test.cpp into
 # ${HONUWARE_TESTS_TARGET}. Set it BEFORE the component add_subdirectory() calls
@@ -173,6 +175,8 @@ set(HONUWARE_TESTS_TARGET honuware_tests)
 # The opt-in video component's tests go to a bag of their own: honuware_tests
 # runs in every app, and an app without the video tables would fail them.
 set(HONUWARE_VIDEO_TESTS_TARGET honuware_video_tests)
+# Likewise the opt-in live component's.
+set(HONUWARE_LIVE_TESTS_TARGET honuware_live_tests)
 
 if(PROJECT_IS_TOP_LEVEL)
     # ===== STANDALONE-ONLY: Conan =========================================
@@ -244,6 +248,7 @@ add_subdirectory(components/scheduler)
 add_subdirectory(components/platform)
 add_subdirectory(components/testing)
 add_subdirectory(components/video)
+add_subdirectory(components/live)
 
 # Two inter-component link edges lived APP-SIDE in knottyyoga (in src/CMakeLists.txt
 # and test/CMakeLists.txt), so they were never in the shared component CMakeLists
@@ -288,6 +293,10 @@ target_link_libraries(honuware_tests PUBLIC honuware_testing honuware_scheduler)
 target_link_libraries(honuware_video PUBLIC honuware_platform)
 target_link_libraries(honuware_video_tests PUBLIC honuware_video honuware_testing)
 
+# The opt-in live sessions sit one layer above the video catalog.
+target_link_libraries(honuware_live PUBLIC honuware_video)
+target_link_libraries(honuware_live_tests PUBLIC honuware_live honuware_testing)
+
 # Property-based tests (Better using Claude for Agentic development, 6d.1):
 # RapidCheck, whose RC_GTEST_PROP turns a property into a Google Test that runs
 # it over generated cases and shrinks a failure to a small one. Both modes: the
@@ -331,7 +340,7 @@ if(PROJECT_IS_TOP_LEVEL)
     if(WIN32)
         set_target_properties(honuware_test_runner PROPERTIES LINK_FLAGS "/PDB:honuware_test_runner.pdb")
     endif()
-    target_link_libraries(honuware_test_runner ${GTEST_LIB} honuware_testing honuware_tests honuware_video_tests)
+    target_link_libraries(honuware_test_runner ${GTEST_LIB} honuware_testing honuware_tests honuware_video_tests honuware_live_tests)
 
     # Copy the CA certificate bundle to the build output for SSL verification (the
     # Square/HTTP clients read it); keeps parity with the app build.
