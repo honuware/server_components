@@ -1,6 +1,7 @@
 #include "endpoints/watch_videos.h"
 
 #include <memory>
+#include <stdexcept>
 #include <string>
 #include <vector>
 
@@ -10,6 +11,7 @@
 #include "business_logic/video/effective_permissions_provider.h"
 #include "business_logic/video/share_link_gate.h"
 #include "business_logic/video/share_link_service.h"
+#include "business_logic/video/watch_routes_gate.h"
 #include "endpoints/register_video_endpoints.h"
 #include "endpoints/video_endpoint_test_support.h"
 #include "sql_util/table_helpers/video_access_permissions.h"
@@ -327,6 +329,122 @@ TEST(VideoEndpointTest, TooManyWrongTokensFromOneAddressAreRefused) {
         EXPECT_EQ(post("wrong", "203.0.113.9"), 429);
         EXPECT_EQ(post(token, "203.0.113.9"), 429);
         EXPECT_EQ(post(token, "203.0.113.10"), 200);
+    });
+}
+
+// ---- closed by the app ----
+
+// An app's gate that goes by a setting of its own, as a studio's hidden videos
+// page does.
+class OpenWhenTheSettingSays : public Video::WatchRoutesGate {
+public:
+    static constexpr const char* kSetting = "test_show_videos_page";
+    bool IsOpen(
+        Transaction& transaction, DatabaseHelper, Secrets::SecretsHelperPtr secrets) const override {
+        return secrets->LookupSecret(transaction, kSetting) == "true";
+    }
+};
+
+class GateThatThrows : public Video::WatchRoutesGate {
+public:
+    bool IsOpen(Transaction&, DatabaseHelper, Secrets::SecretsHelperPtr) const override {
+        throw std::runtime_error("the setting could not be read");
+    }
+};
+
+// Every video here is one its own rule would show.
+TEST(VideoEndpointTest, AnAppCanCloseTheWatchRoutes) {
+    ServerConfigScope scope;
+    TestDatabaseUtil testDb;
+    testDb.RunInTransaction("WatchClosed", [&](Transaction& transaction) {
+        EndpointTestHelper endpointHelper(transaction, testDb);
+        endpointHelper.GetWebApp().SetService<Video::WatchRoutesGate>(
+            std::make_shared<OpenWhenTheSettingSays>());
+        auto show = [&](const char* value) {
+            endpointHelper.GetSecretsHelper()->AddSecretTest(OpenWhenTheSettingSays::kSetting, value);
+        };
+        const int64_t owner = AddPerson(transaction, testDb, "closed-owner@example.com");
+        const int64_t open = AddPlayableVideo(transaction, testDb, owner, "Open to all");
+        const int64_t shared = AddPlayableVideo(transaction, testDb, owner, "Shared", "link");
+        const std::string token = Video::ShareLinkService(testDb.GetDatabaseHelper())
+            .Create(transaction, shared, 0, owner)->token;
+
+        show("true");
+        EXPECT_THAT(ListedTitles(Get(endpointHelper, "/api/videos")), ElementsAre("Open to all"));
+        EXPECT_EQ(Get(endpointHelper, VideoUrl(open)).code, 200);
+        EXPECT_EQ(Post(endpointHelper, "/api/video_by_share", TokenBody(token)).code, 200);
+        const crow::response missing = Get(endpointHelper, VideoUrl(shared + 1000));
+        ASSERT_EQ(missing.code, 404);
+
+        // Closed, with no restart: the same 404 for everything, even a request
+        // that would be a 400.
+        show("false");
+        auto expectNotThere = [&](const crow::response& response, const char* who) {
+            EXPECT_EQ(response.code, 404) << who;
+            EXPECT_EQ(response.body, missing.body) << who;
+            EXPECT_EQ(response.headers.size(), missing.headers.size()) << who;
+        };
+        auto expectClosed = [&](const char* who) {
+            expectNotThere(Get(endpointHelper, "/api/videos"), who);
+            expectNotThere(Get(endpointHelper, "/api/videos?page=0"), who);
+            expectNotThere(Get(endpointHelper, VideoUrl(open)), who);
+            expectNotThere(Get(endpointHelper, VideoUrl(shared + 1000)), who);
+            for (const std::string& body : { TokenBody(token), TokenBody("unknown"), std::string("not json") }) {
+                expectNotThere(Post(endpointHelper, "/api/video_by_share", body), who);
+            }
+        };
+        expectClosed("signed out");
+        endpointHelper.SignInAsNewPerson(transaction, "closed-member@example.com");
+        expectClosed("a member");
+        SignInAsManager(endpointHelper, transaction, "closed-manager@example.com");
+        expectClosed("a manager");
+        // Managing goes on, so a site can add its videos before it shows them.
+        EXPECT_EQ(Get(endpointHelper, "/api/manage_videos").code, 200);
+
+        show("true");
+        EXPECT_EQ(Get(endpointHelper, VideoUrl(open)).code, 200);
+    });
+}
+
+// Whoever opens a good link while the page is hidden isn't guessing.
+TEST(VideoEndpointTest, AClosedShareRouteCountsNoFailure) {
+    ServerConfigScope scope;
+    TestDatabaseUtil testDb;
+    testDb.RunInTransaction("WatchClosedCount", [&](Transaction& transaction) {
+        EndpointTestHelper endpointHelper(transaction, testDb);
+        endpointHelper.GetSecretsHelper()->AddSecretTest(Video::kShareLinkMaxFailuresPerIpSetting, "2");
+        endpointHelper.GetSecretsHelper()->AddSecretTest(OpenWhenTheSettingSays::kSetting, "false");
+        endpointHelper.GetWebApp().SetService<Video::WatchRoutesGate>(
+            std::make_shared<OpenWhenTheSettingSays>());
+        const int64_t owner = AddPerson(transaction, testDb, "closed-count@example.com");
+        const int64_t id = AddPlayableVideo(transaction, testDb, owner, "Shared", "link");
+        const std::string token = Video::ShareLinkService(testDb.GetDatabaseHelper())
+            .Create(transaction, id, 0, owner)->token;
+        auto open = [&]() {
+            return Post(endpointHelper, "/api/video_by_share", TokenBody(token), "203.0.113.20").code;
+        };
+        for (int i = 0; i < 4; ++i) {
+            EXPECT_EQ(open(), 404);
+        }
+        endpointHelper.GetSecretsHelper()->AddSecretTest(OpenWhenTheSettingSays::kSetting, "true");
+        EXPECT_EQ(open(), 200);
+    });
+}
+
+TEST(VideoEndpointTest, AGateThatFailsShowsNoVideo) {
+    ServerConfigScope scope;
+    TestDatabaseUtil testDb;
+    testDb.RunInTransaction("WatchGateFails", [&](Transaction& transaction) {
+        EndpointTestHelper endpointHelper(transaction, testDb);
+        const int64_t owner = AddPerson(transaction, testDb, "gate-fails@example.com");
+        const int64_t id = AddPlayableVideo(transaction, testDb, owner, "Open to all");
+        endpointHelper.GetWebApp().SetService<Video::WatchRoutesGate>(
+            std::make_shared<GateThatThrows>());
+        for (const std::string& url : { std::string("/api/videos"), VideoUrl(id) }) {
+            const crow::response response = Get(endpointHelper, url);
+            EXPECT_EQ(response.code, 500) << url;
+            EXPECT_THAT(response.body, Not(HasSubstr("Open to all"))) << url;
+        }
     });
 }
 

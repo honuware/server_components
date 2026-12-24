@@ -24,6 +24,7 @@ target_sources(honuware_video
     video_service.cpp
     video_template_service.h
     video_template_service.cpp
+    watch_routes_gate.h
 )
 
 target_sources(${HONUWARE_VIDEO_TESTS_TARGET}

@@ -578,6 +578,12 @@ by asking for it. To use it:
 7. **Posters.** A video's poster is its photo in the framework's photo tables
    (table name `videos`). To show posters to visitors, add `videos` to your
    `PublicPhotoTables`, with a rule for which rows are public.
+8. **Closing the watch routes, if the site can hide its videos.** Hiding a page
+   doesn't stop a direct request. Register a `Video::WatchRoutesGate`
+   (`business_logic/video/watch_routes_gate.h`) with `SetService`. While it says
+   closed, `/api/videos`, `/api/video/<id>` and `/api/video_by_share` answer 404 to
+   everyone, and managing videos still works. It doesn't cover posters (step 7's
+   rule does) or live sessions.
 
 Things to know:
 
