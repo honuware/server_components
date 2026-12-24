@@ -45,6 +45,10 @@ public:
         // start of the test. Phase 2.5 of the security review.
         AddSecretTest(kAuthArgon2OpsLimit, "2");
         AddSecretTest(kAuthArgon2MemLimitKb, "65536");
+        // Tests set short passwords, and never reach the internet. A test of the
+        // rules themselves sets the real ones.
+        AddSecretTest(kAuthPasswordMinLength, "1");
+        AddSecretTest(kAuthPasswordCheckLeaked, "false");
     }
     ~SecretsHelperTestImpl() override = default;
 

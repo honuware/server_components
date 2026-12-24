@@ -7,6 +7,7 @@
 
 #include "secrets_at_rest.h"
 #include "secret_keys.h"
+#include "secret_values.h"
 #include "sql_util/database_common.h"
 #include "test/src/util/database_test_helper.h"
 #include "test/src/util/json_value_matcher.h"
@@ -32,6 +33,21 @@ TEST(SecretsHelperTest, ExternalSignInIsOffAndShipsNoCredentials) {
         EXPECT_EQ(secrets->LookupSecretTest(key), "")
             << key << ": a real credential must never be a compiled-in default";
     }
+}
+
+TEST(SecretsHelperTest, ASiteStartsWithTheRealPasswordRulesAndATestWithEasyOnes) {
+    KeyValueTable defaults;
+    Secrets::Values::FillInSecretsString(
+        [&](const std::string& key, const std::string& value) { defaults[key] = value; });
+    EXPECT_EQ(defaults.at(std::string(Secrets::kAuthPasswordMinLength)), "15");
+    EXPECT_EQ(defaults.at(std::string(Secrets::kAuthPasswordCheckLeaked)), "true");
+    EXPECT_EQ(defaults.at(std::string(Secrets::kAuthPasswordRequireMix)), "false");
+
+    auto secrets = Secrets::Test::MakeTestSecretsHelper();
+    EXPECT_EQ(secrets->LookupSecretTest(Secrets::kAuthPasswordMinLength), "1");
+    EXPECT_EQ(secrets->LookupSecretTest(Secrets::kAuthPasswordCheckLeaked), "false")
+        << "no test may reach the internet";
+    EXPECT_EQ(secrets->LookupSecretTest(Secrets::kAuthPasswordRequireMix), "false");
 }
 
 // Helpdesk Phase 2: a new site's assistant is off for everyone and has a

@@ -133,6 +133,18 @@ inline constexpr std::string_view kAuthSessionLastSeenUpdateDurationInMicros = "
 inline constexpr std::string_view kAuthArgon2OpsLimit = "auth_argon2_ops_limit";
 inline constexpr std::string_view kAuthArgon2MemLimitKb = "auth_argon2_mem_limit_kb";
 
+// The rules for a password somebody chooses, a studio's own choice. Read them
+// through Auth::LoadPasswordRules (business_logic/auth/password_policy.h), which
+// says what each may hold and falls back to the default for anything else.
+//
+// The fewest characters: 1 to 128.
+inline constexpr std::string_view kAuthPasswordMinLength = "auth_password_min_length";
+// Refuse passwords known from leaks elsewhere, by asking Pwned Passwords: "true"
+// or "false".
+inline constexpr std::string_view kAuthPasswordCheckLeaked = "auth_password_check_leaked";
+// Ask for an upper-case letter, a number and a symbol: "true" or "false".
+inline constexpr std::string_view kAuthPasswordRequireMix = "auth_password_require_mix";
+
 // Phase 5 of the security review: rate-limit / brute-force defense.
 // All counts are "failures within the window"; successes don't count.
 // Login bucket — per-email and per-IP independently. Also the limits on a
