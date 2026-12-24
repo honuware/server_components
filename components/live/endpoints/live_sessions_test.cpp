@@ -1,4 +1,6 @@
+#include <memory>
 #include <set>
+#include <stdexcept>
 #include <string>
 #include <utility>
 #include <vector>
@@ -6,6 +8,7 @@
 #include <gmock/gmock.h>
 #include <gtest/gtest.h>
 
+#include "business_logic/live/watch_routes_gate.h"
 #include "endpoints/live_endpoint_test_support.h"
 #include "sql_util/table_helpers/live_table_test_support.h"
 #include "sql_util/table_helpers/video_sources.h"
@@ -177,6 +180,83 @@ TEST(LiveSessionEndpointTest, PlaysTheBroadcastAndThenTheRecording) {
         transaction.RunSqlStatement("DELETE FROM videos");
         EXPECT_EQ(get().code, 200);
         EXPECT_EQ(Parse(get())["playback"]["kind"].Get<std::string>(), "none");
+    });
+}
+
+}  // namespace
+
+// ---- closed by the app ----
+
+namespace {
+
+class GateThatThrows : public Live::WatchRoutesGate {
+public:
+    bool IsOpen(Transaction&, DatabaseHelper, Secrets::SecretsHelperPtr) const override {
+        throw std::runtime_error("the setting could not be read");
+    }
+};
+
+// The session here is one its own rule would show to anybody.
+TEST(LiveSessionEndpointTest, AnAppCanCloseTheSessionsToEveryone) {
+    ServerConfigScope serverConfig;
+    TestDatabaseUtil testDb;
+    testDb.RunInTransaction("LiveSessionsClosed", [&](Transaction& transaction) {
+        EndpointTestHelper endpointHelper(transaction, testDb);
+        const int64_t id = AddSession(transaction, testDb, "Open to all", "live", "public");
+        const std::string one = "/api/live_session/" + std::to_string(id);
+
+        SetLivePageShown(endpointHelper, true);
+        const crow::response listed = Get(endpointHelper, "/api/live_sessions");
+        EXPECT_EQ(listed.code, 200);
+        EXPECT_THAT(listed.body, HasSubstr("Open to all"));
+        const crow::response shown = Get(endpointHelper, one);
+        EXPECT_EQ(shown.code, 200);
+        EXPECT_THAT(shown.body, HasSubstr(kBroadcast));
+        const crow::response missing = Get(endpointHelper, "/api/live_session/999999999");
+        ASSERT_EQ(missing.code, 404);
+
+        // Closed, with no restart: the answer a session that doesn't exist gets.
+        SetLivePageShown(endpointHelper, false);
+        const auto expectClosed = [&](const char* who) {
+            for (const std::string& url :
+                 { std::string("/api/live_sessions"), one, std::string("/api/live_session/999999999") }) {
+                const crow::response response = Get(endpointHelper, url);
+                EXPECT_EQ(response.code, 404) << who << " " << url;
+                EXPECT_EQ(response.body, missing.body) << who << " " << url;
+            }
+        };
+        expectClosed("signed out");
+        SignInAsMember(endpointHelper, transaction, "closed-member@example.com");
+        expectClosed("a member");
+        SignInAsHost(endpointHelper, transaction, "closed-host@example.com");
+        expectClosed("a host");
+
+        // Running the sessions goes on, so a site can schedule before it shows them.
+        const crow::response managed = Get(endpointHelper, "/api/manage_live_sessions");
+        EXPECT_EQ(managed.code, 200);
+        EXPECT_THAT(managed.body, HasSubstr("Open to all"));
+        EXPECT_EQ(Post(endpointHelper, "/api/live_session_create", kGoodSession).code, 200);
+        EXPECT_EQ(Post(endpointHelper, "/api/live_session_end", IdBody("id", id)).code, 200);
+
+        SetLivePageShown(endpointHelper, true);
+        EXPECT_EQ(Get(endpointHelper, one).code, 200);
+    });
+}
+
+TEST(LiveSessionEndpointTest, AGateThatFailsShowsNoSession) {
+    ServerConfigScope serverConfig;
+    TestDatabaseUtil testDb;
+    testDb.RunInTransaction("LiveSessionsGateFails", [&](Transaction& transaction) {
+        EndpointTestHelper endpointHelper(transaction, testDb);
+        const int64_t id = AddSession(transaction, testDb, "Open to all", "live", "public");
+        endpointHelper.GetWebApp().SetService<Live::WatchRoutesGate>(
+            std::make_shared<GateThatThrows>());
+        for (const std::string& url :
+             { std::string("/api/live_sessions"), "/api/live_session/" + std::to_string(id) }) {
+            const crow::response response = Get(endpointHelper, url);
+            EXPECT_EQ(response.code, 500) << url;
+            EXPECT_THAT(response.body, Not(HasSubstr("Open to all"))) << url;
+        }
     });
 }
 

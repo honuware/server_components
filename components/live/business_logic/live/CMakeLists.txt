@@ -16,6 +16,7 @@ target_sources(honuware_live
     participation_service.cpp
     relay_credentials.h
     relay_credentials.cpp
+    watch_routes_gate.h
 )
 
 target_sources(${HONUWARE_LIVE_TESTS_TARGET}

@@ -8,6 +8,7 @@
 
 #include <crow.h>
 
+#include "business_logic/live/watch_routes_gate.h"
 #include "endpoints/endpoint_test_helper.h"
 #include "test/src/util/database_test_helper.h"
 #include "util/json_value.h"
@@ -72,5 +73,20 @@ SignedIn SignInAsHost(
 
 void SignInAgain(EndpointTestHelper& endpointHelper, const SignedIn& person);
 void SignOut(EndpointTestHelper& endpointHelper);
+
+// An app's gate that goes by a setting of its own, as a studio's hidden live page
+// does: open only while the site's kSetting is "true".
+class OpenWhenTheSettingSays : public Live::WatchRoutesGate {
+public:
+    static constexpr const char* kSetting = "test_show_live_page";
+    bool IsOpen(
+        Transaction& transaction, DatabaseHelper, Secrets::SecretsHelperPtr secrets) const override {
+        return secrets->LookupSecret(transaction, kSetting) == "true";
+    }
+};
+
+// Registers that gate with the test's app and sets its setting: SetLivePageShown
+// again changes it, as a saved setting would, with no restart.
+void SetLivePageShown(EndpointTestHelper& endpointHelper, bool shown);
 
 }  // namespace LiveTest

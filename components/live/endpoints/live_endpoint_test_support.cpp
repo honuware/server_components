@@ -1,9 +1,12 @@
 #include "endpoints/live_endpoint_test_support.h"
 
+#include <memory>
+
 #include "business_logic/auth/cookie_manager_test_util.h"
 #include "business_logic/auth/server_config.h"
 #include "endpoints/csrf_guard.h"
 #include "endpoints/live_signals.h"
+#include "util/secrets/secrets_helper_test_util.h"
 #include "util/thread_pool.h"
 
 namespace LiveTest {
@@ -110,6 +113,15 @@ void SignInAgain(EndpointTestHelper& endpointHelper, const SignedIn& person) {
 
 void SignOut(EndpointTestHelper& endpointHelper) {
     endpointHelper.GetCookieManagerTest()->ClearCookies();
+}
+
+void SetLivePageShown(EndpointTestHelper& endpointHelper, bool shown) {
+    if (!endpointHelper.GetWebApp().GetService<Live::WatchRoutesGate>()) {
+        endpointHelper.GetWebApp().SetService<Live::WatchRoutesGate>(
+            std::make_shared<OpenWhenTheSettingSays>());
+    }
+    endpointHelper.GetSecretsHelper()->AddSecretTest(
+        OpenWhenTheSettingSays::kSetting, shown ? "true" : "false");
 }
 
 }  // namespace LiveTest

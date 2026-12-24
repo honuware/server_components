@@ -36,6 +36,10 @@
 //     404 for a key that doesn't work, or stopped working when its guest left or the
 //     session ended; 429 for too many made-up keys from one address. They read no
 //     session, so they need no CSRF token.
+//
+// None of these asks the app's Live::WatchRoutesGate. The mailbox is only for a guest
+// the host has invited and for the host; with the sessions closed nobody new is
+// invited through the viewer's routes, and the host ends what is going on.
 namespace Endpoints {
 
 inline constexpr const char* kGuestViewKeyHeader = "X-Guest-View-Key";

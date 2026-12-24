@@ -20,6 +20,11 @@
 //   POST /api/live_stage_leave {session_id} -> the participation.
 //     Cancelling and leaving do the same thing, and are harmless when it's over
 //     already. 404 for somebody who never asked.
+// While the app's Live::WatchRoutesGate says the site's sessions are closed, the GET,
+// the join request and entering the stage answer 404 to everyone, signed in or not,
+// whatever was sent: nobody starts or goes on joining a session that can't be watched.
+// Cancelling and leaving still work, so nobody is kept on camera, and so do the
+// host's routes below, who can send anyone back.
 //
 // For the host (401 signed out, 403 without manage_videos or being an admin):
 //   GET /api/live_participants/{session_id}

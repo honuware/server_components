@@ -631,6 +631,17 @@ do all that [Video](#video) asks, and then:
    addresses, before they are 10 minutes old. Without it, what a guest leaves behind by
    just closing the page stays until somebody next uses the mailbox.
 
+7. **Closing the sessions, if the site can hide its live page.** Hiding a page
+   doesn't stop a direct request. Register a `Live::WatchRoutesGate`
+   (`business_logic/live/watch_routes_gate.h`) with `SetService`. While it says
+   closed, `/api/live_sessions`, `/api/live_session/<id>`,
+   `/api/live_participation/<id>`, `/api/live_join_request` and
+   `/api/live_stage_enter` answer 404 to everyone. Running the sessions still works,
+   and so do `/api/live_join_cancel` and `/api/live_stage_leave`, so a guest can
+   always get off camera. It doesn't cover the mailbox, which only an invited guest
+   and the host can use, or the videos' watch routes: `Video::WatchRoutesGate` is a
+   gate of its own.
+
 Everything a site can set is an optional `config_secrets` row, read at each request
 (`business_logic/live/live_settings.h`):
 
