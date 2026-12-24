@@ -17,6 +17,17 @@ namespace Endpoints {
 //     video whole: a description, length or permission list left out is cleared.
 //     Both answer 400 naming the field when something is wrong
 //     (Video::VideoService has the rules).
+//     Both also take how the video is filed: instructor_person_ids (people the
+//     app's Video::VideoInstructorSource offers, or ones the video already
+//     has), category_id (null for none) and tag_names (a tag that doesn't exist
+//     is made). Unlike the fields above, one that is left out is left alone: the
+//     creator app publishes through these routes and doesn't know them.
+//     /api/manage_videos gives them back as /api/videos does.
+//     video_update is also open to an instructor of the video, who has no
+//     manage_videos: they may change its title, description, category and tags.
+//     Its status, visibility, permission_ids, source_url, duration_ms and
+//     instructor_person_ids are refused with a 403 when they differ from what
+//     the video has, and kept when left out. Anyone else gets the 403 above.
 //   POST /api/video_delete {id} -> {id}
 //
 //   POST /api/video_share_link_create {video_id, expires_in_days} -> {id, token}

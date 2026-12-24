@@ -58,9 +58,10 @@ bool VideoWatchService::SaveProgress(
     const std::string& stored = rows[0].at("duration_ms");
     const int64_t durationMs = !stored.empty() ? std::stoll(stored) : reportedDurationMs.value_or(0);
     const int64_t position = std::max<int64_t>(positionMs, 0);
-    // Divided rather than multiplied, so no length overflows.
-    const bool finishes = durationMs > 0 && position >= durationMs / 100 * kFinishedPercent
-        && position * 1.0 >= durationMs * (kFinishedPercent / 100.0);
+    // In floating point, so no length overflows.
+    const bool finishes = durationMs > 0
+        && static_cast<double>(position) * 100.0
+            >= static_cast<double>(durationMs) * static_cast<double>(kFinishedPercent);
     TableHelpers::VideoWatches(databaseHelper_)
         .SaveProgress(transaction, *viewer_.viewerPersonId, videoId, position, finishes);
     return true;

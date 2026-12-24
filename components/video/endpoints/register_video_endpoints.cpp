@@ -1,8 +1,11 @@
 #include "endpoints/register_video_endpoints.h"
 
 #include "endpoints/chapters.h"
+#include "endpoints/manage_video_library.h"
 #include "endpoints/manage_videos.h"
 #include "endpoints/security_headers.h"
+#include "endpoints/video_library.h"
+#include "endpoints/video_saved.h"
 #include "endpoints/video_templates.h"
 #include "endpoints/watch_videos.h"
 #include "endpoints/web_app.h"
@@ -28,6 +31,9 @@ void RegisterVideoEndpoints() {
     RegisterManageVideosRoutes();
     RegisterVideoTemplateRoutes();
     RegisterChapterRoutes();
+    RegisterVideoLibraryRoutes();
+    RegisterVideoSavedRoutes();
+    RegisterManageVideoLibraryRoutes();
     static VideoFilePolicy videoFilePolicy;
 }
 

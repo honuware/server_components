@@ -12,7 +12,6 @@
 #include "business_logic/video/share_link_service.h"
 #include "business_logic/video/video_access_policy.h"
 #include "business_logic/video/video_service.h"
-#include "business_logic/video/watch_routes_gate.h"
 #include "endpoints/chapters.h"
 #include "endpoints/csrf_guard.h"
 #include "endpoints/video_endpoint_helper.h"
@@ -57,10 +56,19 @@ Json::Value TextOrNull(const std::string& text) {
 
 // The whole body for one video, which its page and a share link both get.
 Json::Value WatchJson(
-    EndpointAuthHelper& helper, Transaction& transaction, const Video::VideoRecord& video) {
+    EndpointAuthHelper& helper, Transaction& transaction, const Video::VideoRecord& video,
+    const Video::VideoViewer& viewer) {
     const Video::PlaybackDescriptor playback =
         Video::PlaybackResolver(helper.GetDatabaseHelper()).ResolveVideo(transaction, video.id);
     Json::JsonObject body = VideoJson(video, PosterPhotoIds(transaction, { video.id }));
+    // Whose saving and watching: the session's own, and nobody's for a route
+    // that doesn't read one (a share link's).
+    const std::optional<int64_t> viewerPersonId = viewer.personId;
+    AddDetailsJson(
+        body, video,
+        Video::LoadVideoDetails(transaction, helper.GetDatabaseHelper(), { video.id },
+            viewerPersonId)[video.id],
+        viewerPersonId.has_value());
     body["playback"] = Json::Value(Json::JsonObject{
         { "kind", Json::Value(playback.kind) },
         { "youtube_id", TextOrNull(playback.youtubeId) },
@@ -92,16 +100,10 @@ Json::Value ListVideos(
         *page, *pageSize, &total);
 
     std::vector<Video::VideoRecord> videos;
-    std::vector<int64_t> ids;
     for (const KeyValueTable& row : rows) {
         videos.push_back(Video::VideoFromKeyValueTable(row));
-        ids.push_back(videos.back().id);
     }
-    const std::map<int64_t, int64_t> posters = PosterPhotoIds(transaction, ids);
-    Json::JsonArray items;
-    for (const Video::VideoRecord& video : videos) {
-        items.push_back(Json::Value(VideoJson(video, posters)));
-    }
+    Json::JsonArray items = VideosJson(transaction, helper.GetDatabaseHelper(), videos, viewer);
     return Json::Value(Json::JsonObject{
         { "items", Json::Value(std::move(items)) },
         { "total", Json::Value(total) },
@@ -112,12 +114,12 @@ Json::Value GetVideo(
     EndpointAuthHelper& helper, Transaction& transaction, crow::response& resp, int64_t videoId) {
     const std::optional<Video::VideoRecord> video =
         Video::VideoService(helper.GetDatabaseHelper()).Load(transaction, videoId);
-    if (!video.has_value()
-        || !Video::VideoAccessPolicy::CanView(CurrentViewer(helper, transaction), *video)) {
+    const Video::VideoViewer viewer = CurrentViewer(helper, transaction);
+    if (!video.has_value() || !Video::VideoAccessPolicy::CanView(viewer, *video)) {
         resp = VideoNotFound();
         return {};
     }
-    return WatchJson(helper, transaction, *video);
+    return WatchJson(helper, transaction, *video, viewer);
 }
 
 Json::Value GetVideoByShare(
@@ -142,7 +144,8 @@ Json::Value GetVideoByShare(
     const std::optional<Video::VideoRecord> video =
         Video::ShareLinkService(databaseHelper).FindVideo(transaction, token->Get<std::string>());
     if (video.has_value()) {
-        return WatchJson(helper, transaction, *video);
+        // No viewer: this route reads no session.
+        return WatchJson(helper, transaction, *video, {});
     }
     resp = VideoNotFound();
     // Recorded after the answer, and last: nothing here may use the database
@@ -158,22 +161,6 @@ Json::Value GetVideoByShare(
             }
         });
     return {};
-}
-
-// The handler, asked only while the app has the watch routes open. Closed, the
-// request isn't looked at: nothing it holds changes the answer.
-Handler WhenOpen(Handler handler) {
-    return [handler = std::move(handler)](
-               EndpointAuthHelper& helper, Transaction& transaction,
-               const crow::request& req, crow::response& resp) -> Json::Value {
-        const auto gate = helper.GetService<Video::WatchRoutesGate>();
-        if (gate
-            && !gate->IsOpen(transaction, helper.GetDatabaseHelper(), helper.GetSecretsHelper())) {
-            resp = VideoNotFound();
-            return {};
-        }
-        return handler(helper, transaction, req, resp);
-    };
 }
 
 class WatchVideosRouting : public RoutingBase {

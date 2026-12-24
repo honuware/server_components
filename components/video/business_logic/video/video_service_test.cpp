@@ -229,6 +229,152 @@ TEST(VideoServiceTest, UpdateReplacesEverythingButTheOwner) {
     });
 }
 
+// Who the app says can teach.
+class TheseCanTeach : public VideoInstructorSource {
+public:
+    explicit TheseCanTeach(std::vector<int64_t> ids) : ids_(std::move(ids)) {}
+    std::vector<int64_t> GetInstructorPersonIds(Transaction&, DatabaseHelper) const override {
+        return ids_;
+    }
+
+private:
+    std::vector<int64_t> ids_;
+};
+
+std::string Filing(Transaction& transaction, int64_t videoId) {
+    return transaction.RunSqlStatementReturningOneValue(
+        "SELECT COALESCE((SELECT string_agg(person_id::text, ',' ORDER BY sort_order) "
+        "FROM video_instructors WHERE video_id = v.id), '') || '|' "
+        "|| COALESCE((SELECT name::text FROM video_categories WHERE id = v.category_id), '') || '|' "
+        "|| COALESCE((SELECT string_agg(t.name::text, ',' ORDER BY t.name) "
+        "FROM video_tag_assignments a JOIN video_tags t ON t.id = a.tag_id "
+        "WHERE a.video_id = v.id), '') FROM videos v WHERE v.id = $1::bigint",
+        std::to_string(videoId));
+}
+
+// The creator app publishes through the same saves and doesn't know these
+// fields: one that's left out is left alone.
+TEST(VideoServiceTest, ASaveThatLeavesOutTheFilingChangesNoneOfIt) {
+    TestDatabaseUtil testDb;
+    testDb.RunInTransaction("ServiceFiling", [&](Transaction& transaction) {
+        const int64_t owner = VideoTest::AddPerson(transaction, testDb, "filing-owner@example.com");
+        const int64_t jenn = VideoTest::AddPerson(transaction, testDb, "filing-jenn@example.com");
+        const int64_t pj = VideoTest::AddPerson(transaction, testDb, "filing-pj@example.com");
+        const int64_t rope = VideoTest::AddCategory(transaction, testDb, "Rope");
+        const TheseCanTeach source({ jenn, pj });
+        VideoService service(testDb.GetDatabaseHelper(), &source);
+
+        VideoInput input = GoodInput();
+        input.instructorPersonIds = std::vector<int64_t>{ pj, jenn };
+        input.setsCategory = true;
+        input.categoryId = rope;
+        input.tagNames = std::vector<std::string>{ " Handstand ", "rope", "HANDSTAND" };
+        const SaveVideoResult created = service.Create(transaction, input, owner);
+        ASSERT_EQ(created.outcome, Outcome::Saved) << created.message;
+        const std::string filed =
+            std::to_string(pj) + "," + std::to_string(jenn) + "|Rope|Handstand,rope";
+        EXPECT_EQ(Filing(transaction, created.id), filed);
+
+        // The older fields are replaced whole; these aren't touched.
+        VideoInput plain = GoodInput();
+        plain.title = "Renamed";
+        ASSERT_EQ(service.Update(transaction, created.id, plain).outcome, Outcome::Saved);
+        EXPECT_EQ(service.Load(transaction, created.id)->title, "Renamed");
+        EXPECT_EQ(Filing(transaction, created.id), filed);
+        EXPECT_EQ(service.Load(transaction, created.id)->categoryId, rope);
+        // One named alone changes alone.
+        VideoInput tagsOnly = GoodInput();
+        tagsOnly.tagNames = std::vector<std::string>{ "Rope", "Silks" };
+        ASSERT_EQ(service.Update(transaction, created.id, tagsOnly).outcome, Outcome::Saved);
+        EXPECT_EQ(Filing(transaction, created.id),
+            std::to_string(pj) + "," + std::to_string(jenn) + "|Rope|rope,Silks");
+        // Named and empty clears.
+        VideoInput cleared = GoodInput();
+        cleared.instructorPersonIds = std::vector<int64_t>{};
+        cleared.setsCategory = true;
+        cleared.tagNames = std::vector<std::string>{};
+        ASSERT_EQ(service.Update(transaction, created.id, cleared).outcome, Outcome::Saved);
+        EXPECT_EQ(Filing(transaction, created.id), "||");
+        EXPECT_FALSE(service.Load(transaction, created.id)->categoryId.has_value());
+
+        // A video made without them has none.
+        const SaveVideoResult bare = service.Create(transaction, GoodInput(), owner);
+        EXPECT_EQ(Filing(transaction, bare.id), "||");
+    });
+}
+
+TEST(VideoServiceTest, FilingIsCheckedAndNothingIsSavedWhenItIsWrong) {
+    TestDatabaseUtil testDb;
+    testDb.RunInTransaction("ServiceFilingRules", [&](Transaction& transaction) {
+        const int64_t owner = VideoTest::AddPerson(transaction, testDb, "rules-owner@example.com");
+        const int64_t jenn = VideoTest::AddPerson(transaction, testDb, "rules-jenn@example.com");
+        const int64_t pj = VideoTest::AddPerson(transaction, testDb, "rules-pj@example.com");
+        const TheseCanTeach source({ jenn });
+        VideoService service(testDb.GetDatabaseHelper(), &source);
+        const auto fieldOf = [&](const VideoInput& input) {
+            const SaveVideoResult result = service.Create(transaction, input, owner);
+            EXPECT_EQ(result.outcome, Outcome::Invalid);
+            return result.field;
+        };
+
+        VideoInput input = GoodInput();
+        input.instructorPersonIds = std::vector<int64_t>{ jenn, pj };
+        EXPECT_EQ(fieldOf(input), "instructor_person_ids");
+        input = GoodInput();
+        input.setsCategory = true;
+        input.categoryId = 999999;
+        EXPECT_EQ(fieldOf(input), "category_id");
+        for (const std::vector<std::string>& names : std::vector<std::vector<std::string>>{
+                 { "Fine", "  " }, { std::string(51, 'a') }, { "Two\nlines\n" },
+                 std::vector<std::string>(31, "Same") }) {
+            input = GoodInput();
+            input.tagNames = names;
+            EXPECT_EQ(fieldOf(input), "tag_names") << names[0];
+        }
+        EXPECT_EQ(transaction.RunSqlStatementReturningOneValue(
+            "SELECT (SELECT count(*) FROM videos) + (SELECT count(*) FROM video_tags)"), "0");
+
+        // With no source, nobody can be added, and a video keeps who it has.
+        input = GoodInput();
+        input.instructorPersonIds = std::vector<int64_t>{ jenn };
+        const int64_t id = service.Create(transaction, input, owner).id;
+        VideoService withoutSource(testDb.GetDatabaseHelper());
+        EXPECT_EQ(withoutSource.Update(transaction, id, input).outcome, Outcome::Saved);
+        input.instructorPersonIds = std::vector<int64_t>{ jenn, pj };
+        EXPECT_EQ(withoutSource.Update(transaction, id, input).field, "instructor_person_ids");
+        EXPECT_EQ(Filing(transaction, id), std::to_string(jenn) + "||");
+    });
+}
+
+// added_at is when the video first went on the site.
+TEST(VideoServiceTest, AddedAtIsSetWhenAVideoIsFirstReadyAndNeverAgain) {
+    TestDatabaseUtil testDb;
+    testDb.RunInTransaction("ServiceAddedAt", [&](Transaction& transaction) {
+        VideoService service(testDb.GetDatabaseHelper());
+        const int64_t owner = VideoTest::AddPerson(transaction, testDb, "added-owner@example.com");
+        VideoInput input = GoodInput();
+        input.status = "draft";
+        const int64_t id = service.Create(transaction, input, owner).id;
+        // A draft has none.
+        EXPECT_FALSE(service.Load(transaction, id)->addedAtUs.has_value());
+
+        input.status = "ready";
+        ASSERT_EQ(service.Update(transaction, id, input).outcome, Outcome::Saved);
+        const std::optional<int64_t> addedAt = service.Load(transaction, id)->addedAtUs;
+        ASSERT_TRUE(addedAt.has_value());
+        // Taking it off and putting it back doesn't change it.
+        transaction.RunSqlStatement("UPDATE videos SET added_at = added_at - 1000");
+        for (const char* status : { "archived", "ready", "draft", "ready" }) {
+            input.status = status;
+            ASSERT_EQ(service.Update(transaction, id, input).outcome, Outcome::Saved);
+            EXPECT_EQ(service.Load(transaction, id)->addedAtUs, *addedAt - 1000) << status;
+        }
+        // One made ready at once has it from the start.
+        const int64_t ready = service.Create(transaction, GoodInput(), owner).id;
+        EXPECT_TRUE(service.Load(transaction, ready)->addedAtUs.has_value());
+    });
+}
+
 TEST(VideoServiceTest, ANewAddressBecomesThePrimarySource) {
     TestDatabaseUtil testDb;
     testDb.RunInTransaction("ServiceSource", [&](Transaction& transaction) {

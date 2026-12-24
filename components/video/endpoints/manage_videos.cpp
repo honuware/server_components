@@ -1,7 +1,9 @@
 #include "endpoints/manage_videos.h"
 
+#include <exception>
 #include <map>
 #include <optional>
+#include <set>
 #include <string>
 #include <utility>
 #include <vector>
@@ -9,14 +11,18 @@
 #include "business_logic/auth/session.h"
 #include "business_logic/video/playback_resolver.h"
 #include "business_logic/video/share_link_service.h"
+#include "business_logic/video/video_instructor_source.h"
 #include "business_logic/video/video_service.h"
 #include "db_schema/permissions.h"
 #include "endpoints/video_endpoint_helper.h"
 #include "endpoints/web_app.h"
+#include "endpoints/request_fields.h"
 #include "sql_util/table_helpers/video_access_permissions.h"
+#include "sql_util/table_helpers/video_instructors.h"
 #include "sql_util/table_helpers/video_sources.h"
 #include "sql_util/table_helpers/videos.h"
 #include "util/error_response.h"
+#include "util/video_address.h"
 
 namespace Endpoints {
 
@@ -95,8 +101,63 @@ std::optional<Video::VideoInput> ReadVideo(const Json::Value& body, crow::respon
             return std::nullopt;
         }
     }
+    // How it's filed. Each is left alone when the save doesn't name it.
+    if (!OptionalIdList(body, "instructor_person_ids", input.instructorPersonIds, resp)) {
+        return std::nullopt;
+    }
+    if (body.HasChild("category_id", &field)) {
+        // Null takes the video out of its category.
+        input.setsCategory = true;
+        if (!field->IsNull()) {
+            input.categoryId = ReadNumber(body, "category_id");
+            if (!input.categoryId.has_value() || *input.categoryId < 1) {
+                resp = ErrorResponse::ValidationError(
+                    "category_id must be a category's ID or null", "category_id");
+                return std::nullopt;
+            }
+        }
+    }
+    if (body.HasChild("tag_names", &field) && !field->IsNull()) {
+        std::vector<std::string> names;
+        bool isNameList = field->IsArray();
+        if (isNameList) {
+            for (const Json::Value& name : field->GetArray()) {
+                if (!name.Is<std::string>()) {
+                    isNameList = false;
+                    break;
+                }
+                names.push_back(name.Get<std::string>());
+            }
+        }
+        if (!isNameList) {
+            resp = ErrorResponse::ValidationError("tag_names must be a list of names", "tag_names");
+            return std::nullopt;
+        }
+        input.tagNames = std::move(names);
+    }
     return input;
 }
+
+// The service, with the app's say on who can be an instructor.
+Video::SaveVideoResult SaveVideo(
+    EndpointAuthHelper& helper, Transaction& transaction,
+    const Video::VideoInput& input, std::optional<int64_t> videoId) {
+    const auto instructors = helper.GetService<Video::VideoInstructorSource>();
+    Video::VideoService service(helper.GetDatabaseHelper(), instructors.get());
+    return videoId.has_value()
+        ? service.Update(transaction, *videoId, input)
+        : service.Create(transaction, input, helper.GetSession().GetPersonId());
+}
+
+// An instructor's save of a video they're in. They may change its title,
+// description, category and tags. Who can watch, the address, the status, the
+// length and the instructors are a manager's: one of those is refused with a 403
+// when it differs from what the video has, and kept as it is when it's left
+// out, so a form that sends the whole video back works and changes nothing it
+// shouldn't.
+Json::Value UpdateAsInstructor(
+    EndpointAuthHelper& helper, Transaction& transaction, const Json::Value& body,
+    int64_t videoId, const Video::VideoRecord& current, crow::response& resp);
 
 // The answer to a create or update.
 Json::Value SavedJson(const Video::SaveVideoResult& result, crow::response& resp) {
@@ -142,9 +203,13 @@ Json::Value ListAllVideos(
             Json::Value(static_cast<int64_t>(std::stoll(row.at("permission_id")))));
     }
 
+    const Video::VideoViewer viewer = CurrentViewer(helper, transaction);
+    std::map<int64_t, Video::VideoDetails> details =
+        Video::LoadVideoDetails(transaction, databaseHelper, ids, viewer.personId);
     Json::JsonArray items;
     for (const Video::VideoRecord& video : videos) {
         Json::JsonObject item = VideoJson(video, posters);
+        AddDetailsJson(item, video, details[video.id], true);
         item["status"] = Json::Value(video.status);
         item["source_url"] = Json::Value(addresses[video.id]);
         item["permission_ids"] = Json::Value(permissionIds[video.id]);
@@ -169,17 +234,109 @@ Json::Value CreateVideo(
     if (!input.has_value()) {
         return {};
     }
-    return SavedJson(
-        Video::VideoService(helper.GetDatabaseHelper())
-            .Create(transaction, *input, helper.GetSession().GetPersonId()),
-        resp);
+    return SavedJson(SaveVideo(helper, transaction, *input, std::nullopt), resp);
+}
+
+Json::Value UpdateAsInstructor(
+    EndpointAuthHelper& helper, Transaction& transaction, const Json::Value& body,
+    int64_t videoId, const Video::VideoRecord& current, crow::response& resp) {
+    std::optional<Video::VideoInput> input = ReadVideo(body, resp);
+    if (!input.has_value()) {
+        return {};
+    }
+    const DatabaseHelper databaseHelper = helper.GetDatabaseHelper();
+    Video::VideoSourceRecord primary;
+    for (const KeyValueTable& row :
+         TableHelpers::VideoSources(databaseHelper).ListForVideo(transaction, videoId)) {
+        const Video::VideoSourceRecord source = Video::VideoSourceFromKeyValueTable(row);
+        if (source.isPrimary) {
+            primary = source;
+        }
+    }
+    const auto refuse = [&](const char* field) {
+        resp = ErrorResponse::NotAuthorized(
+            std::string("Only someone who manages videos can change ") + field + ".");
+        return Json::Value();
+    };
+    const auto given = [&](const char* name) {
+        const Json::Value* field = nullptr;
+        return body.HasChild(name, &field);
+    };
+
+    if (!given("status")) {
+        input->status = current.status;
+    } else if (input->status != current.status) {
+        return refuse("status");
+    }
+    if (!given("visibility")) {
+        input->visibility = current.visibility;
+    } else if (input->visibility != current.visibility) {
+        return refuse("visibility");
+    }
+    if (!given("permission_ids")) {
+        input->permissionIds = current.permissionIds;
+    } else if (std::set<int64_t>(input->permissionIds.begin(), input->permissionIds.end())
+        != std::set<int64_t>(current.permissionIds.begin(), current.permissionIds.end())) {
+        return refuse("permission_ids");
+    }
+    if (!given("duration_ms")) {
+        input->durationMs = current.durationMs;
+    } else if (input->durationMs != current.durationMs) {
+        return refuse("duration_ms");
+    }
+    if (!given("source_url")) {
+        input->sourceUrl = Video::PlaybackResolver::SourceAddress(primary);
+    } else {
+        // Compared as the addresses they are, so the same video pasted in
+        // another of YouTube's forms isn't a change.
+        const Util::VideoAddress address = Util::ParseVideoAddress(input->sourceUrl);
+        const bool isYouTube = address.kind == Util::VideoAddress::Kind::YouTube;
+        const bool same = address.kind != Util::VideoAddress::Kind::Invalid
+            && primary.provider == (isYouTube ? "youtube" : "file")
+            && primary.externalRef == (isYouTube ? address.youtubeId : address.url);
+        if (!same) {
+            return refuse("source_url");
+        }
+    }
+    if (input->instructorPersonIds.has_value()
+        && *input->instructorPersonIds
+            != TableHelpers::VideoInstructors(databaseHelper).ListPersonIds(transaction, videoId)) {
+        return refuse("instructor_person_ids");
+    }
+    input->instructorPersonIds.reset();
+    return SavedJson(SaveVideo(helper, transaction, *input, videoId), resp);
 }
 
 Json::Value UpdateVideo(
     EndpointAuthHelper& helper, Transaction& transaction,
     const crow::request& req, crow::response& resp) {
-    if (!RequireManager(helper, transaction, resp)) {
+    const Video::VideoViewer viewer = CurrentViewer(helper, transaction);
+    if (!viewer.personId.has_value()) {
+        resp = ErrorResponse::NotAuthenticated("Login required");
         return {};
+    }
+    if (!viewer.ManagesVideos()) {
+        // Anything that isn't a save of a video they teach gets the answer
+        // everyone without the permission gets, whether or not the video exists.
+        Json::Value body;
+        try {
+            body = Json::Value::FromText(req.body);
+        } catch (const std::exception&) {
+        }
+        const std::optional<int64_t> id =
+            body.HasChildren() ? ReadNumber(body, "id") : std::nullopt;
+        std::optional<Video::VideoRecord> current;
+        if (id.has_value()
+            && TableHelpers::VideoInstructors(helper.GetDatabaseHelper())
+                   .IsInstructor(transaction, *id, *viewer.personId)) {
+            current = Video::VideoService(helper.GetDatabaseHelper()).Load(transaction, *id);
+        }
+        if (!current.has_value()) {
+            resp = ErrorResponse::NotAuthorized(
+                "Managing videos needs a permission you don't have.");
+            return {};
+        }
+        return UpdateAsInstructor(helper, transaction, body, *id, *current, resp);
     }
     const std::optional<Json::Value> body = ReadBody(req, resp);
     if (!body.has_value()) {
@@ -193,8 +350,7 @@ Json::Value UpdateVideo(
     if (!input.has_value()) {
         return {};
     }
-    return SavedJson(
-        Video::VideoService(helper.GetDatabaseHelper()).Update(transaction, *id, *input), resp);
+    return SavedJson(SaveVideo(helper, transaction, *input, id), resp);
 }
 
 Json::Value DeleteVideo(

@@ -11,9 +11,13 @@
 #include <crow.h>
 
 #include "business_logic/video/video_access_policy.h"
+#include "business_logic/video/video_details.h"
+#include "business_logic/video/video_library_service.h"
+#include "business_logic/video/video_library_settings.h"
 #include "business_logic/video/video_key_value_table.h"
 #include "endpoints/endpoint_auth_helper.h"
 #include "sql_util/database_access/transaction.h"
+#include "sql_util/table_helpers/videos.h"
 #include "util/json_value.h"
 
 // What the video routes share.
@@ -41,6 +45,18 @@ Video::VideoViewer CurrentViewer(EndpointAuthHelper& helper, Transaction& transa
 // 401 signed out and 403 without manage_videos (or being an admin), and false.
 bool RequireManager(EndpointAuthHelper& helper, Transaction& transaction, crow::response& resp);
 
+// As RequireManager, and also true for someone who is an instructor of any video:
+// for the lists an instructor's form chooses from.
+bool RequireManagerOrInstructor(
+    EndpointAuthHelper& helper, Transaction& transaction, crow::response& resp);
+
+// As RequireManager, and also true for an instructor of the video whose ID the
+// request's body has at `idField`. Anything else is the 403 of someone without
+// the permission, whether or not there is such a video.
+bool RequireManagerOrInstructorOf(
+    EndpointAuthHelper& helper, Transaction& transaction, const crow::request& req,
+    const char* idField, crow::response& resp);
+
 // The one answer for a video that isn't there and one the caller may not see,
 // so nobody learns which it was.
 crow::response VideoNotFound();
@@ -63,5 +79,41 @@ Json::JsonObject VideoJson(
     const Video::VideoRecord& video, const std::map<int64_t, int64_t>& posterPhotoIds);
 
 Json::Value NumberOrNull(const std::optional<int64_t>& number);
+
+// The handler, asked only while the app has the watch routes open
+// (Video::WatchRoutesGate). Closed, the request isn't looked at and answers the
+// 404 of a video that isn't there.
+Handler WhenOpen(Handler handler);
+
+// The viewer as the lists' rule takes one (TableHelpers::VideoViewerCondition).
+TableHelpers::VideosFilter ViewerFilter(const Video::VideoViewer& viewer);
+
+// The site's time zone and how long a video is new, from the app's
+// VideoLibrarySettingsSource when it has one.
+Video::VideoLibrarySettings LibrarySettings(EndpointAuthHelper& helper, Transaction& transaction);
+
+// VideoJson and how the video is filed: instructors [{person_id, name}] (names
+// only, never anything else about a person), category {id, name} or null, tags
+// [{id, name}] and added_at (microseconds, or null). For someone signed in also
+// saved, finished and position_ms, which are their own.
+Json::JsonArray VideosJson(
+    Transaction& transaction, DatabaseHelper databaseHelper,
+    const std::vector<Video::VideoRecord>& videos, const Video::VideoViewer& viewer);
+
+// Adds the filing fields above to one video's JSON.
+void AddDetailsJson(
+    Json::JsonObject& item, const Video::VideoRecord& video,
+    const Video::VideoDetails& details, bool signedIn);
+
+// The answer to a change of the library: {id}, or 404 with `notFound`, 400
+// naming the field, or 409.
+Json::Value ChangeAnswer(
+    const Video::LibraryChange& change, const std::string& notFound, crow::response& resp);
+
+// A list of IDs at `name`. Nothing when it is missing or null; false, and 400
+// naming the field, when it is anything else.
+bool OptionalIdList(
+    const Json::Value& body, const std::string& name,
+    std::optional<std::vector<int64_t>>& out, crow::response& resp);
 
 }  // namespace Endpoints::VideoRoutes

@@ -38,7 +38,7 @@ Json::Value Answer(
 Json::Value SaveChapters(
     EndpointAuthHelper& helper, Transaction& transaction,
     const crow::request& req, crow::response& resp) {
-    if (!RequireManager(helper, transaction, resp)) {
+    if (!RequireManagerOrInstructorOf(helper, transaction, req, "video_id", resp)) {
         return {};
     }
     const std::optional<Json::Value> body = ReadBody(req, resp);
@@ -79,7 +79,7 @@ Json::Value SaveChapters(
 Json::Value ListKinds(
     EndpointAuthHelper& helper, Transaction& transaction,
     const crow::request&, crow::response& resp) {
-    if (!RequireManager(helper, transaction, resp)) {
+    if (!RequireManagerOrInstructor(helper, transaction, resp)) {
         return {};
     }
     Json::JsonArray items;

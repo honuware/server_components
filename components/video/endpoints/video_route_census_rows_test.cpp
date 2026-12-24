@@ -17,6 +17,7 @@ namespace {
 using RouteCensus::Answer;
 using RouteCensus::kAdminAccess;
 using RouteCensus::kPublicAccess;
+using RouteCensus::kSignedInAccess;
 using RouteCensus::OwnedRow;
 using RouteCensus::Row;
 
@@ -24,6 +25,11 @@ const RouteCensus::PublicRouteRegistrar g_videoPublicRoutes({
     { "GET", "/api/videos", "The site's videos: a signed-out visitor gets the public ones." },
     { "GET", "/api/video/<int>", "One video: 404 unless it is public or the caller may watch it." },
     { "POST", "/api/video_by_share", "A video by its share link: the token is the credential." },
+    { "GET", "/api/video_library_groups", "The videos page's filters: counts of what a visitor may watch." },
+    { "GET", "/api/video_library_videos", "A page of the filtered library: the public ones, signed out." },
+    { "GET", "/api/video_library_suggestions", "Choices for a filter, from what a visitor may watch." },
+    { "GET", "/api/video_library_continue", "What the caller started: nothing for a visitor." },
+    { "GET", "/api/video_library_next", "The next video under a tag: 404 unless the caller may watch." },
 });
 
 // A private video of the owner's. Written without the video tests' helpers,
@@ -38,6 +44,13 @@ RouteCensus::OwnedRequest PrivateVideo(RouteCensus::OwnedRowContext& context) {
 
 const char* const kManagers =
     "An admin or a holder of manage_videos, which no role has until the app gives it one.";
+
+const char* const kWhatTheyMayWatch =
+    "Each caller gets counts and videos of what they may watch, by the rule /api/videos lists by.";
+const char* const kTheirOwn =
+    "The session's own watching and saving: no route takes a person's ID.";
+const char* const kManagersAndInstructors =
+    "As the managing routes, and an instructor of a video: a member is neither.";
 
 const RouteCensus::MatrixRowRegistrar g_videoMatrixRows({
     Row("GET", "/api/videos", kPublicAccess, "Each caller gets the videos they may watch."),
@@ -57,6 +70,29 @@ const RouteCensus::MatrixRowRegistrar g_videoMatrixRows({
     Row("GET", "/api/video_chapter_kinds", kAdminAccess, kManagers),
     Row("POST", "/api/video_chapter_kind_save", kAdminAccess, kManagers),
     Row("POST", "/api/video_chapter_kind_delete", kAdminAccess, kManagers),
+    Row("GET", "/api/video_library_groups", kPublicAccess, kWhatTheyMayWatch),
+    Row("GET", "/api/video_library_videos", kPublicAccess, kWhatTheyMayWatch),
+    Row("GET", "/api/video_library_suggestions", kPublicAccess, kWhatTheyMayWatch),
+    Row("GET", "/api/video_library_continue", kPublicAccess, "The caller's own; empty signed out."),
+    Row("GET", "/api/video_library_next", kPublicAccess, kWhatTheyMayWatch),
+    Row("POST", "/api/video_progress", kSignedInAccess, kTheirOwn),
+    Row("POST", "/api/video_save", kSignedInAccess, kTheirOwn),
+    Row("POST", "/api/video_unsave", kSignedInAccess, kTheirOwn),
+    Row("GET", "/api/video_saved", kSignedInAccess, kTheirOwn),
+    Row("GET", "/api/video_saved_views", kSignedInAccess, kTheirOwn),
+    Row("POST", "/api/video_saved_view_save", kSignedInAccess, kTheirOwn),
+    Row("POST", "/api/video_saved_view_delete", kSignedInAccess, kTheirOwn),
+    Row("GET", "/api/video_categories", kAdminAccess, kManagersAndInstructors),
+    Row("POST", "/api/video_category_save", kAdminAccess, kManagers),
+    Row("POST", "/api/video_categories_reorder", kAdminAccess, kManagers),
+    Row("POST", "/api/video_category_delete", kAdminAccess, kManagers),
+    Row("GET", "/api/video_tags", kAdminAccess, kManagersAndInstructors),
+    Row("POST", "/api/video_tag_rename", kAdminAccess, kManagers),
+    Row("POST", "/api/video_tag_merge", kAdminAccess, kManagers),
+    Row("POST", "/api/video_tag_delete", kAdminAccess, kManagers),
+    Row("GET", "/api/video_instructor_choices", kAdminAccess, kManagers),
+    Row("GET", "/api/video_tag_videos/<int>", kAdminAccess, kManagersAndInstructors),
+    Row("POST", "/api/video_tag_order_save", kAdminAccess, kManagersAndInstructors),
 });
 
 }  // namespace
@@ -81,7 +117,7 @@ TEST(VideoRouteCensusRowsTest, EveryRowIsARegisteredRoute) {
                 EXPECT_EQ(served.count(row.method + " " + row.rule), 1u) << row.method << " " << row.rule;
             }
         }
-        EXPECT_EQ(rows, 17);
+        EXPECT_EQ(rows, 40);
     });
     Auth::ServerConfig::Shutdown();
 }
