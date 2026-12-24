@@ -56,10 +56,15 @@ std::string AddToVary(std::string_view existing, std::string_view token);
 //
 // `frameSources` are the app's own additions to frame-src (SetFrameSources,
 // which has already checked them); a processor's frames come after them.
+//
+// `videoFilesFromOtherSites` adds a media-src that lets the page play a video or
+// sound file from any https address (AllowVideoFilesFromOtherSites). Without it
+// there is no media-src, and only our own files play.
 std::string BuildContentSecurityPolicy(
     const std::optional<Payments::CspSources>& payment,
     const std::optional<std::vector<std::string>>& frameAncestors = std::nullopt,
-    const std::vector<std::string>& frameSources = {});
+    const std::vector<std::string>& frameSources = {},
+    bool videoFilesFromOtherSites = false);
 
 // True for a plain https origin: "https://", a host name and maybe a port, and
 // nothing after it. A wildcard, a path (a lone "/" too), a space, a semicolon,
@@ -131,9 +136,17 @@ public:
     // for everybody.
     void SetFrameSources(std::vector<std::string> origins);
 
+    // Lets this app's pages play a video file kept on any other site, over https.
+    // Any site, because the people who run the studio paste the file's address
+    // and it can be anywhere. RegisterVideoEndpoints() calls this for an app with
+    // the video catalog; an app that plays such files without it calls this once,
+    // at startup, before the server takes requests. Off by default.
+    void AllowVideoFilesFromOtherSites() { videoFilesFromOtherSites_ = true; }
+
 private:
     bool enabled_ = true;
     std::vector<std::string> frameSources_;
+    bool videoFilesFromOtherSites_ = false;
     std::string serverBanner_;
     std::string permissionsPolicy_;
     PaymentSourcesProvider paymentSourcesProvider_;

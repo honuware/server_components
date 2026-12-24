@@ -427,6 +427,40 @@ TEST(SecurityHeadersTest, FrameSourcesAreInTheProductionPolicyAndNowhereElse) {
     Auth::ServerConfig::Shutdown();
 }
 
+// The whole policy, so that nothing but media-src can have moved.
+TEST(SecurityHeadersTest, ContentSecurityPolicyWithVideoFilesFromOtherSites) {
+    EXPECT_EQ(BuildContentSecurityPolicy(std::nullopt, std::nullopt, {}, true),
+        "default-src 'self'; script-src 'self'; style-src 'self' 'unsafe-inline'; "
+        "img-src 'self' data: blob:; connect-src 'self'; media-src 'self' https:; "
+        "frame-src 'self' https://www.google.com; "
+        "frame-ancestors 'none'; base-uri 'none'");
+}
+
+TEST(SecurityHeadersTest, VideoFilesFromOtherSitesPlayOnlyInAnAppThatAsks) {
+    Auth::ServerConfig::Shutdown();
+    TestDatabaseUtil testDb;
+    testDb.RunInTransaction("ProdCspVideoFiles", [&](Transaction& tx) {
+        EndpointTestHelper endpointHelper(tx, testDb);
+        auto secrets = endpointHelper.GetSecretsHelper();
+        secrets->AddSecret(tx, Secrets::kServerProductionMode, "true");
+        secrets->AddSecret(tx, Secrets::kWebsiteAddress, "knottyyoga.example");
+        Auth::ServerConfig::Initialize(tx, secrets, &endpointHelper.GetWebApp());
+
+        SecurityHeaders mw;
+        auto policy = [&mw] {
+            crow::request req;
+            crow::response res;
+            SecurityHeaders::context ctx;
+            mw.after_handle(req, res, ctx);
+            return GetHeader(res, "Content-Security-Policy");
+        };
+        EXPECT_EQ(policy(), BuildContentSecurityPolicy(std::nullopt));
+        mw.AllowVideoFilesFromOtherSites();
+        EXPECT_EQ(policy(), BuildContentSecurityPolicy(std::nullopt, std::nullopt, {}, true));
+    });
+    Auth::ServerConfig::Shutdown();
+}
+
 TEST(SecurityHeadersTest, StripeSourcesWidenOnlyTheDirectivesACardFormNeeds) {
     std::string csp = BuildContentSecurityPolicy(
         Payments::CspSourcesFor({Payments::Processor::Stripe, Payments::Mode::Live}));

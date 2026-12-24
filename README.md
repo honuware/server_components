@@ -592,6 +592,10 @@ Things to know:
 - A template's design is a JSON document this component checks and never draws. Its
   format is in `business_logic/video/template_design.h`. Images and fonts in it are
   names of `site_assets`.
+- A video can be a file on any https site, so `RegisterVideoEndpoints()` also lets the
+  app's pages play one (`media-src` in the production security policy). An app that
+  plays such files without this component calls
+  `SecurityHeaders::AllowVideoFilesFromOtherSites()` at startup.
 - Deleting a person deletes the videos they own. Merging two accounts moves them.
 - The rules for a pasted address are `Util::ParseVideoAddress`, in the
   foundation, for an app that wants them without the rest.
