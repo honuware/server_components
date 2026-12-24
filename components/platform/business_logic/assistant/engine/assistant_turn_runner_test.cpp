@@ -992,7 +992,8 @@ TEST(AssistantTurnRunnerTest, ASearchIsNoToolCallOfOursAndTheToolItFoundRuns) {
 
         const TurnReply reply = bench.Say("Add a mat");
 
-        EXPECT_EQ(reply.text, "It's in your cart.");
+        // What was said beside the call that filled the cart is part of the reply.
+        EXPECT_EQ(reply.text, "Let me look.\n\nIt's in your cart.");
         EXPECT_THAT(SentTools(bench.claude->GetRequests()[0]), Contains("cart_add deferred"));
         // The one tool ran, once, and is the only one in the steps and the usage.
         EXPECT_THAT(bench.log->calls, ElementsAre("cart_add mat"));
