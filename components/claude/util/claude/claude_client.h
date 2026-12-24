@@ -103,7 +103,10 @@ private:
     struct Attempt;
 
     SendResult SendWithRetry(const MessagesRequest& request);
-    Attempt SendOnce(const std::string& body, std::chrono::milliseconds timeout);
+    Attempt SendOnce(const MessagesRequest& request, const std::string& body,
+        std::chrono::milliseconds timeout);
+    ProfilePlace WhereTheProfileGoes() const;
+    CachePlace WhereTheCacheMarkGoes() const;
     std::string Url() const;
     // The AWS service name to sign for; empty when a key goes in a header.
     std::string SigningService() const;

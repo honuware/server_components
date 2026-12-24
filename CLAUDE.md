@@ -49,6 +49,15 @@ Layer intent:
   admins write to the platform team; the requests are kept on the site
   `HONUWARE_PLATFORM_SITE_KEY` names (`endpoints/platform_requests.h`). Never open
   a transaction there inside one of the studio's: they may be the same site.
+  **Before a second studio** (`assistant_settings.h` has the checks): the platform
+  sets `assistant_user_profile_id`, `assistant_included_messages` (0: no allowance,
+  only the budget) and `assistant_extra_message_price_cents_per_thousand` in each
+  site's `config_secrets`; no route changes them. What a studio may be charged is
+  changed only by `PUT /api/assistant/extra_charge_limit`
+  (`endpoints/assistant_reports.h`), and counted only under `AssistantLimits`' lock.
+  Whatever saves the helpdesk's settings calls `SecondStudioProblem`
+  (`endpoints/assistant_studio_guard.h`), with no transaction open, before it
+  switches the first group on.
 - **video** — `components/video`, one layer above `platform`: the video catalog's
   tables, access rules, share links and `/api/video*` routes. **Opt-in**: nothing
   below it may name it, and its tests go to `${HONUWARE_VIDEO_TESTS_TARGET}`, never
@@ -56,6 +65,8 @@ Layer intent:
 - **claude** — `util/claude`, the client for Claude (Amazon Bedrock, Claude
   Platform on AWS or the Claude API), its prices, and the stand-in models that
   tests and walkthroughs use. It knows nothing of an assistant or a database.
+  A user profile goes in the body on Amazon Bedrock and in the
+  `anthropic-user-profile-id` header everywhere else; each ignores the other.
   AWS signing and credentials are `util/aws`, in foundation.
 - **testing** — the reusable harness (Postgres test support, gtest matchers,
   endpoint test helper, service doubles). Application-agnostic: it takes the

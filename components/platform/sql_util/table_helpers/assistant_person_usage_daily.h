@@ -22,6 +22,10 @@ public:
     void AddMessage(
         Transaction& transaction, int64_t personId, int64_t dayDateUs, std::string_view tier);
 
+    // Takes back one that AddMessage counted, never below nothing.
+    void RemoveMessage(
+        Transaction& transaction, int64_t personId, int64_t dayDateUs, std::string_view tier);
+
     // What the person has sent on dayDateUs, and in the month from monthDateUs
     // to that day, whichever tier they sent it as.
     struct Counts {

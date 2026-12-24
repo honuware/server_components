@@ -61,6 +61,7 @@ const char* LimitName(Limit limit) {
     case Limit::PersonDay: return "person_day";
     case Limit::PersonMonth: return "person_month";
     case Limit::GroupMonth: return "group_month";
+    case Limit::Allowance: return "allowance";
     case Limit::Budget: return "budget";
     }
     return "none";
@@ -171,6 +172,12 @@ std::string TypedText(const crow::request& req, std::string_view key) {
 
 // ---- Turns ----
 
+// A site served by itself may have no key; its database's name tells it apart.
+std::string StudioKey(EndpointAuthHelper& helper) {
+    const std::string& siteKey = helper.GetTenantContext().siteKey;
+    return siteKey.empty() ? helper.App().GetDatabaseName() : siteKey;
+}
+
 TurnRunner::Parts MakeParts(EndpointAuthHelper& helper, const crow::request& req) {
     TurnRunner::Parts parts{
         .transactions = helper.GetTransactionProvider(),
@@ -179,6 +186,7 @@ TurnRunner::Parts MakeParts(EndpointAuthHelper& helper, const crow::request& req
         .claude = helper.GetService<Claude::ClaudeClient>(),
         .prices = *helper.GetService<Claude::PriceTable>(),
         .context = helper.GetService<AssistantContextProvider>(),
+        .studioKey = StudioKey(helper),
     };
     parts.makeTools = [catalogs = helper.GetService<AssistantCatalogs>(),
                           provider = helper.GetService<AssistantToolProvider>(),
@@ -368,7 +376,8 @@ void GetAssistantStatus(EndpointAuthHelper& helper, crow::response& resp) {
             {"limit", nullptr},
         };
         const TurnDecision decision =
-            AssistantLimits(helper.GetDatabaseHelper(), settings, caller->timeZone)
+            AssistantLimits(helper.GetDatabaseHelper(), settings, caller->timeZone,
+                helper.GetSecretsHelper())
                 .Check(transaction, caller->person.tier, caller->person.id);
         if (decision.Allowed()) {
             json["messages_left"] = decision.messagesLeft + 1;  // the next one included
@@ -528,7 +537,8 @@ bool PostAssistantMessage(EndpointAuthHelper& helper, const crow::request& req,
         // The turn decides, and counts, once a thread has it. This one spares
         // the queue, and a message that finds it full costs nothing.
         const TurnDecision decision =
-            AssistantLimits(helper.GetDatabaseHelper(), caller.settings, caller.timeZone)
+            AssistantLimits(helper.GetDatabaseHelper(), caller.settings, caller.timeZone,
+                helper.GetSecretsHelper())
                 .CheckMessage(transaction, caller.person.tier, caller.person.id);
         if (!decision.Allowed()) {
             resp = AtLimit(decision);

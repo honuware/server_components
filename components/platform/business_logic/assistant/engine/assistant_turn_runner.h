@@ -78,6 +78,8 @@ public:
         Claude::ClaudeClientPtr claude;
         Claude::PriceTable prices;
         AssistantContextProviderPtr context;
+        // Which studio this is, for the hash Claude knows the person by.
+        std::string studioKey;
         // Every tool the site has for this person, page tools included, bound to
         // `page`. ToolSet then drops the ones their permissions don't allow.
         std::function<std::vector<AssistantTool>(
@@ -103,6 +105,9 @@ private:
     struct Turn {
         int64_t conversationId = 0;
         int64_t startedUs = 0;
+        // The message as it was counted, to take back if the person gets nothing
+        // for it. None for a card's answer, which isn't counted.
+        std::optional<TurnDecision> unanswered;
         int nextPosition = 0;
         std::string toolsJson;
         std::vector<Claude::SystemBlock> system;
@@ -141,9 +146,12 @@ private:
     ToolsRun RunTools(Turn& turn, const Claude::Response& response, int& toolCalls);
     void RecordCall(Transaction& transaction, const Turn& turn, const Claude::Response& response,
         int64_t costMicros);
-    // Ends the turn with words that aren't the model's.
+    // Ends the turn with words that aren't the model's. Without a `response` it
+    // failed: the message isn't counted, whatever tools it ran, unless one gave
+    // the browser something to do.
     void EndWith(Turn& turn, const std::string& text, const Claude::Response* response = nullptr);
     void Finish(Transaction& transaction, Turn& turn);
+    void TakeBackUnanswered(Transaction& transaction, const Turn& turn);
 
     Parts parts_;
     AssistantPerson person_;

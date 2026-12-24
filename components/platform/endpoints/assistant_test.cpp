@@ -14,12 +14,15 @@
 #include "business_logic/assistant/engine/assistant_prompt.h"
 #include "business_logic/assistant/engine/assistant_worker_pool.h"
 #include "business_logic/auth/cookie_manager_test_util.h"
+#include "business_logic/tenancy/tenant_resolver.h"
+#include "db_schema/tenants.h"
 #include "endpoints/assistant_service.h"
 #include "test/src/util/database_test_helper.h"
 #include "endpoints/endpoint_test_helper.h"
 #include "db_schema/permissions.h"
 #include "db_schema/roles.h"
 #include "sql_util/table_helpers/roles.h"
+#include "util/aws/aws_signature.h"
 #include "util/claude/claude_stand_in.h"
 #include "util/json_value.h"
 #include "util/secrets/secret_keys.h"
@@ -427,6 +430,45 @@ TEST(AssistantEndpointTest, ASpentBudgetRestsUntilNextMonth) {
         EXPECT_EQ(reply.code, 429);
         EXPECT_EQ(reply.json["limit"].Get<std::string>(), "budget");
         EXPECT_GT(reply.json["resets_us"].Get<int64_t>(), 0);
+    });
+}
+
+TEST(AssistantEndpointTest, APersonIsHashedWithTheirSitesKeyOrItsDatabaseWithoutOne) {
+    WithSite("AssistantUserHash", [](Site& site) {
+        site.GotIt();
+        const std::string conversation = site.Start();
+        const std::string database = site.helper.GetWebApp().GetDatabaseName();
+        ASSERT_FALSE(database.empty());
+        for (const auto& [siteKey, studio] :
+            std::vector<std::pair<std::string, std::string>>{{"studio-one", "studio-one"}, {"", database}}) {
+            Tenancy::TenantContext context;
+            context.tenantId = 1;
+            context.siteKey = siteKey;
+            context.status = std::string(DbSchema::kTenantStatusActive);
+            site.helper.GetWebApp().SetTenantResolver(
+                std::make_shared<Tenancy::FixedTenantResolver>(context), Tenancy::TenancyMode::Fixed);
+            site.claude->QueueText("Hello.");
+            ASSERT_EQ(site.Say(conversation, "Hi").code, 200);
+            EXPECT_EQ(site.claude->GetRequests().back().userId,
+                Aws::Sha256Hex("assistant-user:" + studio + ":" + std::to_string(site.person)));
+        }
+    });
+}
+
+TEST(AssistantEndpointTest, AUsedUpAllowanceRestsUntilNextMonth) {
+    WithSite("AssistantAllowance", [](Site& site) {
+        site.GotIt();
+        const std::string conversation = site.Start();
+        site.Set(Secrets::kAssistantIncludedMessages, "1");
+        site.Set(Secrets::kAssistantUserProfileId, "uprof_one");
+        site.claude->QueueText("Hello.");
+        ASSERT_EQ(site.Say(conversation, "Hi").code, 200);
+        EXPECT_EQ(site.claude->GetRequests().back().userProfileId, "uprof_one");
+        const Reply reply = site.Say(conversation, "Again");
+        EXPECT_EQ(reply.code, 429);
+        EXPECT_EQ(reply.json["limit"].Get<std::string>(), "allowance");
+        EXPECT_GT(reply.json["resets_us"].Get<int64_t>(), 0);
+        EXPECT_EQ(site.claude->GetRequests().size(), 1u);
     });
 }
 

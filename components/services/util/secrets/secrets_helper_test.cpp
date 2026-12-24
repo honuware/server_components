@@ -46,6 +46,9 @@ TEST(SecretsHelperTest, TheAssistantIsOffForEveryoneAndHasABudget) {
         EXPECT_EQ(secrets->LookupSecretTest(key), "false") << key;
     }
     EXPECT_EQ(secrets->LookupSecretTest(Secrets::kAssistantMonthlyBudgetCents), "2500");
+    EXPECT_EQ(secrets->LookupSecretTest(Secrets::kAssistantIncludedMessages), "0");
+    EXPECT_EQ(secrets->LookupSecretTest(Secrets::kAssistantExtraChargeLimitCents), "0")
+        << "nobody is charged for more than they chose";
 }
 
 TEST(SecretsHelperTest, LookupSecretBasic) {

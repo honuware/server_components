@@ -112,6 +112,42 @@ TEST(TenantResolverTest, ControlDbSuspendedResolvesWithStatus) {
         });
 }
 
+TEST(TenantResolverTest, ControlDbListsTheActiveSitesAsTheyAreNow) {
+    TestDatabaseUtil testDb;
+    testDb.RunInTransaction("TenantResolverTest.ControlDbLists", [&](Transaction& transaction) {
+        TableHelpers::Tenants tenants(testDb.GetDatabaseHelper());
+        ControlDbTenantResolver resolver(
+            std::make_shared<CountingTransactionProvider>(transaction), testDb.GetDatabaseHelper());
+        const size_t before = resolver.ListActive().value().size();
+        tenants.Insert(transaction, MakeRow("site-c", "honuware_c", "Site C"));
+        tenants.Insert(transaction, MakeRow("site-d", "honuware_d", "Site D"));
+        const std::vector<TenantContext> both = resolver.ListActive().value();
+        ASSERT_EQ(both.size(), before + 2);
+        EXPECT_EQ(both.back().siteKey, "site-d");
+        EXPECT_EQ(both.back().databaseName, "honuware_d");
+        tenants.SetStatus(transaction, "site-d", DbSchema::kTenantStatusSuspended);
+        EXPECT_EQ(resolver.ListActive().value().size(), before + 1);
+    });
+}
+
+TEST(TenantResolverTest, AResolverThatDoesntSaySoCantListItsSites) {
+    class Plain : public TenantResolver {
+    public:
+        std::optional<TenantContext> Resolve(std::string_view) override { return std::nullopt; }
+        void Invalidate(std::string_view) override {}
+        void InvalidateAll() override {}
+    } resolver;
+    EXPECT_FALSE(resolver.ListActive().has_value()) << "which isn't an empty list";
+}
+
+TEST(TenantResolverTest, FixedResolverListsItsOneSite) {
+    TenantContext context;
+    context.siteKey = "knotty";
+    const std::vector<TenantContext> sites = FixedTenantResolver(context).ListActive().value();
+    ASSERT_EQ(sites.size(), 1u);
+    EXPECT_EQ(sites[0].siteKey, "knotty");
+}
+
 TEST(TenantResolverTest, FixedResolverServesEmptyAndOwnKeyRejectsForeign) {
     TenantContext context;
     context.tenantId = 1;

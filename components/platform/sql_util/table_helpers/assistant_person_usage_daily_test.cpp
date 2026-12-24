@@ -28,6 +28,21 @@ TEST(AssistantPersonUsageDailyTableTest, CountsTheDayAndTheMonthUpToIt) {
     });
 }
 
+TEST(AssistantPersonUsageDailyTableTest, RemoveMessageTakesBackOneAndNeverGoesBelowNothing) {
+    TestDatabaseUtil testDb;
+    testDb.RunInTransaction("PersonUsageRemove", [&](Transaction& transaction) {
+        const int64_t person = testDb.AddPerson(transaction, "a@example.com", "A", "A", "h");
+        AssistantPersonUsageDaily usage(testDb.GetDatabaseHelper());
+        usage.RemoveMessage(transaction, person, 100, "member");  // nothing there
+        usage.AddMessage(transaction, person, 100, "member");
+        usage.AddMessage(transaction, person, 100, "staff");
+        usage.RemoveMessage(transaction, person, 100, "member");
+        EXPECT_EQ(usage.GetCounts(transaction, person, 100, 100).day, 1) << "the other tier's stays";
+        usage.RemoveMessage(transaction, person, 100, "member");
+        EXPECT_EQ(usage.GetCounts(transaction, person, 100, 100).day, 1);
+    });
+}
+
 TEST(AssistantPersonUsageDailyTableTest, DeleteBeforeKeepsTheDayItNames) {
     TestDatabaseUtil testDb;
     testDb.RunInTransaction("PersonUsageDelete", [&](Transaction& transaction) {

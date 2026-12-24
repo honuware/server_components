@@ -80,14 +80,50 @@ void RequireJson(const std::string& text, std::string_view firstCharacters, cons
     }
 }
 
+// Thinking and empty text take no cache breakpoint.
+bool TakesCacheControl(std::string_view block) {
+    const std::string type = StringMember(block, "type");
+    return type == "text" ? !StringMember(block, "text").empty()
+                          : type == "tool_use" || type == "tool_result";
+}
+
+// `contentJson` with a cache breakpoint on its last block that takes one, and
+// every other byte as it was. std::nullopt when none does.
+std::optional<std::string> WithCacheControl(const std::string& contentJson) {
+    const std::string mark =
+        std::string(R"(,"cache_control":)") + CacheControl(CacheLifetime::FiveMinutes);
+    if (const std::optional<std::string> words = StringFromJson(contentJson)) {
+        if (words->empty()) return std::nullopt;
+        return R"([{"type":"text","text":)" + contentJson + mark + "}]";
+    }
+    const auto blocks = RawElements(contentJson);
+    if (!blocks) return std::nullopt;
+    for (auto block = blocks->rbegin(); block != blocks->rend(); ++block) {
+        if (!TakesCacheControl(*block)) continue;
+        std::string marked = contentJson;
+        // Before the block's closing brace.
+        const auto end = static_cast<size_t>(block->data() - contentJson.data()) + block->size();
+        marked.insert(end - 1, mark);
+        return marked;
+    }
+    return std::nullopt;
+}
+
 }  // namespace
 
-std::string BuildRequestBody(const MessagesRequest& request, std::string_view model) {
+std::string BuildRequestBody(const MessagesRequest& request, std::string_view model,
+    ProfilePlace profilePlace, CachePlace cachePlace) {
     std::string body = R"({"model":)" + JsonString(model)
         + R"(,"max_tokens":)" + std::to_string(request.maxTokens)
         + R"(,"output_config":{"effort":")" + EffortText(request.effort)
         + R"("},"thinking":{"type":")" + (request.thinking ? "adaptive" : "disabled") + R"("})";
-    if (request.cacheConversation) {
+    if (profilePlace == ProfilePlace::Body && !request.userProfileId.empty()) {
+        body += R"(,"user_profile_id":)" + JsonString(request.userProfileId);
+    }
+    if (!request.userId.empty()) {
+        body += R"(,"metadata":{"user_id":)" + JsonString(request.userId) + '}';
+    }
+    if (request.cacheConversation && cachePlace == CachePlace::TopLevel) {
         body += R"(,"cache_control":)";
         body += CacheControl(CacheLifetime::FiveMinutes);
     }
@@ -114,14 +150,21 @@ std::string BuildRequestBody(const MessagesRequest& request, std::string_view mo
     if (request.messages.empty()) {
         throw std::invalid_argument("there are no messages");
     }
+    for (const Message& message : request.messages) {
+        RequireJson(message.contentJson, "[\"", "a message's content isn't a JSON array or string");
+    }
+    size_t markedAt = request.messages.size();
+    std::optional<std::string> marked;
+    if (request.cacheConversation && cachePlace == CachePlace::LastBlock) {
+        while (!marked && markedAt > 0) marked = WithCacheControl(request.messages[--markedAt].contentJson);
+    }
     body += R"(,"messages":[)";
     for (size_t i = 0; i < request.messages.size(); ++i) {
         const Message& message = request.messages[i];
-        RequireJson(message.contentJson, "[\"", "a message's content isn't a JSON array or string");
         if (i > 0) body += ',';
         body += R"({"role":")";
         body += RoleText(message.role);
-        body += R"(","content":)" + message.contentJson + '}';
+        body += R"(","content":)" + (marked && i == markedAt ? *marked : message.contentJson) + '}';
     }
     body += "]}";
     return body;

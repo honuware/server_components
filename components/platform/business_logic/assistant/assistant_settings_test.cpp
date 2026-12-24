@@ -45,17 +45,69 @@ TEST(AssistantSettingsTest, TheDefaults) {
         EXPECT_EQ(settings.displayName, "Help");
         EXPECT_EQ(settings.studioNotes, "");
         EXPECT_TRUE(settings.shareFlagged);
+        EXPECT_EQ(settings.userProfileId, "");
+        EXPECT_EQ(settings.allowance.includedMessages, 0) << "no allowance";
+        EXPECT_EQ(settings.allowance.extraPriceCentsPerThousand, 400);
+        EXPECT_EQ(settings.allowance.extraChargeLimitCents, 0);
     });
 }
 
 // Loading falls back to these, so one that failed its own check would throw.
 TEST(AssistantSettingsTest, EveryDefaultPassesItsOwnCheck) {
-    int count = 0;
+    int studios = 0;
+    int platforms = 0;
     Secrets::Values::FillInAssistantSecrets([&](std::string_view key, std::string_view value) {
-        EXPECT_EQ(AssistantSettingProblem(key, value), "") << key;
-        ++count;
+        const bool studio = AssistantSettingProblem(key, value).empty();
+        const bool platform = AssistantPlatformSettingProblem(key, value).empty();
+        EXPECT_NE(studio, platform) << key << " is one or the other's";
+        ++(studio ? studios : platforms);
     });
-    EXPECT_EQ(count, 21);
+    EXPECT_EQ(studios, 21);
+    EXPECT_EQ(platforms, 4);
+}
+
+TEST(AssistantSettingsTest, WhatThePlatformSetsIsReadAndASettingsPageCantSaveIt) {
+    TestDatabaseUtil testDb;
+    testDb.RunInTransaction("SettingsPlatform", [&](Transaction& transaction) {
+        auto secrets = Secrets::Test::MakeTestSecretsHelper();
+        for (const auto& [key, value] : std::vector<std::pair<std::string_view, std::string_view>>{
+                 { Secrets::kAssistantUserProfileId, "uprof_011CZkZCu8hGbp5mYRQgUmz9" },
+                 { Secrets::kAssistantIncludedMessages, "2000" },
+                 { Secrets::kAssistantExtraMessagePriceCentsPerThousand, "500" },
+                 { Secrets::kAssistantExtraChargeLimitCents, "2000" } }) {
+            EXPECT_EQ(AssistantPlatformSettingProblem(key, value), "") << key;
+            EXPECT_NE(AssistantSettingProblem(key, value), "") << key;
+            secrets->AddSecret(transaction, key, value);
+        }
+
+        const AssistantSettings settings = LoadAssistantSettings(transaction, *secrets);
+        EXPECT_EQ(settings.userProfileId, "uprof_011CZkZCu8hGbp5mYRQgUmz9");
+        for (const AllowanceSettings& allowance :
+             { settings.allowance, LoadAllowanceSettings(transaction, *secrets) }) {
+            EXPECT_EQ(allowance.includedMessages, 2000);
+            EXPECT_EQ(allowance.extraPriceCentsPerThousand, 500);
+            EXPECT_EQ(allowance.extraChargeLimitCents, 2000);
+        }
+    });
+}
+
+TEST(AssistantSettingsTest, ThePlatformsRangesAtTheirEdges) {
+    const auto problem = AssistantPlatformSettingProblem;
+    EXPECT_EQ(problem(Secrets::kAssistantIncludedMessages, "1000000"), "");
+    EXPECT_NE(problem(Secrets::kAssistantIncludedMessages, "1000001"), "");
+    EXPECT_NE(problem(Secrets::kAssistantIncludedMessages, "-1"), "");
+    EXPECT_EQ(problem(Secrets::kAssistantExtraMessagePriceCentsPerThousand, "1"), "");
+    EXPECT_NE(problem(Secrets::kAssistantExtraMessagePriceCentsPerThousand, "0"), "");
+    EXPECT_NE(problem(Secrets::kAssistantExtraMessagePriceCentsPerThousand, "100001"), "");
+    EXPECT_EQ(problem(Secrets::kAssistantExtraChargeLimitCents, "0"), "");
+    EXPECT_EQ(problem(Secrets::kAssistantExtraChargeLimitCents, "100000"), "");
+    EXPECT_NE(problem(Secrets::kAssistantExtraChargeLimitCents, "100001"), "");
+    EXPECT_NE(problem(Secrets::kAssistantExtraChargeLimitCents, ""), "");
+    EXPECT_EQ(problem(Secrets::kAssistantUserProfileId, std::string(200, 'a')), "");
+    for (const std::string& bad : { std::string(201, 'a'), std::string("uprof 1"), std::string("a\r\nb: c") }) {
+        EXPECT_NE(problem(Secrets::kAssistantUserProfileId, bad), "") << bad;
+    }
+    EXPECT_NE(problem(Secrets::kAssistantRetentionDays, "30"), "") << "that one is the studio's";
 }
 
 TEST(AssistantSettingsTest, StoredValuesAreRead) {

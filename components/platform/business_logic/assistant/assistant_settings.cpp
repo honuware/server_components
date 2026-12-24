@@ -5,6 +5,7 @@
 #include <map>
 #include <vector>
 
+#include "business_logic/assistant/assistant_amounts.h"
 #include "util/logging.h"
 #include "util/secrets/secret_keys.h"
 #include "util/secrets/secret_values.h"
@@ -14,9 +15,9 @@ namespace Assistant {
 
 namespace {
 
-enum class Kind { Switch, Number, OptionalNumber, Text };
+enum class Kind { Switch, Number, OptionalNumber, Text, Id };
 
-// For a Text, min and max are its length in characters.
+// For a Text or an Id, min and max are its length in characters.
 struct Rule {
     std::string_view key;
     Kind kind;
@@ -63,6 +64,31 @@ const std::vector<Rule>& Rules() {
     return rules;
 }
 
+const std::vector<Rule>& AllowanceRules() {
+    static const std::vector<Rule> rules = {
+        { Secrets::kAssistantIncludedMessages, Kind::Number, 0, 1'000'000 },
+        { Secrets::kAssistantExtraMessagePriceCentsPerThousand, Kind::Number, 1, 100'000 },
+        { Secrets::kAssistantExtraChargeLimitCents, Kind::Number, 0, 100'000 },
+    };
+    return rules;
+}
+
+// What a studio's settings page may not save.
+const std::vector<Rule>& PlatformRules() {
+    static const std::vector<Rule> rules = [] {
+        std::vector<Rule> all = AllowanceRules();
+        all.push_back({ Secrets::kAssistantUserProfileId, Kind::Id, 0, 200 });
+        return all;
+    }();
+    return rules;
+}
+
+const Rule* FindRule(const std::vector<Rule>& rules, std::string_view key) {
+    const auto found = std::find_if(
+        rules.begin(), rules.end(), [&](const Rule& rule) { return rule.key == key; });
+    return found == rules.end() ? nullptr : &*found;
+}
+
 // The whole of `value` as a number; nullopt for anything else, a space or a
 // plus sign included.
 std::optional<int64_t> ParseNumber(std::string_view value) {
@@ -79,15 +105,6 @@ int64_t CountCharacters(std::string_view text) {
     return std::count_if(text.begin(), text.end(), [](char byte) {
         return (static_cast<unsigned char>(byte) & 0xC0) != 0x80;
     });
-}
-
-// 100000 as "100,000".
-std::string WithCommas(int64_t number) {
-    std::string digits = std::to_string(number);
-    for (int64_t at = static_cast<int64_t>(digits.size()) - 3; at > 0; at -= 3) {
-        digits.insert(static_cast<std::size_t>(at), ",");
-    }
-    return digits;
 }
 
 std::string Problem(const Rule& rule, std::string_view value) {
@@ -115,36 +132,35 @@ std::string Problem(const Rule& rule, std::string_view value) {
             }
             return length <= rule.max ? "" : "Can't be longer than " + WithCommas(rule.max) + " characters";
         }
-    }
-    return "Unknown setting";
-}
-
-}  // namespace
-
-std::string AssistantSettingProblem(std::string_view key, std::string_view value) {
-    for (const Rule& rule : Rules()) {
-        if (rule.key == key) {
-            return Problem(rule, value);
+        case Kind::Id: {
+            // It goes in a request's header as it is.
+            const bool plain = std::all_of(value.begin(), value.end(), [](char c) {
+                return (c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') || (c >= '0' && c <= '9')
+                    || c == '-' || c == '_';
+            });
+            return plain && static_cast<int64_t>(value.size()) <= rule.max
+                ? "" : "Must be up to " + WithCommas(rule.max) + " letters, digits, - and _";
         }
     }
     return "Unknown setting";
 }
 
-AssistantSettings LoadAssistantSettings(
-    Transaction& transaction, const Secrets::SecretsHelper& secrets) {
+// Each rule's value: the stored one when it passes, otherwise the default.
+KeyValueTable LoadValues(Transaction& transaction, const Secrets::SecretsHelper& secrets,
+    const std::vector<Rule>& rules) {
     std::map<std::string, std::string, std::less<>> defaults;
     Secrets::Values::FillInAssistantSecrets([&](std::string_view key, std::string_view value) {
         defaults.emplace(key, value);
     });
 
     std::vector<std::string_view> names;
-    for (const Rule& rule : Rules()) {
+    for (const Rule& rule : rules) {
         names.push_back(rule.key);
     }
     // Only the stored ones: an empty value can be the studio's "no limit", which
     // a missing row isn't.
     KeyValueTable values = secrets.LookupStoredSecrets(transaction, names);
-    for (const Rule& rule : Rules()) {
+    for (const Rule& rule : rules) {
         const std::string key(rule.key);
         const auto stored = values.find(key);
         if (stored != values.end()) {
@@ -156,6 +172,49 @@ AssistantSettings LoadAssistantSettings(
         }
         values[key] = defaults.at(key);
     }
+
+    return values;
+}
+
+AllowanceSettings AllowanceFrom(const KeyValueTable& values) {
+    const auto number = [&](std::string_view key) {
+        return ParseNumber(values.at(std::string(key))).value();
+    };
+    return AllowanceSettings{
+        number(Secrets::kAssistantIncludedMessages),
+        number(Secrets::kAssistantExtraMessagePriceCentsPerThousand),
+        number(Secrets::kAssistantExtraChargeLimitCents),
+    };
+}
+
+}  // namespace
+
+std::string AssistantSettingProblem(std::string_view key, std::string_view value) {
+    if (key == Secrets::kAssistantExtraChargeLimitCents) {
+        return "The limit for extra messages is changed on its own";
+    }
+    if (FindRule(PlatformRules(), key) != nullptr) {
+        return "Only the platform sets this";
+    }
+    const Rule* rule = FindRule(Rules(), key);
+    return rule == nullptr ? "Unknown setting" : Problem(*rule, value);
+}
+
+std::string AssistantPlatformSettingProblem(std::string_view key, std::string_view value) {
+    const Rule* rule = FindRule(PlatformRules(), key);
+    return rule == nullptr ? "Unknown setting" : Problem(*rule, value);
+}
+
+AllowanceSettings LoadAllowanceSettings(
+    Transaction& transaction, const Secrets::SecretsHelper& secrets) {
+    return AllowanceFrom(LoadValues(transaction, secrets, AllowanceRules()));
+}
+
+AssistantSettings LoadAssistantSettings(
+    Transaction& transaction, const Secrets::SecretsHelper& secrets) {
+    std::vector<Rule> rules = Rules();
+    rules.insert(rules.end(), PlatformRules().begin(), PlatformRules().end());
+    const KeyValueTable values = LoadValues(transaction, secrets, rules);
 
     // Every value has passed its check by now, the defaults' included
     // (assistant_settings_test checks those).
@@ -176,6 +235,8 @@ AssistantSettings LoadAssistantSettings(
     settings.displayName = text(Secrets::kAssistantDisplayName);
     settings.studioNotes = text(Secrets::kAssistantStudioNotes);
     settings.shareFlagged = isOn(Secrets::kAssistantShareFlagged);
+    settings.userProfileId = text(Secrets::kAssistantUserProfileId);
+    settings.allowance = AllowanceFrom(values);
     return settings;
 }
 

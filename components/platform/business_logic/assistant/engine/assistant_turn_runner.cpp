@@ -107,7 +107,7 @@ AssistantContextProvider::Studio TurnRunner::Studio(Transaction& transaction) co
 }
 
 AssistantLimits TurnRunner::Limits(const Turn& turn) const {
-    return AssistantLimits(parts_.database, turn.settings, turn.timeZone);
+    return AssistantLimits(parts_.database, turn.settings, turn.timeZone, parts_.secrets);
 }
 
 ToolSet TurnRunner::Tools(Transaction& transaction, std::shared_ptr<PageState> page) const {
@@ -254,6 +254,7 @@ TurnReply TurnRunner::SendMessage(
                 limits.StartTurn(transaction, person_.tier, person_.id, turn.conversationId);
             if (!decision.Allowed()) throw Stop{Limited(decision)};
             turn.startedUs = decision.startedUs;
+            turn.unanswered = decision;
             turn.reply.messagesLeft = decision.messagesLeft;
 
             const KeyValueTableArray rows = TableHelpers::AssistantMessages(parts_.database)
@@ -383,7 +384,8 @@ TurnReply TurnRunner::RunGuarded(
         // Otherwise the person hears "Still answering" until the turn is stale.
         try {
             parts_.transactions->RunInTransaction([&](Transaction& transaction) {
-                Limits(turn).FinishTurn(transaction, turn.conversationId, turn.startedUs);
+                TakeBackUnanswered(transaction, turn);
+                Finish(transaction, turn);
             });
         } catch (const std::exception& e) {
             LogError() << "[assistant] event=finish_failed error=\"" << e.what() << "\"\n";
@@ -403,13 +405,25 @@ void TurnRunner::Finish(Transaction& transaction, Turn& turn) {
     Limits(turn).FinishTurn(transaction, turn.conversationId, turn.startedUs);
 }
 
+void TurnRunner::TakeBackUnanswered(Transaction& transaction, const Turn& turn) {
+    if (turn.unanswered) {
+        Limits(turn).UncountTurn(transaction, person_.tier, person_.id, *turn.unanswered);
+    }
+}
+
 void TurnRunner::EndWith(Turn& turn, const std::string& text, const Claude::Response* response) {
     turn.reply.text = text;
+    const bool gotNothing = response == nullptr && turn.reply.actions.empty();
+    if (gotNothing && turn.unanswered) {
+        turn.reply.messagesLeft = turn.unanswered->messagesLeft + 1;
+    }
     parts_.transactions->RunInTransaction([&](Transaction& transaction) {
         turn.reply.messageId = Add(transaction, turn, DbSchema::kAssistantMessagesRoleAssistant,
             TextContent({text}), text, response);
         if (response != nullptr) {
             RecordCall(transaction, turn, *response, Claude::CostMicros(response->usage, parts_.prices));
+        } else if (gotNothing) {
+            TakeBackUnanswered(transaction, turn);
         }
         if (turn.reply.conversationOver) {
             TableHelpers::AssistantConversations(parts_.database).SetStatus(transaction,
@@ -424,6 +438,9 @@ void TurnRunner::EndWith(Turn& turn, const std::string& text, const Claude::Resp
 
 void TurnRunner::Loop(Turn& turn) {
     int toolCalls = 0;
+    // The same for the same person each time, and nobody else can tell whose it is.
+    const std::string userId = Aws::Sha256Hex(
+        "assistant-user:" + parts_.studioKey + ":" + StringFromInt(person_.id));
     for (int call = 1;; ++call) {
         if (parts_.steadyNow() + kShortestCall >= deadline_) return EndWith(turn, kNoTime);
 
@@ -437,6 +454,8 @@ void TurnRunner::Loop(Turn& turn) {
         request.messages = turn.messages;
         request.cacheConversation = true;
         request.deadline = deadline_;
+        request.userProfileId = turn.settings.userProfileId;
+        request.userId = userId;
         const Claude::SendResult sent = parts_.claude->Send(request);
         if (!sent.Ok()) {
             LogError() << "[assistant] event=model_failed failure=\"" << Claude::FailureText(sent.failure)

@@ -10,17 +10,31 @@
 #include <utility>
 #include <vector>
 
+#include "business_logic/assistant/assistant_allowance.h"
+#include "business_logic/assistant/assistant_limit_mail.h"
+#include "business_logic/assistant/assistant_limits.h"
 #include "business_logic/assistant/assistant_settings.h"
 #include "business_logic/assistant/engine/assistant_context.h"
+#include "business_logic/auth/proxy_trust.h"
 #include "db_schema/assistant_tables.h"
+#include "db_schema/people.h"
+#include "db_schema/role_assignments.h"
+#include "db_schema/roles.h"
 #include "endpoints/endpoint_auth_helper.h"
 #include "sql_util/table_helpers/assistant_messages.h"
 #include "sql_util/table_helpers/assistant_reads.h"
 #include "sql_util/table_helpers/assistant_tool_usage_monthly.h"
 #include "sql_util/table_helpers/assistant_usage_monthly.h"
+#include "sql_util/table_helpers/people.h"
+#include "sql_util/table_helpers/role_assignments.h"
+#include "sql_util/table_helpers/roles.h"
+#include "util/claude/raw_json.h"
 #include "util/date_time_util.h"
 #include "util/error_codes.h"
 #include "util/error_response.h"
+#include "util/mail/mail_helper.h"
+#include "util/mail/tenant_branding.h"
+#include "util/thread_pool.h"
 
 namespace Endpoints {
 
@@ -112,7 +126,33 @@ Totals TotalsOf(const TierTotals& month, std::string_view tier) {
     return found == month.end() ? Totals{} : found->second;
 }
 
-Json::Value MonthJson(int64_t monthDateUs, const TierTotals& month) {
+constexpr int64_t kMicrosPerMillicent = 10;
+
+void AddExtra(Json::JsonObject& json, const ExtraMonth& extra) {
+    json["extra_messages"] = extra.messages;
+    json["extra_charge_micros"] = extra.chargeMillicents * kMicrosPerMillicent;
+    json["extra_charge_cents"] = extra.ChargeCents();
+}
+
+Json::Value AllowanceJson(const AllowanceSettings& settings, const ExtraMonth& extra,
+    const TableHelpers::AssistantUsageMonthly::StudioMonth& studio) {
+    const AllowanceUse use = UseOfAllowance(settings, extra, studio.messages);
+    Json::JsonObject json{
+        {"included_messages", settings.includedMessages},
+        {"messages", studio.messages},
+        {"included_used", use.includedUsed},
+        {"included_left", use.includedLeft},
+        {"extra_left", use.extraLeft},
+        {"extra_price_cents_per_thousand", settings.extraPriceCentsPerThousand},
+        {"extra_charge_limit_cents", settings.extraChargeLimitCents},
+        {"extra_messages_at_limit", UseOfAllowance(settings, {}, 0).extraLeft},
+        {"resting", use.Left() == 0 || studio.costMicros >= use.budgetCents * 10'000},
+    };
+    AddExtra(json, extra);
+    return Json::Value(std::move(json));
+}
+
+Json::Value MonthJson(int64_t monthDateUs, const TierTotals& month, const ExtraMonth& extra) {
     Totals all;
     Json::JsonArray tiers;
     for (Tier tier : kTiers) {
@@ -123,6 +163,7 @@ Json::Value MonthJson(int64_t monthDateUs, const TierTotals& month) {
         tiers.push_back(Json::Value(std::move(json)));
     }
     Json::JsonObject json = all.ToJson();
+    AddExtra(json, extra);
     json["month_date_us"] = monthDateUs;
     json["tiers"] = Json::Value(std::move(tiers));
     return Json::Value(std::move(json));
@@ -170,6 +211,45 @@ Json::Value ToolsJson(KeyValueTableArray rows) {
     return Json::Value(std::move(tools));
 }
 
+// Its months are the studio's own, as the limits' are. Without an assistant
+// installed nothing was counted, and UTC does.
+std::string StudioTimeZone(EndpointAuthHelper& helper, Transaction& transaction) {
+    const auto context = helper.GetService<AssistantContextProvider>();
+    return context ? context->StudioTimeZone(
+                         {transaction, helper.GetDatabaseHelper(), *helper.GetSecretsHelper()})
+                   : "";
+}
+
+// ---- The limit for extra messages ----
+
+std::vector<::Mail::MailMessage> LimitMails(EndpointAuthHelper& helper, Transaction& transaction,
+    const std::string& timeZone, int64_t fromCents, int64_t toCents) {
+    const TableHelpers::People people(helper.GetDatabaseHelper());
+    const auto nameOf = [](const KeyValueTable& person) {
+        return Column(person, DbSchema::kPeopleFirstName) + " "
+            + Column(person, DbSchema::kPeopleLastName);
+    };
+    const std::string changedBy =
+        nameOf(people.GetPersonById(transaction, helper.GetSession().GetPersonId()));
+    const int64_t nowUs = std::stoll(transaction.RunSqlStatementReturningOneValue("SELECT now_us()"));
+    const ::Mail::MailAddress sender =
+        ::Mail::LoadSenderAddress(*helper.GetSecretsHelper(), transaction);
+    const int64_t adminRole = Number(TableHelpers::Roles(helper.GetDatabaseHelper())
+                                         .GetRole(transaction, DbSchema::kRoleNameAdmin),
+        DbSchema::kRolesId);
+    std::vector<::Mail::MailMessage> mails;
+    for (const KeyValueTable& assignment :
+         TableHelpers::RoleAssignments(helper.GetDatabaseHelper())
+             .GetRoleAssignmentsForRole(transaction, adminRole)) {
+        const KeyValueTable admin = people.GetPersonById(
+            transaction, Number(assignment, DbSchema::kRoleAssignmentsPersonId));
+        mails.push_back(MakeExtraChargeLimitMail(sender,
+            {nameOf(admin), Column(admin, DbSchema::kPeopleEmail)}, changedBy, nowUs, timeZone,
+            fromCents, toCents));
+    }
+    return mails;
+}
+
 // ---- Flagged ----
 
 Json::JsonObject FlaggedJson(const KeyValueTable& row) {
@@ -206,6 +286,12 @@ public:
                 Handle(webApp, req, resp,
                     [&](EndpointAuthHelper& helper) { GetAssistantUsage(helper, resp); });
             });
+        CROW_ROUTE(webApp->GetApp(), "/api/assistant/extra_charge_limit")
+            .methods(crow::HTTPMethod::Put)([=](const crow::request& req, crow::response& resp) {
+                Handle(webApp, req, resp, [&](EndpointAuthHelper& helper) {
+                    PutAssistantExtraChargeLimit(helper, req, resp);
+                });
+            });
         CROW_ROUTE(webApp->GetApp(), "/api/assistant/flagged")
             .methods(crow::HTTPMethod::Get)([=](const crow::request& req, crow::response& resp) {
                 Handle(webApp, req, resp,
@@ -225,12 +311,7 @@ public:
 
 void GetAssistantUsage(EndpointAuthHelper& helper, crow::response& resp) {
     ForAdmin(helper, resp, [&](Transaction& transaction, const AssistantSettings& settings) {
-        // Its months are the studio's own, as the limits' are. Without an
-        // assistant installed nothing was counted, and UTC does.
-        const auto context = helper.GetService<AssistantContextProvider>();
-        const std::string timeZone = context
-            ? context->StudioTimeZone({transaction, helper.GetDatabaseHelper(), *helper.GetSecretsHelper()})
-            : "";
+        const std::string timeZone = StudioTimeZone(helper, transaction);
         const int64_t today = DateTimeUtil::LocalDateTokenUs(
             std::stoll(transaction.RunSqlStatementReturningOneValue("SELECT now_us()")), timeZone);
         const int64_t thisMonth = DateTimeUtil::StartOfContainingMonthUs(today);
@@ -251,17 +332,21 @@ void GetAssistantUsage(EndpointAuthHelper& helper, crow::response& resp) {
                     Number(row, DbSchema::kAssistantUsageMonthlyCostMicros)};
         }
         Json::JsonArray monthsJson;
-        for (int64_t month : months) monthsJson.push_back(MonthJson(month, usage[month]));
+        const ExtraUsage extra = ExtraUsage::Load(transaction, *helper.GetSecretsHelper());
+        for (int64_t month : months) {
+            monthsJson.push_back(MonthJson(month, usage[month], extra.Get(month)));
+        }
 
         const TableHelpers::AssistantUsageMonthly::StudioMonth studio =
             TableHelpers::AssistantUsageMonthly(helper.GetDatabaseHelper())
                 .GetStudioMonth(transaction, thisMonth);
+        const bool hasAllowance = settings.allowance.includedMessages > 0;
         const int64_t budget = settings.monthlyBudgetCents;
         resp = JsonAnswer({
             {"month_date_us", thisMonth},
             {"resets_us", DateTimeUtil::CalendarDateWallClockToUs(
                 DateTimeUtil::EndOfContainingMonthUs(today), 0, timeZone)},
-            {"budget", Json::Value(Json::JsonObject{
+            {"budget", hasAllowance ? Json::Value(nullptr) : Json::Value(Json::JsonObject{
                 {"cents", budget},
                 {"spent_micros", studio.costMicros},
                 // For the budget as it is now: raising it starts them over.
@@ -272,9 +357,52 @@ void GetAssistantUsage(EndpointAuthHelper& helper, crow::response& resp) {
             {"months", Json::Value(std::move(monthsJson))},
             {"tools", ToolsJson(TableHelpers::AssistantToolUsageMonthly(helper.GetDatabaseHelper())
                                     .GetMonth(transaction, thisMonth))},
-            {"allowance", nullptr},
+            {"allowance", hasAllowance
+                ? AllowanceJson(settings.allowance, extra.Get(thisMonth), studio)
+                : Json::Value(nullptr)},
         });
     });
+}
+
+void PutAssistantExtraChargeLimit(
+    EndpointAuthHelper& helper, const crow::request& req, crow::response& resp) {
+    std::vector<::Mail::MailMessage> mails;
+    ForAdmin(helper, resp, [&](Transaction& transaction, const AssistantSettings& settings) {
+        const Json::Value* cents = nullptr;
+        const Json::Value body =
+            Claude::IsJson(req.body) ? Json::Value::FromText(req.body) : Json::Value(nullptr);
+        if (!body.HasChildren() || !body.HasChild("cents", &cents) || !cents->Is<int64_t>()) {
+            resp = ErrorResponse::ValidationError("Say how many cents.", "cents");
+            return;
+        }
+        const int64_t toCents = cents->Get<int64_t>();
+        const std::string timeZone = StudioTimeZone(helper, transaction);
+        AssistantLimits limits(
+            helper.GetDatabaseHelper(), settings, timeZone, helper.GetSecretsHelper());
+        const ExtraChargeLimitChange change = limits.ChangeExtraChargeLimit(transaction, toCents,
+            {helper.GetSession().GetPersonId(), Auth::ResolveClientIp(req),
+                req.get_header_value("User-Agent")});
+        using Outcome = ExtraChargeLimitChange::Outcome;
+        if (change.outcome == Outcome::NotALimit) {
+            resp = ErrorResponse::ValidationError(change.problem, "cents");
+            return;
+        }
+        if (change.Refused()) {
+            resp = ErrorResponse::Create("conflict", "Conflict", 409, change.problem,
+                {{"code", change.outcome == Outcome::BelowUsed ? "assistant_limit_below_used"
+                                                                : "assistant_no_allowance"}});
+            return;
+        }
+        if (change.outcome == Outcome::Changed) {
+            mails = LimitMails(helper, transaction, timeZone, change.fromCents, toCents);
+        }
+        resp = JsonAnswer({{"cents", toCents}});
+    });
+    // Once it's committed: nobody hears of a change that wasn't kept.
+    if (!mails.empty()) {
+        ThreadPool::GetInstance().Queue(
+            [mail = helper.GetMailHelper(), mails] { SendExtraChargeLimitMails(mail, mails); });
+    }
 }
 
 void GetAssistantFlagged(EndpointAuthHelper& helper, const crow::request& req, crow::response& resp) {

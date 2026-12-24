@@ -54,6 +54,18 @@ std::optional<TenantContext> ControlDbTenantResolver::Resolve(
     return resolved;
 }
 
+std::optional<std::vector<TenantContext>> ControlDbTenantResolver::ListActive() {
+    std::vector<TenantContext> active;
+    controlProvider_->RunInTransaction([&](Transaction& transaction) {
+        active.clear();
+        for (const TableHelpers::TenantRow& row :
+             TableHelpers::Tenants(controlDatabaseHelper_).ListActive(transaction)) {
+            active.push_back(ContextFromRow(row));
+        }
+    });
+    return active;
+}
+
 void ControlDbTenantResolver::Invalidate(std::string_view siteKey) {
     std::lock_guard<std::mutex> lock(mutex_);
     cache_.erase(std::string(siteKey));
@@ -73,6 +85,10 @@ std::optional<TenantContext> FixedTenantResolver::Resolve(
         return context_;
     }
     return std::nullopt;
+}
+
+std::optional<std::vector<TenantContext>> FixedTenantResolver::ListActive() {
+    return std::vector<TenantContext>{context_};
 }
 
 void FixedTenantResolver::Invalidate(std::string_view) {}

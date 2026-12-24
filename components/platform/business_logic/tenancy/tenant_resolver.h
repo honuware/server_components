@@ -5,6 +5,7 @@
 #include <string>
 #include <string_view>
 #include <unordered_map>
+#include <vector>
 
 #include "tenant_context.h"
 #include "sql_util/database_access/database_helper.h"
@@ -24,6 +25,10 @@ public:
     // unknown; an active tenant resolves normally.
     virtual std::optional<TenantContext> Resolve(std::string_view siteKey) = 0;
 
+    // Every active site this server can be asked for, read afresh. std::nullopt
+    // from a resolver that can't tell, which isn't the same as none.
+    virtual std::optional<std::vector<TenantContext>> ListActive() { return std::nullopt; }
+
     // Drops cached entries (call after onboarding / a status change). A no-op for
     // resolvers without a cache.
     virtual void Invalidate(std::string_view siteKey) = 0;
@@ -40,6 +45,7 @@ public:
         DatabaseHelper controlDatabaseHelper);
 
     std::optional<TenantContext> Resolve(std::string_view siteKey) override;
+    std::optional<std::vector<TenantContext>> ListActive() override;
     void Invalidate(std::string_view siteKey) override;
     void InvalidateAll() override;
 
@@ -60,6 +66,7 @@ public:
     explicit FixedTenantResolver(TenantContext context);
 
     std::optional<TenantContext> Resolve(std::string_view siteKey) override;
+    std::optional<std::vector<TenantContext>> ListActive() override;
     void Invalidate(std::string_view siteKey) override;
     void InvalidateAll() override;
 

@@ -217,6 +217,10 @@ inline constexpr std::string_view kAssistantRetentionDaysValue = "30";
 inline constexpr std::string_view kAssistantDisplayNameValue = "Help";
 inline constexpr std::string_view kAssistantStudioNotesValue = "";
 inline constexpr std::string_view kAssistantShareFlaggedValue = "true";
+inline constexpr std::string_view kAssistantNoProfileValue = "";
+inline constexpr std::string_view kAssistantNoAllowanceValue = "0";
+inline constexpr std::string_view kAssistantExtraMessagePriceValue = "400";  // 4 USD per 1,000
+inline constexpr std::string_view kAssistantNoExtraChargeValue = "0";
 
 void FillInAssistantSecrets(std::function<void(std::string_view, std::string_view)> addSecret) {
     addSecret(kAssistantEnabledForAdmins, kAssistantOffValue);
@@ -240,6 +244,10 @@ void FillInAssistantSecrets(std::function<void(std::string_view, std::string_vie
     addSecret(kAssistantDisplayName, kAssistantDisplayNameValue);
     addSecret(kAssistantStudioNotes, kAssistantStudioNotesValue);
     addSecret(kAssistantShareFlagged, kAssistantShareFlaggedValue);
+    addSecret(kAssistantUserProfileId, kAssistantNoProfileValue);
+    addSecret(kAssistantIncludedMessages, kAssistantNoAllowanceValue);
+    addSecret(kAssistantExtraMessagePriceCentsPerThousand, kAssistantExtraMessagePriceValue);
+    addSecret(kAssistantExtraChargeLimitCents, kAssistantNoExtraChargeValue);
 }
 
 // PLEASE KEEP THESE IN SYNC WITH secrets/secret_keys.h

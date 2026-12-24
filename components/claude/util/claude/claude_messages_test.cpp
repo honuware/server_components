@@ -58,6 +58,57 @@ TEST(ClaudeClientTest, BodyOfAFullRequest) {
         R"({"role":"assistant","content":"Yes?"},{"role":"system","content":"Be brief"}]})");
 }
 
+TEST(ClaudeClientTest, BodyWithAProfileAndAPerson) {
+    MessagesRequest request = Question();
+    request.userProfileId = "uprof_1";
+    request.userId = "abc\"123";
+    const std::string start = R"({"model":"m","max_tokens":2048,"output_config":{"effort":"low"},)"
+        R"("thinking":{"type":"adaptive"},)";
+    const std::string end = R"("metadata":{"user_id":"abc\"123"},)"
+        R"("messages":[{"role":"user","content":[{"type":"text","text":"Hi"}]}]})";
+    EXPECT_EQ(BuildRequestBody(request, "m", ProfilePlace::Body),
+        start + R"("user_profile_id":"uprof_1",)" + end);
+    EXPECT_EQ(BuildRequestBody(request, "m"), start + end) << "it goes in a header";
+}
+
+TEST(ClaudeClientTest, TheCacheMarkGoesOnTheLastBlockThatTakesOne) {
+    const std::string mark = R"(,"cache_control":{"type":"ephemeral","ttl":"5m"})";
+    const auto messages = [](std::vector<Message> sent) {
+        MessagesRequest request;
+        request.messages = std::move(sent);
+        request.cacheConversation = true;
+        const std::string body =
+            BuildRequestBody(request, "m", ProfilePlace::Body, CachePlace::LastBlock);
+        EXPECT_TRUE(IsJson(body)) << body;
+        EXPECT_FALSE(RawMember(body, "cache_control")) << body;
+        return std::string(RawMember(body, "messages").value_or(""));
+    };
+    const std::string hi = R"({"role":"user","content":[{"type":"text","text":"Hi"}]})";
+    const Message question{Role::User, R"([{"type":"text","text":"Hi"}])"};
+
+    // The turn's notice, after the person's words.
+    EXPECT_EQ(messages({question, {Role::System, R"([{"type":"text","text":"Now"}])"}}),
+        "[" + hi + R"(,{"role":"system","content":[{"type":"text","text":"Now")" + mark + "}]}]");
+    // A tool's result, with the rest byte for byte.
+    EXPECT_EQ(messages({question, {Role::User, R"([ {"n":1.50}, {"type":"tool_result", "content":"x\/" } ])"}}),
+        "[" + hi + R"(,{"role":"user","content":[ {"n":1.50}, {"type":"tool_result", "content":"x\/" )"
+            + mark + "} ]}]");
+    // Neither thinking nor empty text takes one.
+    const std::string thinking = R"({"type":"thinking","thinking":"","signature":"a="})";
+    EXPECT_EQ(messages({question, {Role::Assistant, R"([{"type":"text","text":"Hm"},)" + thinking
+                  + R"(,{"type":"text","text":""}])"}}),
+        "[" + hi + R"(,{"role":"assistant","content":[{"type":"text","text":"Hm")" + mark + "},"
+            + thinking + R"(,{"type":"text","text":""}]}])");
+    EXPECT_EQ(messages({question, {Role::Assistant, "[" + thinking + "]"}}),
+        R"([{"role":"user","content":[{"type":"text","text":"Hi")" + mark
+            + R"(}]},{"role":"assistant","content":[)" + thinking + "]}]");
+    // Words on their own become a block.
+    EXPECT_EQ(messages({{Role::User, R"("Hi")"}}),
+        R"([{"role":"user","content":[{"type":"text","text":"Hi")" + mark + "}]}]");
+    // With nothing to mark, nothing is.
+    EXPECT_EQ(messages({{Role::User, R"("")"}}), R"([{"role":"user","content":""}])");
+}
+
 TEST(ClaudeClientTest, HighEffortAndAutoToolChoice) {
     MessagesRequest request = Question();
     request.effort = Effort::High;

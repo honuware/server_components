@@ -161,6 +161,9 @@ target_sources(honuware_platform
     # Helpdesk Phase 10: Manage > Helpdesk, and what goes to the platform team.
     assistant_reports.h
     assistant_reports.cpp
+    # Helpdesk Phase 11: before a second studio has it.
+    assistant_studio_guard.h
+    assistant_studio_guard.cpp
     platform_requests.h
     platform_requests.cpp
     platform_request_tool.h
@@ -258,6 +261,7 @@ target_sources(${HONUWARE_TESTS_TARGET}
     assistant_live_server_test.cpp
     assistant_tables_access_test.cpp
     assistant_reports_test.cpp
+    assistant_studio_guard_test.cpp
     platform_requests_test.cpp
     platform_request_tool_test.cpp
     admin_cleanup_idempotency_keys_test.cpp
