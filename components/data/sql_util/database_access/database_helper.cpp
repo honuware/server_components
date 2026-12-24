@@ -241,6 +241,12 @@ DatabaseHelper MakeProductionDatabaseHelper(std::string_view databaseName) {
     return helper;
 }
 
+DatabaseHelper MakeNamedDatabaseHelper(std::string_view databaseName) {
+    const DatabaseHelperInit init = DatabaseHelperInit::ForNamedDatabase(databaseName);
+    init.LogStartupInfo();
+    return DatabaseHelper(std::make_shared<DatabaseHelperProd>(init));
+}
+
 DatabaseHelper MakeNoDatabaseHelper() {
     DatabaseHelper helper(MakeNoDatabaseHelperTest());
     return helper;

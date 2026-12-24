@@ -43,6 +43,12 @@ private:
 // the framework never hard-codes a brand.
 DatabaseHelper MakeProductionDatabaseHelper(std::string_view databaseName);
 
+// Opens a production connection to exactly `databaseName`, whatever
+// HONUWARE_DB_NAME says. For the control database and each site's own: with the
+// override they would all be one database. Throws std::invalid_argument when the
+// name is empty.
+DatabaseHelper MakeNamedDatabaseHelper(std::string_view databaseName);
+
 // This creates a connection to the database server that
 // does not have an open database to be able to delete and
 // create a database.

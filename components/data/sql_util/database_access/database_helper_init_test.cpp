@@ -2,6 +2,7 @@
 
 #include <cstdlib>
 #include <optional>
+#include <stdexcept>
 #include <string>
 #include <string_view>
 #include <utility>
@@ -194,6 +195,33 @@ TEST(DatabaseHelperInitTest, DbNameFromEnv) {
     DatabaseHelperInit init(kTestDefaultDbName);
 
     EXPECT_EQ(init.dbname, "app_staging");
+}
+
+TEST(DatabaseHelperInitTest, ANamedDatabaseIgnoresTheNameOverrideAndKeepsTheRest) {
+    EnvScope scope;
+    SetEnv("HONUWARE_DB_NAME", "app_staging");
+    SetEnv("KNOTTYYOGA_DB_NAME", "app_legacy");
+    SetEnv("HONUWARE_DB_HOST", "db.example.test");
+
+    const DatabaseHelperInit init = DatabaseHelperInit::ForNamedDatabase("site_a");
+
+    EXPECT_EQ(init.dbname, "site_a");
+    EXPECT_EQ(init.host, "db.example.test");
+    EXPECT_NE(init.GetConnectionString().find(" dbname=site_a "), std::string::npos);
+}
+
+TEST(DatabaseHelperInitTest, ANamedDatabaseNeedsAName) {
+    EnvScope scope;
+    EXPECT_THROW(DatabaseHelperInit::ForNamedDatabase(""), std::invalid_argument);
+}
+
+TEST(DatabaseHelperInitTest, ThePrimaryDatabaseIsTheOverrideOrTheDefault) {
+    EnvScope scope;
+    EXPECT_EQ(PrimaryDatabaseName("app"), "app");
+    SetEnv("KNOTTYYOGA_DB_NAME", "app_legacy");
+    EXPECT_EQ(PrimaryDatabaseName("app"), "app_legacy");
+    SetEnv("HONUWARE_DB_NAME", "app_staging");
+    EXPECT_EQ(PrimaryDatabaseName("app"), "app_staging");
 }
 
 TEST(DatabaseHelperInitTest, DbNameUsesConstructorDefaultWhenEnvUnset) {
