@@ -194,6 +194,11 @@ TEST(VideoTagsTableTest, AnInstructorsListLeavesOutWhatTheyMayNotSee) {
         EXPECT_THAT(Column(rows, "name"), ElementsAre("Draft only", "Shared"));
         EXPECT_THAT(Column(rows, "video_count"), ElementsAre("1", "1"));
         EXPECT_THAT(Column(rows, "ordered"), ElementsAre("f", "f"));
+        // Under a tag they do see, only the video they may watch is theirs to be told of.
+        const VideosFilter asTeacher = VideosFilter::ForViewer(teacher, false, {});
+        EXPECT_THAT(tags.VideoIdsShownTo(transaction, shared, asTeacher, teacher), ElementsAre(open));
+        EXPECT_THAT(tags.VideoIdsShownTo(transaction, draftOnly, asTeacher, teacher), ElementsAre(taughtDraft));
+        EXPECT_TRUE(tags.VideoIdsShownTo(transaction, hiddenOnly, asTeacher, teacher).empty());
         // The managing list has them all.
         EXPECT_THAT(Column(tags.ListAll(transaction), "video_count"), ElementsAre("1", "1", "2", "0"));
     });

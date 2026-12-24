@@ -36,6 +36,11 @@ public:
     KeyValueTableArray ListForInstructor(
         Transaction& transaction, const VideosFilter& viewer, int64_t personId) const;
 
+    // Of the tag's videos, those that person may watch or is an instructor of,
+    // by ID. The rest they put in order without being told what they are.
+    std::vector<int64_t> VideoIdsShownTo(
+        Transaction& transaction, int64_t tagId, const VideosFilter& viewer, int64_t personId) const;
+
     // False when there's no such tag. Throws for a name another tag has.
     bool RenameTag(Transaction& transaction, int64_t tagId, std::string_view name);
 

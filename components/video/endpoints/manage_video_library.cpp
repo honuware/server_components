@@ -1,6 +1,7 @@
 #include "endpoints/manage_video_library.h"
 
 #include <optional>
+#include <set>
 #include <string>
 #include <utility>
 #include <vector>
@@ -250,20 +251,34 @@ bool RequireTagOrderer(
     return false;
 }
 
-// The tag and its videos in order, or nothing when there's no such tag.
+// The tag and its videos in order, or nothing when there's no such tag. The
+// list is whole, as an order is saved whole. An instructor who doesn't manage
+// videos gets a video they may neither watch nor teach as a place in the order
+// and nothing more: `hidden`, with no title or status.
 std::optional<Json::JsonObject> TagVideosJson(
-    Transaction& transaction, DatabaseHelper databaseHelper, int64_t tagId) {
-    TableHelpers::VideoTags tags(databaseHelper);
+    EndpointAuthHelper& helper, Transaction& transaction, int64_t tagId) {
+    TableHelpers::VideoTags tags(helper.GetDatabaseHelper());
     const KeyValueTable tag = tags.GetTag(transaction, tagId);
     if (tag.empty()) {
         return std::nullopt;
     }
+    const Video::VideoViewer viewer = CurrentViewer(helper, transaction);
+    const bool all = viewer.ManagesVideos() || !viewer.personId.has_value();
+    std::set<int64_t> shown;
+    if (!all) {
+        for (int64_t id : tags.VideoIdsShownTo(
+                 transaction, tagId, ViewerFilter(viewer), *viewer.personId)) {
+            shown.insert(id);
+        }
+    }
     Json::JsonArray items;
     for (const KeyValueTable& row : tags.ListVideosOfTag(transaction, tagId)) {
+        const bool hidden = !all && shown.count(Number(row, "video_id")) == 0;
         items.push_back(Json::Value(Json::JsonObject{
             { "id", Json::Value(Number(row, "video_id")) },
-            { "title", Json::Value(row.at("title")) },
-            { "status", Json::Value(row.at("status")) },
+            { "title", hidden ? Json::Value(nullptr) : Json::Value(row.at("title")) },
+            { "status", hidden ? Json::Value(nullptr) : Json::Value(row.at("status")) },
+            { "hidden", Json::Value(hidden) },
             { "position", row.at("position").empty()
                   ? Json::Value(nullptr) : Json::Value(Number(row, "position")) },
         }));
@@ -281,7 +296,7 @@ Json::Value ListTagVideos(
         return {};
     }
     std::optional<Json::JsonObject> body =
-        TagVideosJson(transaction, helper.GetDatabaseHelper(), tagId);
+        TagVideosJson(helper, transaction, tagId);
     if (!body.has_value()) {
         resp = ErrorResponse::NotFound(kNoTag);
         return {};
@@ -331,7 +346,7 @@ Json::Value SaveTagOrder(
     if (change.outcome == Video::LibraryChange::Outcome::Conflict) {
         // With the list as it is now, so nothing is lost without anyone seeing.
         const std::optional<Json::JsonObject> current =
-            TagVideosJson(transaction, helper.GetDatabaseHelper(), *tagId);
+            TagVideosJson(helper, transaction, *tagId);
         resp = ErrorResponse::Create(
             "conflict", "Conflict", 409, change.message,
             current.has_value() ? *current : Json::JsonObject{});

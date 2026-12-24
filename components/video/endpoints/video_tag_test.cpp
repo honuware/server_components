@@ -236,9 +236,37 @@ TEST(VideoTagEndpointTest, AnInstructorIsOfferedNoTagOfAVideoTheyMayNotSee) {
         EXPECT_THAT(theirs.body, ::testing::Not(HasSubstr("Private only")));
         EXPECT_THAT(theirs.body, ::testing::Not(HasSubstr("Paid only")));
 
+        // They put "Shared" in order whole, and the two videos they may not
+        // watch are places in it with no title: in the list, and in a 409's.
+        const int64_t shared = TagId(transaction, testDb, "Shared");
+        const auto described = [&](const crow::response& response) {
+            std::vector<std::string> items;
+            const Json::Value parsed = Parse(response);
+            for (const Json::Value& item : parsed["items"].GetArray()) {
+                items.push_back(item["hidden"].Get<bool>()
+                    ? std::string(item["title"].IsNull() && item["status"].IsNull() ? "(hidden)" : "(told)")
+                    : item["title"].Get<std::string>());
+            }
+            return items;
+        };
+        crow::response order = Get(endpointHelper, "/api/video_tag_videos/" + S(shared));
+        ASSERT_EQ(order.code, 200) << order.body;
+        EXPECT_THAT(described(order), ::testing::UnorderedElementsAre("Taught", "(hidden)", "(hidden)"));
+        EXPECT_THAT(order.body, ::testing::Not(HasSubstr("\"Private\"")));
+        EXPECT_THAT(order.body, ::testing::Not(HasSubstr("\"Paid\"")));
+        order = Post(endpointHelper, "/api/video_tag_order_save", OrderBody(shared, { taught }));
+        ASSERT_EQ(order.code, 409) << order.body;
+        EXPECT_THAT(described(order), ::testing::UnorderedElementsAre("Taught", "(hidden)", "(hidden)"));
+        EXPECT_THAT(order.body, ::testing::Not(HasSubstr("\"Private\"")));
+        EXPECT_THAT(order.body, ::testing::Not(HasSubstr("\"Paid\"")));
+        EXPECT_EQ(Post(endpointHelper, "/api/video_tag_order_save",
+            OrderBody(shared, { paid, taught, hidden })).code, 200);
+
         SignInAsManager(endpointHelper, transaction, "taglist-manager@example.com");
         EXPECT_THAT(Tags(endpointHelper),
-            ElementsAre("Draft only:1", "Paid only:1", "Private only:1", "Shared:3", "Theirs:1"));
+            ElementsAre("Draft only:1", "Paid only:1", "Private only:1", "Shared:3!", "Theirs:1"));
+        EXPECT_THAT(described(Get(endpointHelper, "/api/video_tag_videos/" + S(shared))),
+            ElementsAre("Paid", "Taught", "Private"));
     });
 }
 

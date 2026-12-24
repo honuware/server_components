@@ -54,6 +54,25 @@ KeyValueTableArray VideoTags::ListForInstructor(
         params);
 }
 
+std::vector<int64_t> VideoTags::VideoIdsShownTo(
+    Transaction& transaction, int64_t tagId, const VideosFilter& viewer, int64_t personId) const {
+    ExecParamsHelper params;
+    const std::string tag = params.AddParam(StringFromInt(tagId));
+    const std::string person = params.AddParam(StringFromInt(personId));
+    const std::string access = VideoViewerCondition(viewer, params);
+    std::vector<int64_t> ids;
+    for (const KeyValueTable& row : transaction.RunSqlStatementReturningKeyValueTableArrayHelper(
+             "SELECT a.video_id FROM video_tag_assignments a JOIN videos v ON v.id = a.video_id "
+             "WHERE a.tag_id = " + tag + "::bigint AND (" + access
+                 + " OR EXISTS (SELECT 1 FROM video_instructors i "
+                 "WHERE i.video_id = v.id AND i.person_id = " + person + "::bigint)) "
+                 "ORDER BY a.video_id",
+             params)) {
+        ids.push_back(std::stoll(row.at("video_id")));
+    }
+    return ids;
+}
+
 bool VideoTags::RenameTag(Transaction& transaction, int64_t tagId, std::string_view name) {
     return !transaction.RunSqlStatementReturningKeyValueTableArray(
         "UPDATE video_tags SET name = $2 WHERE id = $1::bigint RETURNING id",
