@@ -11,6 +11,7 @@
 #include "endpoints/video_endpoint_test_support.h"
 #include "sql_util/table_helpers/video_table_test_support.h"
 #include "test/src/util/database_test_helper.h"
+#include "util/secrets/secret_keys.h"
 
 namespace Endpoints {
 namespace {
@@ -307,6 +308,15 @@ TEST(VideoInstructorEditTest, AnInstructorSetsThePosterOfAVideoTheyAreIn) {
         ASSERT_EQ(response.code, 200) << response.body;
         EXPECT_EQ(posterOf(someoneElses), S(Parse(response)["poster_photo_id"].Get<int64_t>()));
         EXPECT_EQ(Post(endpointHelper, "/api/video_poster/999999999/png", image).code, 404);
+
+        // The site's limit on an upload holds here too, and the poster stays.
+        const std::string before = posterOf(someoneElses);
+        endpointHelper.GetSecretsHelper()->AddSecret(
+            transaction, Secrets::kImageMaxUploadBytes, std::to_string(image.size() - 1));
+        response = Post(endpointHelper, "/api/video_poster/" + S(someoneElses) + "/png", image);
+        EXPECT_EQ(response.code, 400);
+        EXPECT_THAT(response.body, HasSubstr("maximum upload size"));
+        EXPECT_EQ(posterOf(someoneElses), before);
     });
 }
 

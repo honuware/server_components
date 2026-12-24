@@ -6,6 +6,7 @@
 #include <gmock/gmock.h>
 #include <gtest/gtest.h>
 
+#include "sql_util/table_helpers/video_instructors.h"
 #include "sql_util/table_helpers/video_table_test_support.h"
 #include "test/src/util/database_test_helper.h"
 
@@ -165,6 +166,36 @@ TEST(VideoTagsTableTest, DeletingAVideoTakesItsTagRowsAndLeavesTheTags) {
         EXPECT_EQ(transaction.RunSqlStatementReturningOneValue(
             "SELECT count(*) FROM video_tag_assignments"), "0");
         EXPECT_FALSE(tags.GetTag(transaction, rope).empty());
+    });
+}
+
+TEST(VideoTagsTableTest, AnInstructorsListLeavesOutWhatTheyMayNotSee) {
+    TestDatabaseUtil testDb;
+    testDb.RunInTransaction("VideoTagsInstructor", [&](Transaction& transaction) {
+        VideoTags tags(testDb.GetDatabaseHelper());
+        const int64_t owner = AddPerson(transaction, testDb, "tags-owner@example.com");
+        const int64_t teacher = AddPerson(transaction, testDb, "tags-teacher@example.com");
+        const int64_t open = AddVideo(transaction, testDb, owner, "Open", "ready", "public");
+        const int64_t hidden = AddVideo(transaction, testDb, owner, "Hidden", "ready", "private");
+        const int64_t taughtDraft = AddVideo(transaction, testDb, owner, "Taught draft", "draft", "private");
+        VideoInstructors(testDb.GetDatabaseHelper()).Replace(transaction, taughtDraft, { teacher });
+        const int64_t shared = tags.FindOrCreate(transaction, "Shared");
+        const int64_t hiddenOnly = tags.FindOrCreate(transaction, "Hidden only");
+        const int64_t draftOnly = tags.FindOrCreate(transaction, "Draft only");
+        tags.FindOrCreate(transaction, "Unused");
+        tags.ReplaceForVideo(transaction, open, { shared });
+        tags.ReplaceForVideo(transaction, hidden, { shared, hiddenOnly });
+        tags.ReplaceForVideo(transaction, taughtDraft, { draftOnly });
+        // An order kept under a tag they never see changes nothing of theirs.
+        tags.SaveOrder(transaction, hiddenOnly, { hidden });
+
+        const KeyValueTableArray rows = tags.ListForInstructor(
+            transaction, VideosFilter::ForViewer(teacher, false, {}), teacher);
+        EXPECT_THAT(Column(rows, "name"), ElementsAre("Draft only", "Shared"));
+        EXPECT_THAT(Column(rows, "video_count"), ElementsAre("1", "1"));
+        EXPECT_THAT(Column(rows, "ordered"), ElementsAre("f", "f"));
+        // The managing list has them all.
+        EXPECT_THAT(Column(tags.ListAll(transaction), "video_count"), ElementsAre("1", "1", "2", "0"));
     });
 }
 

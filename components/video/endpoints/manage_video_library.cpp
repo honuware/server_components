@@ -48,9 +48,14 @@ Json::Value ListCategories(
     if (!RequireManagerOrInstructor(helper, transaction, resp)) {
         return {};
     }
+    // Whoever manages videos counts them all. An instructor's counts are of the
+    // videos they may watch or teach, like every other count they're given.
+    const Video::VideoViewer viewer = CurrentViewer(helper, transaction);
+    const TableHelpers::VideoCategories categories(helper.GetDatabaseHelper());
     Json::JsonArray items;
-    for (const KeyValueTable& row :
-         TableHelpers::VideoCategories(helper.GetDatabaseHelper()).ListAll(transaction)) {
+    for (const KeyValueTable& row : viewer.ManagesVideos()
+             ? categories.ListAll(transaction)
+             : categories.ListForInstructor(transaction, ViewerFilter(viewer), *viewer.personId)) {
         items.push_back(Json::Value(Json::JsonObject{
             { "id", Json::Value(Number(row, "id")) },
             { "name", Json::Value(row.at("name")) },
@@ -129,9 +134,14 @@ Json::Value ListTags(
     if (!RequireManagerOrInstructor(helper, transaction, resp)) {
         return {};
     }
+    // An instructor is offered the tags of videos they may watch or teach, and
+    // no other: a tag found only on a video they can't see would tell of it.
+    const Video::VideoViewer viewer = CurrentViewer(helper, transaction);
+    const TableHelpers::VideoTags tags(helper.GetDatabaseHelper());
     Json::JsonArray items;
-    for (const KeyValueTable& row :
-         TableHelpers::VideoTags(helper.GetDatabaseHelper()).ListAll(transaction)) {
+    for (const KeyValueTable& row : viewer.ManagesVideos()
+             ? tags.ListAll(transaction)
+             : tags.ListForInstructor(transaction, ViewerFilter(viewer), *viewer.personId)) {
         items.push_back(Json::Value(Json::JsonObject{
             { "id", Json::Value(Number(row, "id")) },
             { "name", Json::Value(row.at("name")) },

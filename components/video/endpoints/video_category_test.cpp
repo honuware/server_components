@@ -131,5 +131,41 @@ TEST(VideoCategoryEndpointTest, OnlyAManagerChangesThemAndAnInstructorMayReadThe
     });
 }
 
+TEST(VideoCategoryEndpointTest, AnInstructorsCountsAreOfWhatTheyMayWatchOrTeach) {
+    ServerConfigScope scope;
+    TestDatabaseUtil testDb;
+    testDb.RunInTransaction("CategoryInstructorCounts", [&](Transaction& transaction) {
+        EndpointTestHelper endpointHelper(transaction, testDb);
+        const int64_t owner = AddPerson(transaction, testDb, "catcount-owner@example.com");
+        const int64_t gold = AddPermission(transaction, testDb, "catcount_gold");
+        const int64_t rope = AddCategory(transaction, testDb, "Rope");
+        const int64_t fabric = AddCategory(transaction, testDb, "Fabric");
+        const int64_t teacher = endpointHelper.SignInAsNewPerson(transaction, "catcount-teacher@example.com");
+        const int64_t taught = AddPlayableVideo(transaction, testDb, owner, "Taught");
+        const int64_t open = AddPlayableVideo(transaction, testDb, owner, "Open");
+        const int64_t hidden = AddPlayableVideo(transaction, testDb, owner, "Private", "private");
+        const int64_t paid = AddPlayableVideo(transaction, testDb, owner, "Paid", "permission");
+        LimitToPermission(transaction, testDb, paid, gold);
+        FileVideo(transaction, testDb, taught, { teacher }, rope, {});
+        FileVideo(transaction, testDb, open, {}, rope, {});
+        FileVideo(transaction, testDb, hidden, {}, rope, {});
+        FileVideo(transaction, testDb, paid, {}, fabric, {});
+        const auto counts = [&] {
+            std::vector<std::string> described;
+            const Json::Value parsed = Parse(Get(endpointHelper, "/api/video_categories"));
+            for (const Json::Value& item : parsed["items"].GetArray()) {
+                described.push_back(item["name"].Get<std::string>() + ":"
+                    + std::to_string(item["video_count"].Get<int64_t>()));
+            }
+            return described;
+        };
+
+        // The instructor has no permission and doesn't own the private one.
+        EXPECT_THAT(counts(), ::testing::UnorderedElementsAre("Rope:2", "Fabric:0"));
+        SignInAsManager(endpointHelper, transaction, "catcount-manager@example.com");
+        EXPECT_THAT(counts(), ::testing::UnorderedElementsAre("Rope:3", "Fabric:1"));
+    });
+}
+
 }  // namespace
 }  // namespace Endpoints

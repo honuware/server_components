@@ -213,5 +213,34 @@ TEST(VideoTagEndpointTest, WhoMayManageTagsAndPutOneInOrder) {
     });
 }
 
+TEST(VideoTagEndpointTest, AnInstructorIsOfferedNoTagOfAVideoTheyMayNotSee) {
+    ServerConfigScope scope;
+    TestDatabaseUtil testDb;
+    testDb.RunInTransaction("TagInstructorList", [&](Transaction& transaction) {
+        EndpointTestHelper endpointHelper(transaction, testDb);
+        const int64_t owner = AddPerson(transaction, testDb, "taglist-owner@example.com");
+        const int64_t gold = AddPermission(transaction, testDb, "taglist_gold");
+        const int64_t teacher = endpointHelper.SignInAsNewPerson(transaction, "taglist-teacher@example.com");
+        const int64_t taught = AddPlayableVideo(transaction, testDb, owner, "Taught");
+        const int64_t taughtDraft = AddPlayableVideo(transaction, testDb, owner, "Taught draft", "private", "draft");
+        const int64_t hidden = AddPlayableVideo(transaction, testDb, owner, "Private", "private");
+        const int64_t paid = AddPlayableVideo(transaction, testDb, owner, "Paid", "permission");
+        LimitToPermission(transaction, testDb, paid, gold);
+        FileVideo(transaction, testDb, taught, { teacher }, 0, { "Theirs", "Shared" });
+        FileVideo(transaction, testDb, taughtDraft, { teacher }, 0, { "Draft only" });
+        FileVideo(transaction, testDb, hidden, {}, 0, { "Shared", "Private only" });
+        FileVideo(transaction, testDb, paid, {}, 0, { "Shared", "Paid only" });
+
+        const crow::response theirs = Get(endpointHelper, "/api/video_tags");
+        EXPECT_THAT(Tags(endpointHelper), ElementsAre("Draft only:1", "Shared:1", "Theirs:1"));
+        EXPECT_THAT(theirs.body, ::testing::Not(HasSubstr("Private only")));
+        EXPECT_THAT(theirs.body, ::testing::Not(HasSubstr("Paid only")));
+
+        SignInAsManager(endpointHelper, transaction, "taglist-manager@example.com");
+        EXPECT_THAT(Tags(endpointHelper),
+            ElementsAre("Draft only:1", "Paid only:1", "Private only:1", "Shared:3", "Theirs:1"));
+    });
+}
+
 }  // namespace
 }  // namespace Endpoints

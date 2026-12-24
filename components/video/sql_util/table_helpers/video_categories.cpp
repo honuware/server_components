@@ -36,6 +36,20 @@ KeyValueTableArray VideoCategories::ListAll(Transaction& transaction) const {
         "FROM video_categories c ORDER BY c.sort_order, c.name, c.id");
 }
 
+KeyValueTableArray VideoCategories::ListForInstructor(
+    Transaction& transaction, const VideosFilter& viewer, int64_t personId) const {
+    ExecParamsHelper params;
+    const std::string person = params.AddParam(StringFromInt(personId));
+    const std::string access = VideoViewerCondition(viewer, params);
+    return transaction.RunSqlStatementReturningKeyValueTableArrayHelper(
+        "SELECT c.id, c.name::text AS name, c.sort_order, "
+        "(SELECT count(*) FROM videos v WHERE v.category_id = c.id AND "
+            "(" + access + " OR EXISTS (SELECT 1 FROM video_instructors i "
+            "WHERE i.video_id = v.id AND i.person_id = " + person + "::bigint))"
+            ") AS video_count FROM video_categories c ORDER BY c.sort_order, c.name, c.id",
+        params);
+}
+
 bool VideoCategories::RenameCategory(
     Transaction& transaction, int64_t categoryId, std::string_view name) {
     return !transaction.RunSqlStatementReturningKeyValueTableArray(

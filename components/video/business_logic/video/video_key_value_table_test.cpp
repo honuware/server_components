@@ -89,5 +89,41 @@ TEST(VideoKeyValueTableTest, AShareLinksEmptyTimesAreNoTimes) {
     });
 }
 
+TEST(VideoKeyValueTableTest, ACategoryAndAddedTimeComeBackOrAreNone) {
+    TestDatabaseUtil testDb;
+    testDb.RunInTransaction("ConvertFiling", [&](Transaction& transaction) {
+        TableHelpers::Videos videos(testDb.GetDatabaseHelper());
+        VideoRecord video;
+        video.title = "Filed";
+        video.ownerPersonId = VideoTest::AddPerson(transaction, testDb, "convert-filing@example.com");
+        video.status = "ready";
+        video.visibility = "public";
+        video.categoryId = VideoTest::AddCategory(transaction, testDb, "Rope");
+        video.addedAtUs = 1773144000000000;
+
+        const int64_t id = videos.AddVideo(transaction, VideoToKeyValueTable(video));
+        KeyValueTable row = videos.GetVideo(transaction, id);
+        VideoRecord read = VideoFromKeyValueTable(row);
+        EXPECT_EQ(read.categoryId, video.categoryId);
+        EXPECT_EQ(read.addedAtUs, 1773144000000000);
+
+        // A row read by a query from before the columns: neither is there, and nothing else moves.
+        row.erase("category_id");
+        row.erase("added_at");
+        read = VideoFromKeyValueTable(row);
+        EXPECT_FALSE(read.categoryId.has_value());
+        EXPECT_FALSE(read.addedAtUs.has_value());
+        EXPECT_EQ(read.title, "Filed");
+
+        // And a video with neither.
+        video.categoryId.reset();
+        video.addedAtUs.reset();
+        const int64_t unfiled = videos.AddVideo(transaction, VideoToKeyValueTable(video));
+        read = VideoFromKeyValueTable(videos.GetVideo(transaction, unfiled));
+        EXPECT_FALSE(read.categoryId.has_value());
+        EXPECT_FALSE(read.addedAtUs.has_value());
+    });
+}
+
 }  // namespace
 }  // namespace Video

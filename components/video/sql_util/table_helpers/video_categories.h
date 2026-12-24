@@ -6,6 +6,7 @@
 
 #include "sql_util/database_access/database_helper.h"
 #include "sql_util/database_common.h"
+#include "sql_util/table_helpers/videos.h"
 
 namespace TableHelpers {
 
@@ -27,6 +28,12 @@ public:
     // {id, name, sort_order, video_count}, in their order. The count is of every
     // video, whoever may watch it: this is the managing list.
     KeyValueTableArray ListAll(Transaction& transaction) const;
+
+    // The same list for an instructor who doesn't manage videos. Every category
+    // is there, as they file their videos under any of them; the count is only
+    // of videos they may watch or are an instructor of.
+    KeyValueTableArray ListForInstructor(
+        Transaction& transaction, const VideosFilter& viewer, int64_t personId) const;
 
     // False when there's no such category.
     bool RenameCategory(Transaction& transaction, int64_t categoryId, std::string_view name);

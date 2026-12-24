@@ -6,6 +6,7 @@
 #include <gmock/gmock.h>
 #include <gtest/gtest.h>
 
+#include "sql_util/table_helpers/video_instructors.h"
 #include "sql_util/table_helpers/video_table_test_support.h"
 #include "sql_util/table_helpers/videos.h"
 #include "test/src/util/database_test_helper.h"
@@ -95,6 +96,37 @@ TEST(VideoCategoriesTableTest, ANameHasNoOuterSpaces) {
     testDb.RunInTransaction("VideoCategoriesSpaces", [&](Transaction& transaction) {
         VideoCategories categories(testDb.GetDatabaseHelper());
         EXPECT_THROW(categories.AddCategory(transaction, " Rope"), std::exception);
+    });
+}
+
+TEST(VideoCategoriesTableTest, AnInstructorsCountsLeaveOutWhatTheyMayNotSee) {
+    TestDatabaseUtil testDb;
+    testDb.RunInTransaction("VideoCategoriesInstructor", [&](Transaction& transaction) {
+        VideoCategories categories(testDb.GetDatabaseHelper());
+        Videos videos(testDb.GetDatabaseHelper());
+        const int64_t rope = categories.AddCategory(transaction, "Rope");
+        const int64_t fabric = categories.AddCategory(transaction, "Fabric");
+        const int64_t owner = AddPerson(transaction, testDb, "categories-owner@example.com");
+        const int64_t teacher = AddPerson(transaction, testDb, "categories-teacher@example.com");
+        const int64_t open = AddVideo(transaction, testDb, owner, "Open", "ready", "public");
+        const int64_t hidden = AddVideo(transaction, testDb, owner, "Hidden", "ready", "private");
+        const int64_t alsoHidden = AddVideo(transaction, testDb, owner, "Also hidden", "ready", "private");
+        const int64_t taughtDraft = AddVideo(transaction, testDb, owner, "Taught draft", "draft", "private");
+        VideoInstructors(testDb.GetDatabaseHelper()).Replace(transaction, taughtDraft, { teacher });
+        for (int64_t video : { open, hidden, taughtDraft }) {
+            videos.UpdateVideo(transaction, video, { { "category_id", std::to_string(rope) } });
+        }
+        videos.UpdateVideo(transaction, alsoHidden, { { "category_id", std::to_string(fabric) } });
+
+        const KeyValueTableArray rows = categories.ListForInstructor(
+            transaction, VideosFilter::ForViewer(teacher, false, {}), teacher);
+        // Every category is there to file under; the hidden videos aren't counted.
+        EXPECT_THAT(Names(rows), ElementsAre("Rope", "Fabric"));
+        EXPECT_EQ(rows[0].at("video_count"), "2");
+        EXPECT_EQ(rows[1].at("video_count"), "0");
+        const KeyValueTableArray all = categories.ListAll(transaction);
+        EXPECT_EQ(all[0].at("video_count"), "3");
+        EXPECT_EQ(all[1].at("video_count"), "1");
     });
 }
 

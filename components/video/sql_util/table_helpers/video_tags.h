@@ -6,6 +6,7 @@
 
 #include "sql_util/database_access/database_helper.h"
 #include "sql_util/database_common.h"
+#include "sql_util/table_helpers/videos.h"
 
 namespace TableHelpers {
 
@@ -28,6 +29,12 @@ public:
     // {id, name, video_count, ordered}, by name. `ordered` is "t" when any of
     // its videos has a position. The count is of every video.
     KeyValueTableArray ListAll(Transaction& transaction) const;
+
+    // The same list for an instructor who doesn't manage videos: only the tags
+    // of videos they may watch or are an instructor of, counting only those. A
+    // tag found only on a video they can't see isn't there at all.
+    KeyValueTableArray ListForInstructor(
+        Transaction& transaction, const VideosFilter& viewer, int64_t personId) const;
 
     // False when there's no such tag. Throws for a name another tag has.
     bool RenameTag(Transaction& transaction, int64_t tagId, std::string_view name);
