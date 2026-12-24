@@ -15,6 +15,7 @@ namespace Endpoints {
                 endpointAuthHelper.Initialize();
                 if (req.body.empty()) {
                     resp = ErrorResponse::BadRequest("No message body.");
+                    resp.end();
                     return;
                 }
                 Json::Value result = GetFkOptions(

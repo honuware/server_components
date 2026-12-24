@@ -158,6 +158,8 @@ namespace Endpoints {
                 crow::response resp;
                 endpointHelper.GetWebApp().GetApp().handle_full(req, resp);
 
+                // Crow sends nothing until end(), and handle_full doesn't mind.
+                EXPECT_TRUE(resp.is_completed());
                 EXPECT_EQ(resp.code, 400);
                 Json::Value body = Json::Value::FromText(resp.body);
                 EXPECT_EQ(body["detail"].Get<std::string>(),
