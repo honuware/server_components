@@ -93,6 +93,33 @@ TEST(RolesTest, GetRolesBasic) {
     });
 }
 
+// Postgres gives rows with no ORDER BY in the order they're stored, and a row that
+// changes is stored again. So the first role is changed until it's stored last.
+TEST(RolesTest, GetRolesComeInIdOrderHoweverTheyAreStored) {
+    TestDatabaseUtil testDb;
+    testDb.RunInTransaction("GetRolesInIdOrder", [&](Transaction& transaction) {
+
+        Roles roles(testDb.GetDatabaseHelper());
+
+        int64_t id1 = roles.AddRole(transaction, "admin", "Administrator role");
+        int64_t id2 = roles.AddRole(transaction, "user", "Standard user");
+
+        auto storedFirst = [&]() {
+            return transaction.RunSqlStatementReturningOneValue(
+                "SELECT id FROM roles ORDER BY ctid LIMIT 1");
+        };
+        for (int i = 0; i < 1000 && storedFirst() == StringFromInt(id1); ++i) {
+            roles.SetDescription(transaction, id1, "Administrator role, changed");
+        }
+        ASSERT_EQ(storedFirst(), StringFromInt(id2));
+
+        KeyValueTableArray arr = roles.GetRoles(transaction);
+        ASSERT_EQ(arr.size(), 2u);
+        EXPECT_EQ(arr[0].at(std::string(DbSchema::kRolesId)), StringFromInt(id1));
+        EXPECT_EQ(arr[1].at(std::string(DbSchema::kRolesId)), StringFromInt(id2));
+    });
+}
+
 TEST(RolesTest, GetRolesNoRoles) {
     TestDatabaseUtil testDb;
     testDb.RunInTransaction("GetRolesNoRoles", [&](Transaction& transaction) {
