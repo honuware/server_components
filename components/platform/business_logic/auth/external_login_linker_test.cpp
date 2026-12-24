@@ -658,10 +658,15 @@ TEST(ExternalLoginLinkerTest, HasPasswordIsTrueOnlyForAnAccountWithOne) {
 
 TEST(ExternalLoginLinkerTest, TheCodeHashIsStableAndHidesTheCode) {
     const std::string binding = HashBrowserBinding(NewBrowserBinding());
-    EXPECT_EQ(HashExternalLoginCode("abc", binding), HashExternalLoginCode("abc", binding));
-    EXPECT_NE(HashExternalLoginCode("abc", binding), HashExternalLoginCode("abd", binding));
-    EXPECT_THAT(HashExternalLoginCode("abc", binding), ::testing::Not(HasSubstr("abc")));
-    EXPECT_THAT(HashExternalLoginCode("abc", binding), ::testing::Not(HasSubstr(binding)));
+    // The hash is hex, so a code of only a to f and digits, such as "abc", can turn up
+    // in it by chance. This one can't: it has letters that hex doesn't.
+    const std::string code = "sign-in-code-1";
+    const std::string hash = HashExternalLoginCode(code, binding);
+    EXPECT_EQ(hash, HashExternalLoginCode(code, binding));
+    EXPECT_NE(hash, HashExternalLoginCode("sign-in-code-2", binding));
+    EXPECT_TRUE(std::regex_match(hash, std::regex("[0-9a-f]{64}"))) << hash;
+    EXPECT_THAT(hash, ::testing::Not(HasSubstr(code)));
+    EXPECT_THAT(hash, ::testing::Not(HasSubstr(binding)));
 }
 
 TEST(ExternalLoginLinkerTest, TheCodeHashDependsOnTheBrowserBinding) {
