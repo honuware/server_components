@@ -155,6 +155,13 @@ half of the enum (so `POST`/`GET`/etc. all vanish too) whenever `<windows.h>` ha
 been pulled in — which libpqxx often does transitively. The PascalCase aliases are
 defined unconditionally on every platform.
 
+Don't name a function after a Win32 one that has `A`/`W` forms — `SendMessage`,
+`GetMessage`, `PostMessage`, `CreateFile`, `DeleteFile`, `GetObject`, `LoadLibrary`.
+`<windows.h>` `#define`s each to its `A` form, so a file that has it (anything
+with Crow or libpqxx) calls `SendMessageA` while the file that defines the
+function, without it, makes `SendMessage`: it links on Linux and fails with
+LNK2019 on Windows, which only the nightly run builds.
+
 ## Common C++ API pitfalls
 
 - `Json::Value` (`util/json_value.h`) wraps crow::json with a custom API. Get
