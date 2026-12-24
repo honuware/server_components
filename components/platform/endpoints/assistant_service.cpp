@@ -38,6 +38,8 @@ void InstallAssistant(WebApp& webApp, const Claude::ClaudeConfig& config,
     webApp.SetService<AssistantToolProvider>(std::move(parts.tools));
     webApp.SetService<Assistant::AssistantCatalogs>(std::move(parts.catalogs));
     webApp.SetService<Assistant::AssistantContextProvider>(std::move(parts.context));
+    webApp.SetService<Assistant::ToolLoading>(
+        std::make_shared<Assistant::ToolLoading>(std::move(parts.toolLoading)));
     webApp.SetService<Assistant::AssistantWorkerPool>(
         std::make_shared<Assistant::AssistantWorkerPool>(config.workers, config.queueSize));
 }

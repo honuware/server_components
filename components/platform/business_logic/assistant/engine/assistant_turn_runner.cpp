@@ -1,5 +1,6 @@
 #include "business_logic/assistant/engine/assistant_turn_runner.h"
 
+#include <atomic>
 #include <exception>
 #include <stdexcept>
 #include <utility>
@@ -92,11 +93,23 @@ ToolOutcome Call(const AssistantTool& tool, const AssistantTool::Function& funct
     return ToolOutcome::Refused("failed", "Something went wrong on the website. Nothing more is known.");
 }
 
+std::atomic<bool> toolSearchMissingSaid{false};
+
+std::string Joined(const std::vector<std::string>& names) {
+    std::string joined;
+    for (const std::string& name : names) joined += (joined.empty() ? "" : ",") + name;
+    return joined;
+}
+
 ToolResultText ResultFor(const std::string& toolUseId, const ToolOutcome& outcome) {
     return {toolUseId, outcome.content.ToString(), outcome.kind == ToolOutcome::Kind::Refused};
 }
 
 }  // namespace
+
+void ForgetToolSearchWasMissing() {
+    toolSearchMissingSaid = false;
+}
 
 TurnRunner::TurnRunner(Parts parts, AssistantPerson person, SteadyTime deadline)
     : parts_(std::move(parts)), person_(std::move(person)), deadline_(deadline) {
@@ -111,7 +124,13 @@ AssistantLimits TurnRunner::Limits(const Turn& turn) const {
 }
 
 ToolSet TurnRunner::Tools(Transaction& transaction, std::shared_ptr<PageState> page) const {
-    return ToolSet(parts_.makeTools(transaction, person_, std::move(page)), person_.permissions);
+    ToolSet tools(parts_.makeTools(transaction, person_, std::move(page)), person_.permissions,
+        parts_.toolLoading, parts_.claude->OffersToolSearch());
+    if (tools.LoadedForLackOfSearch() && !toolSearchMissingSaid.exchange(true)) {
+        LogWarning() << "[assistant] event=tool_search_unavailable tools=" << tools.Tools().size()
+                     << " note=\"this source has no tool search, so every tool is sent loaded\"\n";
+    }
+    return tools;
 }
 
 void TurnRunner::LoadStudio(Transaction& transaction, Turn& turn) const {
@@ -466,6 +485,13 @@ void TurnRunner::Loop(Turn& turn) {
             return EndWith(turn, late ? kNoTime : kUnavailable);
         }
         const Claude::Response& response = *sent.response;
+        if (response.toolSearches > 0) {
+            // Which tools are found, and which never are, says whose description
+            // needs better words.
+            LogInfo() << "[assistant] event=tool_search conversation=" << turn.conversationId
+                      << " searches=" << response.toolSearches << " found="
+                      << Joined(response.toolsFound) << "\n";
+        }
         if (response.usage.PromptTokens() > kLongestConversationTokens) {
             turn.reply.conversationOver = true;
         }

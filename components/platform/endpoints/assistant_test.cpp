@@ -71,7 +71,7 @@ struct Site {
         config.queueSize = 1;
         InstallAssistant(helper.GetWebApp(), config, claude,
             {tools, std::make_shared<Assistant::AssistantCatalogs>(Assistant::Test::MakeCatalogs()),
-                std::make_shared<Assistant::Test::SiteContext>()});
+                std::make_shared<Assistant::Test::SiteContext>(), toolLoading});
     }
 
     void Set(std::string_view key, std::string_view value) {
@@ -118,6 +118,7 @@ struct Site {
     std::shared_ptr<Claude::ScriptedClaude> claude = std::make_shared<Claude::ScriptedClaude>();
     std::shared_ptr<SiteTools> tools = std::make_shared<SiteTools>();
     Claude::Source source = Claude::Source::Bedrock;
+    Assistant::ToolLoading toolLoading;
     EndpointTestHelper helper;
     int64_t person = 0;
 };
@@ -272,6 +273,45 @@ TEST(AssistantEndpointTest, AMessageIsAnsweredAndStaysForAReload) {
         EXPECT_EQ(reloaded.json["messages"][0]["text"].Get<std::string>(), "Any \"mats\"?");
         EXPECT_EQ(reloaded.json["messages"][1]["text"].Get<std::string>(), "One mat.");
         EXPECT_THAT(reloaded.body, Not(HasSubstr("at the studio"))) << "notices aren't shown";
+    });
+}
+
+TEST(AssistantEndpointTest, TheAppsListAndSizeDecideWhichToolsAreDeferred) {
+    const auto sentTools = [](Site& site) {
+        site.GotIt();
+        site.claude->QueueText("Hello.");
+        EXPECT_EQ(site.Say(site.Start(), "Hi").code, 200);
+        return site.claude->GetRequests().back().toolsJson;
+    };
+    std::string plain;
+    WithSite("AssistantNothingDeferred", [&](Site& site) { plain = sentTools(site); });
+    EXPECT_THAT(plain, Not(HasSubstr("defer_loading")));
+    EXPECT_THAT(plain, Not(HasSubstr("tool_search")));
+
+    WithSite("AssistantDeferred", [&](Site& site) {
+        site.toolLoading.alwaysLoaded = {"things_find"};
+        site.toolLoading.deferOver = 2;
+        site.Install(site.source);
+        const Json::Value sent = Json::Value::FromText(sentTools(site));
+        ASSERT_GT(sent.GetArray().size(), 3u);
+        EXPECT_EQ(sent.GetArray()[0]["type"], Json::Value("tool_search_tool_bm25_20251119"));
+        int deferred = 0;
+        for (const Json::Value& tool : sent.GetArray()) {
+            const bool isDeferred = tool.GetChildren().count("defer_loading") > 0;
+            deferred += isDeferred ? 1 : 0;
+            const std::string name = tool["name"].Get<std::string>();
+            if (name == "things_find" || name == "tool_search_tool_bm25") EXPECT_FALSE(isDeferred) << name;
+            if (name == "cart_add" || name == "page_open") EXPECT_TRUE(isDeferred) << name;
+        }
+        EXPECT_EQ(deferred, static_cast<int>(sent.GetArray().size()) - 2);
+    });
+
+    // A size the member's tools don't pass: the request it always was.
+    WithSite("AssistantBelowTheSize", [&](Site& site) {
+        site.toolLoading.alwaysLoaded = {"things_find"};
+        site.toolLoading.deferOver = 50;
+        site.Install(site.source);
+        EXPECT_EQ(sentTools(site), plain);
     });
 }
 
