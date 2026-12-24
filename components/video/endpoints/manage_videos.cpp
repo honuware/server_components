@@ -15,6 +15,7 @@
 #include "business_logic/video/video_instructor_source.h"
 #include "business_logic/video/video_service.h"
 #include "db_schema/permissions.h"
+#include "db_schema/videos.h"
 #include "endpoints/video_endpoint_helper.h"
 #include "endpoints/web_app.h"
 #include "endpoints/request_fields.h"
