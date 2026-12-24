@@ -227,6 +227,15 @@ TEST(ClaudeStandInTest, RulesStartOverWhenThePersonSpeaksAgain) {
         std::string::npos);
 }
 
+TEST(ClaudeStandInTest, RulesSayNothingBesideACall) {
+    // Words beside calls can bring back a note after the results, which would
+    // read here as the person speaking again.
+    RulesClaude claude(kRules);
+    const SendResult sent = claude.Send(Ask("find yoga"));
+    ASSERT_EQ(sent.response.value().toolCalls.size(), 1u);
+    EXPECT_EQ(sent.response->text, "");
+}
+
 TEST(ClaudeStandInTest, RulesEndTheTurnWhenAToolSaysNo) {
     RulesClaude claude(kRules);
     MessagesRequest refused = Ask("find yoga");

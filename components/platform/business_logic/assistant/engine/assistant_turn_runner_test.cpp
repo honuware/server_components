@@ -816,6 +816,123 @@ TEST(AssistantTurnRunnerTest, WordsSaidWhileOpeningAPageArePartOfTheAnswer) {
     });
 }
 
+// One response of words, then calls of the tools with input "a", ids "<id>0" on.
+std::string WordsBeside(const std::string& id, const std::string& words,
+    const std::vector<std::string>& tools) {
+    std::string blocks = R"([{"type":"text","text":")" + words + R"("})";
+    for (size_t i = 0; i < tools.size(); ++i) {
+        blocks += "," + ToolUse(id + std::to_string(i), tools[i], R"({"text":"a"})");
+    }
+    return ResponseJson(blocks + "]", "tool_use");
+}
+
+constexpr const char* kNoteStart = "(A note from the website, not from the person.)";
+
+TEST(AssistantTurnRunnerTest, WordsBesideCallsThatOnlyActedAreFollowedByANoteThatTheyreKept) {
+    WithBench("TurnKeptNote", [](TurnBench& bench) {
+        bench.claude->QueueResponse(WordsBeside("t", "It opens at 9.", {"cart_add", "cart_add"}));
+        bench.claude->QueueText("Bring a mat.");
+        const TurnReply reply = bench.Say("When?");
+        EXPECT_EQ(reply.text, "It opens at 9.\n\nBring a mat.") << "what is new comes after";
+
+        // One message: the results, then the note.
+        const std::vector<Claude::Message> messages = bench.LastRequest().messages;
+        EXPECT_EQ(messages.back().role, Claude::Role::User);
+        EXPECT_EQ(messages[messages.size() - 2].role, Claude::Role::Assistant);
+        const auto blocks = Claude::RawElements(messages.back().contentJson);
+        ASSERT_TRUE(blocks);
+        ASSERT_EQ(blocks->size(), 3u);
+        EXPECT_THAT(std::string((*blocks)[0]), HasSubstr("tool_result"));
+        EXPECT_THAT(std::string((*blocks)[1]), HasSubstr("tool_result"));
+        EXPECT_THAT(std::string((*blocks)[2]), HasSubstr(kNoteStart));
+        EXPECT_THAT(std::string((*blocks)[2]), HasSubstr("already part of your reply"));
+
+        // The person's next message changes nothing before it.
+        bench.claude->QueueText("Yes.");
+        bench.Say("Really?");
+        const std::vector<Claude::MessagesRequest> requests = bench.claude->GetRequests();
+        ASSERT_EQ(requests.size(), 3u);
+        for (size_t i = 1; i < requests.size(); ++i) {
+            EXPECT_THAT(BodyStart(requests[i]), StartsWith(BodyStart(requests[i - 1]))) << i;
+        }
+
+        // Nor does the person ever see it.
+        EXPECT_THAT(reply.text, Not(HasSubstr("note from the website")));
+        EXPECT_EQ(bench.txn.RunSqlStatementReturningOneValue(
+            "SELECT COUNT(*) FROM assistant_messages WHERE STRPOS(content_json, $1) > 0", kNoteStart), "1");
+        EXPECT_EQ(bench.txn.RunSqlStatementReturningOneValue(
+            "SELECT display_text FROM assistant_messages WHERE STRPOS(content_json, $1) > 0", kNoteStart), "");
+        EXPECT_EQ(bench.txn.RunSqlStatementReturningOneValue(
+            "SELECT COUNT(*) FROM assistant_messages WHERE STRPOS(display_text, $1) > 0", kNoteStart), "0");
+    });
+}
+
+TEST(AssistantTurnRunnerTest, AModelThatAddsNothingToWhatItSaidIsntAskedAgain) {
+    WithBench("TurnNothingNew", [](TurnBench& bench) {
+        bench.claude->QueueResponse(WordsBeside("t", "It opens at 9.", {"cart_add"}));
+        bench.claude->QueueResponse(ResponseJson("[]", "end_turn"));
+        const TurnReply reply = bench.Say("When?");
+        EXPECT_EQ(reply.text, "It opens at 9.");
+        EXPECT_EQ(bench.claude->GetRequests().size(), 2u);
+        EXPECT_THAT(bench.LastContent(), HasSubstr(kNoteStart));
+        EXPECT_EQ(bench.txn.RunSqlStatementReturningOneValue(
+            "SELECT COUNT(*) FROM assistant_messages WHERE display_text = 'Done.'"), "0");
+    });
+}
+
+TEST(AssistantTurnRunnerTest, WithoutWordsOrWithALookupTheResultsGoBackAlone) {
+    WithBench("TurnNoNote", [](TurnBench& bench) {
+        const auto resultsAlone = [&bench](const std::vector<std::string>& ids) {
+            const std::string content = bench.LastContent();  // the blocks point into it
+            const auto blocks = Claude::RawElements(content);
+            ASSERT_TRUE(blocks);
+            ASSERT_EQ(blocks->size(), ids.size());
+            for (size_t i = 0; i < ids.size(); ++i) {
+                EXPECT_THAT(std::string((*blocks)[i]),
+                    StartsWith(R"({"type":"tool_result","tool_use_id":")" + ids[i] + R"(")"));
+            }
+        };
+        bench.claude->QueueToolUse("n0", "cart_add", R"({"text":"a"})");
+        bench.claude->QueueText("It's in your cart.");
+        EXPECT_EQ(bench.Say("Book a").text, "It's in your cart.");
+        resultsAlone({"n0"});
+
+        bench.claude->QueueResponse(WordsBeside("b", " \\n", {"cart_add"}));
+        bench.claude->QueueText("It's there.");
+        EXPECT_EQ(bench.Say("Book a").text, "It's there.");
+        resultsAlone({"b0"});
+
+        bench.claude->QueueResponse(WordsBeside("l", "Let me look.", {"things_find"}));
+        bench.claude->QueueText("There are two.");
+        EXPECT_EQ(bench.Say("How many?").text, "There are two.");
+        resultsAlone({"l0"});
+
+        bench.claude->QueueResponse(WordsBeside("m", "Let me look.", {"cart_add", "things_find"}));
+        bench.claude->QueueText("There are two.");
+        EXPECT_EQ(bench.Say("How many?").text, "There are two.");
+        resultsAlone({"m0", "m1"});
+        EXPECT_THAT(BodyStart(bench.LastRequest()), Not(HasSubstr(kNoteStart)));
+    });
+}
+
+TEST(AssistantTurnRunnerTest, WhatWasSaidIsKeptWhenTheTurnCantFinish) {
+    WithBench("TurnSaidThenStopped", [](TurnBench& bench) {
+        bench.claude->QueueResponse(WordsBeside("t", "It opens at 9.", {"cart_add"}));
+        bench.claude->QueueFailure(Claude::Failure::Overloaded, 529);
+        const TurnReply failed = bench.Say("When?");
+        EXPECT_THAT(failed.text, StartsWith("It opens at 9.\n\nI can't answer right now."));
+        EXPECT_THAT(bench.txn.RunSqlStatementReturningOneValue(
+            "SELECT display_text FROM assistant_messages WHERE id = $1", std::to_string(failed.messageId)),
+            StartsWith("I can't answer right now.")) << "the words before it have a row of their own";
+
+        bench.claude->QueueResponse(WordsBeside("u", "It opens at 9.", {"cart_add"}));
+        bench.claude->QueueResponse(
+            ResponseJson(R"([{"type":"text","text":"Bring a"}])", "max_tokens"));
+        EXPECT_THAT(bench.Say("When?").text,
+            StartsWith("It opens at 9.\n\nBring a\n\nI ran out of room"));
+    });
+}
+
 TEST(AssistantTurnRunnerTest, APausedTurnGoesOn) {
     WithBench("TurnPaused", [](TurnBench& bench) {
         bench.claude->QueueResponse(ResponseJson(R"([{"type":"text","text":"Searching"}])", "pause_turn"));
@@ -1005,8 +1122,12 @@ TEST(AssistantTurnRunnerTest, ASearchIsNoToolCallOfOursAndTheToolItFoundRuns) {
         const Claude::MessagesRequest next = bench.LastRequest();
         ASSERT_GE(next.messages.size(), 2u);
         EXPECT_EQ(next.messages[next.messages.size() - 2].contentJson, answer);
-        EXPECT_EQ(next.messages.back().contentJson,
+        const auto blocks = Claude::RawElements(next.messages.back().contentJson);
+        ASSERT_TRUE(blocks);
+        ASSERT_EQ(blocks->size(), 2u) << "our call's result, and the note that its words are kept";
+        EXPECT_EQ("[" + std::string((*blocks)[0]) + "]",
             UserContent({{"t1", R"({"in_cart":"mat"})", false}}, ""));
+        EXPECT_THAT(std::string((*blocks)[1]), HasSubstr(kNoteStart));
         EXPECT_THAT(next.messages.back().contentJson, Not(HasSubstr("srvtoolu_1")));
         EXPECT_EQ(log.Count("event=tool_search conversation="), 1);
         EXPECT_EQ(log.Count("searches=1 found=cart_add"), 1);

@@ -164,9 +164,9 @@ private:
     ToolsRun RunTools(Turn& turn, const Claude::Response& response, int& toolCalls);
     void RecordCall(Transaction& transaction, const Turn& turn, const Claude::Response& response,
         int64_t costMicros);
-    // Ends the turn with words that aren't the model's. Without a `response` it
-    // failed: the message isn't counted, whatever tools it ran, unless one gave
-    // the browser something to do.
+    // Ends the turn with words that aren't the model's, after any it said while
+    // acting for the person. Without a `response` it failed: the message isn't
+    // counted, whatever tools it ran, unless one gave the browser something to do.
     void EndWith(Turn& turn, const std::string& text, const Claude::Response* response = nullptr);
     void Finish(Transaction& transaction, Turn& turn);
     void TakeBackUnanswered(Transaction& transaction, const Turn& turn);

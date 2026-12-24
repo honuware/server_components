@@ -35,6 +35,12 @@ constexpr const char* kDone = "Done.";
 // For a model that looked things up or acted, then stopped without a word.
 constexpr const char* kSayIt =
     "The person has read nothing from you yet. Answer their message now, in words, from what the tools told you.";
+// For a model that wrote beside calls that only acted, which often writes it all
+// again. It goes in a user message, so it says whose words it is.
+constexpr const char* kAlreadySaid =
+    "(A note from the website, not from the person.) What you wrote beside these calls is already "
+    "part of your reply, and the person will read it. Now add only what is new, such as an answer "
+    "you haven't given yet. If there is nothing new, write nothing.";
 
 // Leaves a transaction, undoing it, with an answer for the person.
 struct Stop {
@@ -440,7 +446,8 @@ void TurnRunner::TakeBackUnanswered(Transaction& transaction, const Turn& turn) 
 }
 
 void TurnRunner::EndWith(Turn& turn, const std::string& text, const Claude::Response* response) {
-    turn.reply.text = text;
+    // The model was told that what it said is part of the reply, so it is here too.
+    turn.reply.text = Joined(turn.said, text);
     const bool gotNothing = response == nullptr && turn.reply.actions.empty();
     if (gotNothing && turn.unanswered) {
         turn.reply.messagesLeft = turn.unanswered->messagesLeft + 1;
@@ -569,6 +576,7 @@ void TurnRunner::Loop(Turn& turn) {
         }
 
         const ToolsRun run = RunTools(turn, response, toolCalls);
+        const bool saidWhileActing = run.onlyActed && !IsBlank(response.text);
         // The calls and their results together, so a server that stops in
         // between leaves nothing half said.
         parts_.transactions->RunInTransaction([&](Transaction& transaction) {
@@ -576,7 +584,7 @@ void TurnRunner::Loop(Turn& turn) {
                 response.contentJson, response.text, &response);
             if (!run.results.empty()) {
                 Add(transaction, turn, DbSchema::kAssistantMessagesRoleUser,
-                    UserContent(run.results, ""), "");
+                    UserContent(run.results, saidWhileActing ? kAlreadySaid : ""), "");
             }
             RecordCall(transaction, turn, response, Claude::CostMicros(response.usage, parts_.prices));
             for (const auto& [name, refused] : run.used) {
@@ -600,7 +608,7 @@ void TurnRunner::Loop(Turn& turn) {
                 }
                 Finish(transaction, turn);
             } else {
-                if (run.onlyActed && !IsBlank(response.text)) {
+                if (saidWhileActing) {
                     turn.said = Joined(turn.said, response.text);
                     turn.saidMessageId = messageId;
                 }
