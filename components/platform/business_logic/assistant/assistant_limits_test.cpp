@@ -188,8 +188,11 @@ TEST(AssistantLimitsTest, UncountingAVisitorsTurnGivesTheirMessageBack) {
         EXPECT_EQ(limits.Check(transaction, Tier::Visitor, visitor.id).limit, Limit::PersonDay);
         limits.UncountTurn(transaction, Tier::Visitor, visitor.id, sent);
         EXPECT_TRUE(limits.Check(transaction, Tier::Visitor, visitor.id).Allowed());
-        EXPECT_EQ(limits.CheckAddress(transaction, "home").messagesLeft,
-                  settings.For(Tier::Visitor).dailyMessages * kVisitorAddressTimes - 1);
+        // Their address got it back too: it has room for all it ever had.
+        for (const char* key : {"2", "3", "4"}) {
+            EXPECT_TRUE(Send(transaction, limits, Tier::Visitor,
+                             AddVisitor(transaction, testDb, key, "home")).Allowed()) << key;
+        }
     });
 }
 
