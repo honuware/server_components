@@ -1,5 +1,6 @@
 #include "util/claude/claude_stand_in.h"
 
+#include <array>
 #include <cstdio>
 #include <filesystem>
 #include <fstream>
@@ -222,49 +223,189 @@ TEST(ClaudeStandInTest, RefusesRulesItCannotPlay) {
              R"({"rules":[{"when":"a","steps":[{"tool":"t"}]}],"otherwise":"x"})",
              R"({"rules":[{"when":"a","steps":[{"text":"a"},{"text":"b"}]}],"otherwise":"x"})",
              R"({"rules":[{"when":"a","steps":[{"tool":"t","input":3},{"text":"b"}]}],"otherwise":"x"})",
-             R"({"rules":[{"when":"a","steps":[{"txt":"a"}]}],"otherwise":"x"})"}) {
+             R"({"rules":[{"when":"a","steps":[{"txt":"a"}]}],"otherwise":"x"})",
+             R"({"rules":[{"when":"a","steps":[{"text":"a","as":"b"}]}],"otherwise":"x"})",
+             R"({"rules":[{"when":"a","steps":[{"tool":"t","as":"","input":{}},{"text":"b"}]}],"otherwise":"x"})",
+             R"({"rules":[{"when":"a","steps":[{"tool":"t","as":"b.c","input":{}},{"text":"b"}]}],"otherwise":"x"})",
+             R"({"rules":[{"when":"a","steps":[{"tool":"t","as":"date","input":{}},{"text":"b"}]}],"otherwise":"x"})"}) {
         EXPECT_THROW(RulesClaude{bad}, std::runtime_error) << bad;
     }
 }
 
-// The walkthrough's questions (the plan's P7.4), with the tools answering.
+// One tool called twice: each step's "as" keeps its own result, and the tool's
+// name is the latest.
+TEST(ClaudeStandInTest, RulesNameTheResultOfAStep) {
+    RulesClaude claude(R"json({"rules": [{"when": "both", "steps": [
+        {"tool": "find", "as": "first", "input": {"text": "a"}},
+        {"tool": "find", "as": "second", "input": {"after": "{{first.id}}"}},
+        {"tool": "open", "input": {"ids": ["{{first.id}}", "{{second.id}}", "{{find.id}}"]}},
+        {"text": "{{first.id}} and {{second.id}}"}]}], "otherwise": "x"})json");
+    MessagesRequest request = Ask("both");
+    Continue(request, claude.Send(request).response.value(), R"({"id":1})");
+    const Response second = claude.Send(request).response.value();
+    EXPECT_EQ(second.toolCalls.at(0).inputJson, R"({"after":1})");
+    Continue(request, second, R"({"id":2})");
+    const Response open = claude.Send(request).response.value();
+    EXPECT_EQ(open.toolCalls.at(0).inputJson, R"({"ids":[1,2,2]})");
+    Continue(request, open, "{}");
+    EXPECT_EQ(claude.Send(request).response.value().text, "1 and 2");
+
+    // They're the turn's own, like the tools' names.
+    request.messages.push_back({Role::Assistant, R"("Done.")"});
+    request.messages.push_back({Role::User, R"("both")"});
+    EXPECT_EQ(claude.Send(request).response.value().toolCalls.at(0).inputJson, R"({"text":"a"})");
+}
+
+TEST(ClaudeStandInTest, RulesGiveANumberAsTextWhenAsked) {
+    RulesClaude claude(R"json({"rules": [{"when": "go (\\w+)", "steps": [
+        {"tool": "find", "input": {}},
+        {"tool": "open", "input": {"id": "{{find.id}}", "value": "{{text.find.id}}", "word": "{{text.match.1}}"}},
+        {"text": "{{text.find.missing}}"}]}], "otherwise": "x"})json");
+    MessagesRequest request = Ask("go home");
+    const std::vector<std::string> played = Play(claude, request, {{"find", R"({"id":5})"}});
+    ASSERT_EQ(played.size(), 3u);
+    EXPECT_EQ(played[1], R"(open {"id":5,"value":"5","word":"home"})");
+    EXPECT_NE(played[2].find("find.missing"), std::string::npos) << played[2];
+}
+
+TEST(ClaudeStandInTest, RulesTakeTheFirstPlaceholderWithAValue) {
+    RulesClaude claude(R"json({"rules": [{"when": "go", "steps": [
+        {"tool": "find", "input": {}},
+        {"tool": "open", "input": {"id": "{{find.id|find.other}}"}},
+        {"text": "It said {{find.a|find.b}}."}]}], "otherwise": "x"})json");
+    const auto play = [&](const std::string& found) {
+        MessagesRequest request = Ask("go");
+        return Play(claude, request, {{"find", found}});
+    };
+    using Played = std::vector<std::string>;
+    EXPECT_EQ(play(R"({"id":1,"other":2,"a":"A","b":"B"})"),
+        (Played{"find {}", R"(open {"id":1})", "It said A."}));
+    EXPECT_EQ(play(R"({"other":2,"b":"B"})"),
+        (Played{"find {}", R"(open {"id":2})", "It said B."}));
+    EXPECT_EQ(play(R"({"id":1})").back(),
+        "The stand-in model found no value for find.a|find.b.");
+}
+
+TEST(ClaudeStandInTest, RulesEndTheTurnWhenThePersonCancelsTheCard) {
+    RulesClaude claude(kRules);
+    MessagesRequest request = Ask("find yoga");
+    Continue(request, claude.Send(request).response.value(),
+        R"({"cancelled":true,"message":"Nothing was changed."})");
+    EXPECT_EQ(claude.Send(request).response.value().text, "Nothing was changed.");
+
+    // A class that is cancelled is something found, not a no.
+    MessagesRequest found = Ask("find yoga");
+    Continue(found, claude.Send(found).response.value(),
+        R"({"cancelled":false,"rows":[{"id":7},{"id":8}]})");
+    EXPECT_EQ(claude.Send(found).response.value().stopReason, StopReason::ToolUse);
+}
+
+// What knottyyoga's tools (its endpoints/assistant_tools) answer, field for field.
+const std::map<std::string, std::string> kSiteResults = {
+    {"services_find", R"({"services":[{"product_id":5,"name":"Massage",
+        "lengths":[{"variant_id":51,"name":"60 Min","minutes":60,"price":"90.00 USD","price_cents":9000}],
+        "needs_a_provider":true,"providers":[{"provider_person_id":9,"name":"Caleb MT"}]}]})"},
+    {"services_find_openings", R"({"openings":[{"facility_id":2,
+        "lengths":[{"variant_id":51,"name":"60 Min","price":"90.00 USD","price_cents":9000}],
+        "when":"Tue Dec 29, 2:00 PM","date":"2026-12-29","time":"14:00","location":"Studio",
+        "provider_person_id":9,"provider":"Caleb MT"}]})"},
+    {"page_open", R"({"done":"The browser is opening the page."})"},
+    {"account_get_weekly_plan", R"({"weekly":[{"class_schedule_slot_id":4,"class_id":1,
+        "class_name":"Flow","every":"Monday at 5:30 PM"}],
+        "next_four_weeks":{"dates":[{"class_schedule_slot_id":4,"class_name":"Flow",
+        "when":"Mon Dec 28, 5:30 PM","date":"2026-12-28","time":"17:30","status":"going"}]}})"},
+    {"account_find_bookings", R"({"bookings":[{"booking_id":21,"name":"Massage","type":"service",
+        "status":"confirmed","when":"Tue Dec 29, 2:00 PM","date":"2026-12-29","time":"14:00"}],
+        "weekly_bookings":{"bookings":[]},"room_rentals":{"rentals":[]}})"},
+    {"schedule_find_times", R"({"times":[{"name":"Yin","kind":"class",
+        "state":"included: no booking needed","when":"Thu Dec 24, 9:00 AM","date":"2026-12-24",
+        "time":"09:00","class_id":3,"class_schedule_slot_id":6}]})"},
+    {"plan_update", R"({"done":"The plan is changed."})"}};
+
+// The walkthrough's questions (the plan's P7.4): each tool's whole input, which
+// its schema takes only with every field there and none besides.
 TEST(ClaudeStandInTest, BuiltInRulesPlayTheWalkthrough) {
     const WednesdayNoon clock;
-    const std::map<std::string, std::string> results = {
-        {"services_find", R"({"rows":[{"id":5,"name":"Massage 60"}]})"},
-        {"services_find_openings",
-            R"({"rows":[{"provider_id":9,"provider":"Sam","start":"2026-12-29 14:00"}]})"},
-        {"shop_find_products", R"({"rows":[{"id":3,"name":"Spa Pass"}]})"},
-        {"account_get_weekly_plan",
-            R"({"dates":[{"slot_id":4,"date":"2026-12-28","class":"Flow"}]})"},
-        {"schedule_find_times", R"({"rows":[{"slot_id":6,"class":"Yin"}]})"},
-        {"account_find_bookings", R"({"rows":[{"id":2,"name":"Massage 60 with Sam"}]})"}};
-    struct Case {
-        std::string words;
-        std::vector<std::string> tools;
-        std::string inText;
-    };
-    const std::vector<Case> cases = {
+    const std::vector<std::pair<std::string, std::vector<std::string>>> cases = {
         {"Any massage openings Tuesday afternoon?",
-            {"services_find", "services_find_openings", "page_open"}, "Sam"},
-        {"Put a massage and a spa pass in my cart",
-            {"services_find", "services_find_openings", "shop_find_products", "cart_add_items"},
-            "Spa Pass"},
-        {"Add a yoga class to my week", {"schedule_find_times", "plan_update"}, "Yin"},
-        {"I can\xE2\x80\x99t make it Monday", {"account_get_weekly_plan", "plan_update"}, "Flow"},
-        {"Cancel my booking", {"account_find_bookings", "page_open"}, "Press Cancel"},
-        {"Can you do my homework?", {}, "only help with this website"}};
-    for (const Case& example : cases) {
+            {R"(services_find {"provider":"","text":"massage"})",
+                R"(services_find_openings {"days":[],"facility_id":0,"from_date":"2026-12-29","product_id":5,"provider_person_id":0,"time_of_day":"afternoon","to_date":"2026-12-29","variant_id":0})",
+                R"(page_open {"params":[{"name":"productId","value":"5"},{"name":"provider","value":"9"},{"name":"date","value":"2026-12-29"}],"route":"service_booking"})",
+                "Here are Tuesday's openings for Massage with Caleb MT. Pick a time on this page."}},
+        {"Add a yoga class to my week",
+            {R"(schedule_find_times {"class_id":0,"days":[],"facility_id":0,"from_date":"2026-12-24","instructor":"","kinds":["class"],"only_bookable":true,"only_mine":false,"time_of_day":"any","to_date":"2026-12-29"})",
+                R"(plan_update {"action":"add_weekly","class_schedule_slot_id":6,"date":"","note":"","with_linked_classes":false})",
+                "Yin: The plan is changed."}},
+        {"I can\xE2\x80\x99t make it Monday",
+            {"account_get_weekly_plan {}",
+                R"(plan_update {"action":"not_going","class_schedule_slot_id":4,"date":"2026-12-28","note":"","with_linked_classes":false})",
+                "Flow on Mon Dec 28, 5:30 PM: The plan is changed."}},
+        {"Cancel my booking",
+            {R"(account_find_bookings {"booking_id":0,"status":"upcoming","type":"any"})",
+                R"(page_open {"params":[{"name":"booking","value":"21"}],"route":"my_bookings"})",
+                "Here's Massage. The page shows what you'd get back. Press Cancel there if you want to go ahead."}},
+        {"Can you do my homework?",
+            {"I can only help with this website and what you can do on it."}}};
+    for (const auto& [words, expected] : cases) {
         RulesClaude claude(BuiltInRules());
-        MessagesRequest request = Ask(example.words);
-        std::vector<std::string> played = Play(claude, request, results);
-        ASSERT_EQ(played.size(), example.tools.size() + 1) << example.words;
-        EXPECT_NE(played.back().find(example.inText), std::string::npos) << played.back();
-        for (size_t i = 0; i < example.tools.size(); ++i) {
-            EXPECT_EQ(played[i].substr(0, played[i].find(' ')), example.tools[i]);
-            EXPECT_EQ(played[i].find("{{"), std::string::npos) << played[i];
-        }
+        MessagesRequest request = Ask(words);
+        EXPECT_EQ(Play(claude, request, kSiteResults), expected) << words;
     }
+}
+
+// plan_update answers without a "done" when there's nothing to change, and when
+// another class on the plan is linked to this one.
+TEST(ClaudeStandInTest, BuiltInRulesSayWhatThePlanAnsweredWhenNothingChanged) {
+    const WednesdayNoon clock;
+    const std::vector<std::array<std::string, 3>> cases = {
+        {"Add a yoga class to my week", R"({"already":"It's on their weekly plan."})",
+            "Yin: It's on their weekly plan."},
+        {"Add a yoga class to my week",
+            R"({"changed":false,"question":"This class needs Flow, Mondays at 5:30 PM too. Add both?",
+                "if_yes":"Call plan_update again with with_linked_classes true."})",
+            "Yin: This class needs Flow, Mondays at 5:30 PM too. Add both?"},
+        {"I can't make it Monday",
+            R"({"changed":false,"question":"These need this class: Yin, Thursdays at 9:00 AM. Change them too?",
+                "if_yes":"Call plan_update again with with_linked_classes true."})",
+            "Flow on Mon Dec 28, 5:30 PM: These need this class: Yin, Thursdays at 9:00 AM. Change them too?"}};
+    for (const auto& [words, answer, expected] : cases) {
+        RulesClaude claude(BuiltInRules());
+        std::map<std::string, std::string> results = kSiteResults;
+        results["plan_update"] = answer;
+        MessagesRequest request = Ask(words);
+        const std::vector<std::string> played = Play(claude, request, results);
+        ASSERT_EQ(played.size(), 3u) << words;
+        EXPECT_EQ(played.back(), expected);
+    }
+}
+
+// Spa time is a service like the massage, so the same two tools find both.
+TEST(ClaudeStandInTest, BuiltInRulesPutAMassageAndSpaTimeInTheCart) {
+    const WednesdayNoon clock;
+    RulesClaude claude(BuiltInRules());
+    MessagesRequest request = Ask("Book a massage and spa time");
+    const auto next = [&] { return claude.Send(request).response.value(); };
+    const auto call = [](const Response& reply) {
+        return reply.toolCalls.at(0).name + " " + reply.toolCalls.at(0).inputJson;
+    };
+    Continue(request, next(), kSiteResults.at("services_find"));
+    Continue(request, next(), kSiteResults.at("services_find_openings"));
+    const Response findSpa = next();
+    EXPECT_EQ(call(findSpa), R"(services_find {"provider":"","text":"spa"})");
+    Continue(request, findSpa, R"({"services":[{"product_id":7,"name":"Spa Time","lengths":[],"needs_a_provider":false}]})");
+    const Response spaTimes = next();
+    EXPECT_EQ(call(spaTimes),
+        R"(services_find_openings {"days":[],"facility_id":0,"from_date":"2026-12-30","product_id":7,"provider_person_id":0,"time_of_day":"any","to_date":"2026-12-30","variant_id":0})");
+    // A service in a room of its own: its openings name no provider.
+    Continue(request, spaTimes, R"({"openings":[{"facility_id":3,"lengths":[{"variant_id":71,"name":"90 Min"}],
+        "when":"Wed Dec 30, 9:00 AM","date":"2026-12-30","time":"09:00"}]})");
+    const Response cart = next();
+    EXPECT_EQ(call(cart), R"(cart_add_items {"items":[)"
+        R"({"date":"2026-12-29","facility_id":2,"id":5,"provider_person_id":9,"quantity":1,"time":"14:00","type":"service","variant_id":51},)"
+        R"({"date":"2026-12-30","facility_id":3,"id":7,"provider_person_id":0,"quantity":1,"time":"09:00","type":"service","variant_id":71}]})");
+    Continue(request, cart, R"({"in_cart":[],"note":"The cart page is opening."})");
+    EXPECT_EQ(next().text,
+        "I've put Massage and Spa Time in your cart. Nothing is booked until you pay.");
 }
 
 TEST(ClaudeStandInTest, TheSettingIsTheBuiltInRulesOrAFile) {

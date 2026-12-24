@@ -48,8 +48,9 @@ private:
 //     {"when": "\\bopenings?\\b",
 //      "steps": [
 //        {"tool": "services_find", "input": {"text": "massage"}},
-//        {"tool": "page_open", "input": {"id": "{{services_find.rows.0.id}}"}},
-//        {"text": "Here are {{services_find.rows.0.name}} times."}
+//        {"tool": "services_find_openings",
+//         "input": {"product_id": "{{services_find.services.0.product_id}}"}},
+//        {"text": "Here are {{services_find.services.0.name}} times."}
 //      ]}],
 //    "otherwise": "I can only help with this website."}
 //
@@ -58,13 +59,19 @@ private:
 // tool calls, then a text that ends the turn. A step's {{...}} is filled with:
 //   {{tool.path.0.name}}  that tool's latest result since the person spoke, at
 //                         that path; {{tool}} is the whole of it;
+//   {{name.path.0.name}}  the same, from the step with "as": "name", for a rule
+//                         that calls one tool twice;
 //   {{match.1}}           what the pattern's first group matched;
 //   {{date.today}}, {{date.tomorrow}}, {{date.tuesday}}
 //                         a date such as 2026-12-29, the weekday being the next
-//                         one after today, by Util::NowUs() in UTC.
+//                         one after today, by Util::NowUs() in UTC;
+//   {{text.tool.path}}    any of these as text, for an input that takes only text;
+//   {{tool.a|tool.b}}     the first of these that has a value, for a tool that
+//                         answers in more than one way.
 // A placeholder that is a whole JSON string keeps its value's type, so a number
-// stays a number. When a tool answers with an error or a refusal, or a
-// placeholder has no value, the reply says so and the turn ends.
+// stays a number. When a tool answers with an error or a refusal, the person
+// cancels its card, or a placeholder has no value, the reply says so and the turn
+// ends.
 class RulesClaude : public ClaudeClient {
 public:
     // Throws std::runtime_error, saying what's wrong, for rules it can't play.
