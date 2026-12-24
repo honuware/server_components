@@ -33,6 +33,10 @@ public:
     // With nothing left to play: Failure::BadResponse.
     SendResult Send(const MessagesRequest& request) override;
 
+    // As a source without tool search; it has it unless told otherwise.
+    void SetOffersToolSearch(bool offers) { offersToolSearch_ = offers; }
+    bool OffersToolSearch() const override { return offersToolSearch_; }
+
     std::vector<MessagesRequest> GetRequests() const;
     size_t RepliesLeft() const;
 
@@ -40,6 +44,7 @@ private:
     mutable std::mutex mutex_;
     std::queue<SendResult> replies_;
     std::vector<MessagesRequest> requests_;
+    bool offersToolSearch_ = true;
 };
 
 // For walkthroughs: answers from a JSON file of rules.
@@ -72,6 +77,10 @@ private:
 // stays a number. When a tool answers with an error or a refusal, the person
 // cancels its card, or a placeholder has no value, the reply says so and the turn
 // ends.
+//
+// A step whose tool the request defers ("defer_loading": true) is searched for
+// first, as Claude would: the reply has the search and what it found ahead of
+// the call, unless an earlier reply in the conversation found the tool already.
 class RulesClaude : public ClaudeClient {
 public:
     // Throws std::runtime_error, saying what's wrong, for rules it can't play.

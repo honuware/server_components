@@ -41,6 +41,16 @@ std::string ToolUseBlocks(
         + R"(,"input":)" + std::string(inputJson) + "}]";
 }
 
+// A search for `name` that found it, as the API sends one: the call to Claude's
+// own tool, then its result. Without the closing bracket, for a block to follow.
+std::string ToolSearchBlocks(std::string_view id, std::string_view name) {
+    return R"([{"type":"server_tool_use","id":)" + JsonString(id) + R"(,"name":)"
+        + JsonString(kToolSearchToolName) + R"(,"input":{"query":)" + JsonString(name)
+        + R"(}},{"type":"tool_search_tool_result","tool_use_id":)" + JsonString(id)
+        + R"(,"content":{"type":"tool_search_tool_search_result","tool_references":)"
+        + R"([{"type":"tool_reference","tool_name":)" + JsonString(name) + "}]}}";
+}
+
 SendResult ReplyFrom(std::string_view responseJson) {
     SendResult result;
     result.response = ParseResponse(responseJson);
@@ -213,6 +223,34 @@ Turn ReadTurn(const MessagesRequest& request) {
         }
     }
     return turn;
+}
+
+// Whether the request sends `tool` deferred, for Claude to search for.
+bool IsDeferred(const MessagesRequest& request, const std::string& tool) {
+    if (request.toolsJson.empty()) return false;
+    for (const Json::Value& one : Json::Value::FromText(request.toolsJson).GetArray()) {
+        const Json::Value* deferred = nullptr;
+        if (TextMember(one, "name") == tool && one.HasChild("defer_loading", &deferred)) {
+            return deferred->Is<bool>() && deferred->Get<bool>();
+        }
+    }
+    return false;
+}
+
+// Whether a search earlier in the conversation found `tool`: the API keeps a
+// found tool loaded from there on.
+bool WasFound(const MessagesRequest& request, const std::string& tool) {
+    for (const Message& message : request.messages) {
+        if (message.role != Role::Assistant) continue;
+        const std::optional<Response> reply =
+            ParseResponse(R"({"type":"message","content":)" + message.contentJson + "}");
+        if (!reply) continue;
+        if (std::find(reply->toolsFound.begin(), reply->toolsFound.end(), tool)
+            != reply->toolsFound.end()) {
+            return true;
+        }
+    }
+    return false;
 }
 
 std::string DateFor(const std::string& name) {
@@ -435,9 +473,14 @@ SendResult RulesClaude::Send(const MessagesRequest& request) {
             const Step& step = rule.steps[std::min(turn.repliesSince, rule.steps.size() - 1)];
             try {
                 if (step.tool.empty()) return say(Fill(step.text, turn).ToSimpleString());
-                return reply(ToolUseBlocks("toolu_standin_" + number, step.tool,
-                                 FillAll(step.input, turn).ToString()),
-                    "tool_use");
+                const std::string call = ToolUseBlocks("toolu_standin_" + number, step.tool,
+                    FillAll(step.input, turn).ToString());
+                if (IsDeferred(request, step.tool) && !WasFound(request, step.tool)) {
+                    return reply(ToolSearchBlocks("srvtoolu_standin_" + number, step.tool) + ","
+                            + call.substr(1),
+                        "tool_use");
+                }
+                return reply(call, "tool_use");
             } catch (const NoValue& missing) {
                 return say(std::string("The stand-in model found no value for ")
                     + missing.what() + ".");

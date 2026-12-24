@@ -36,6 +36,14 @@ struct Message {
 
 enum class Effort { Low, Medium, High };
 
+// Claude's own tool that finds the tools a request sends with "defer_loading":
+// true, so that a large set isn't all read before the first word. The search runs
+// on Claude's side and comes back in the answer as a server_tool_use block and a
+// tool_search_tool_result block, which go back unchanged in the next request.
+// https://platform.claude.com/docs/en/agents-and-tools/tool-use/tool-search-tool
+inline constexpr const char* kToolSearchToolName = "tool_search_tool_bm25";
+inline constexpr const char* kToolSearchToolType = "tool_search_tool_bm25_20251119";
+
 enum class ToolChoice {
     Auto,  // Claude decides
     None,  // no tool calls this time; the tools stay in the cached prefix
@@ -128,6 +136,11 @@ struct Response {
     // Run these only when stopReason is ToolUse: at any other stop one may be cut
     // short.
     std::vector<ToolCall> toolCalls;
+    // Claude's own searches for deferred tools in this answer, and the tools they
+    // found, in order. Nothing to run or to answer: they are already in
+    // contentJson, results and all.
+    int toolSearches = 0;
+    std::vector<std::string> toolsFound;
     StopReason stopReason = StopReason::Other;
     std::string stopReasonText;
     // Only with StopReason::Refusal, and either may still be empty.

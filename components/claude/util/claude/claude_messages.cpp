@@ -196,6 +196,17 @@ std::optional<Response> ParseResponse(std::string_view body) {
             call.inputJson = std::string(RawMember(raw, "input").value_or("{}"));
             if (call.id.empty() || call.name.empty()) return std::nullopt;
             response.toolCalls.push_back(std::move(call));
+        } else if (block.type == "server_tool_use") {
+            if (StringMember(raw, "name") == kToolSearchToolName) ++response.toolSearches;
+        } else if (block.type == "tool_search_tool_result") {
+            // An error (tool_search_tool_result_error) has no references.
+            const auto result = RawMember(raw, "content");
+            const auto references = result ? RawMember(*result, "tool_references") : std::nullopt;
+            const auto found = references ? RawElements(*references) : std::nullopt;
+            for (std::string_view reference : found.value_or(std::vector<std::string_view>{})) {
+                const std::string name = StringMember(reference, "tool_name");
+                if (!name.empty()) response.toolsFound.push_back(name);
+            }
         }
         response.blocks.push_back(std::move(block));
     }

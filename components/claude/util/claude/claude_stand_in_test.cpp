@@ -107,6 +107,13 @@ TEST(ClaudeStandInTest, ScriptedPlaysBlocksResponsesAndFailures) {
     EXPECT_EQ(claude.GetRequests().size(), 4u);
 }
 
+TEST(ClaudeStandInTest, ScriptedHasToolSearchUnlessToldOtherwise) {
+    ScriptedClaude claude;
+    EXPECT_TRUE(claude.OffersToolSearch());
+    claude.SetOffersToolSearch(false);
+    EXPECT_FALSE(claude.OffersToolSearch());
+}
+
 TEST(ClaudeStandInTest, ScriptedRefusesAResponseTheApiWouldNotSend) {
     ScriptedClaude claude;
     EXPECT_THROW(claude.QueueResponse("{}"), std::invalid_argument);
@@ -138,6 +145,47 @@ TEST(ClaudeStandInTest, RulesPlayATwoStepToolLoop) {
             R"(find {"day":"2026-12-29","max":3,"text":"yoga"})",
             R"(open {"ids":[8],"label":"No. 8"})",
             "Opened B for 2026-12-23, 2026-12-24."}));
+}
+
+TEST(ClaudeStandInTest, RulesSearchForADeferredToolBeforeCallingItTheFirstTime) {
+    RulesClaude claude(R"json({"rules": [
+      {"when": "twice", "steps": [
+        {"tool": "find", "input": {}}, {"tool": "open", "input": {}},
+        {"tool": "open", "input": {}}, {"text": "Done."}]}],
+    "otherwise": "Off topic."})json");
+    MessagesRequest request = Ask("twice");
+    request.toolsJson =
+        R"([{"type":"tool_search_tool_bm25_20251119","name":"tool_search_tool_bm25"},)"
+        R"({"name":"find","description":"d","input_schema":{"type":"object"}},)"
+        R"({"name":"open","description":"d","input_schema":{"type":"object"},"defer_loading":true}])";
+
+    // A loaded tool is called outright.
+    const Response first = claude.Send(request).response.value();
+    EXPECT_EQ(first.toolSearches, 0);
+    ASSERT_EQ(first.blocks.size(), 1u);
+    Continue(request, first, "{}");
+
+    // A deferred one is found first, in the blocks the API sends.
+    const Response second = claude.Send(request).response.value();
+    EXPECT_EQ(second.stopReason, StopReason::ToolUse);
+    ASSERT_EQ(second.blocks.size(), 3u);
+    EXPECT_EQ(second.blocks[0].type, "server_tool_use");
+    EXPECT_EQ(second.blocks[1].type, "tool_search_tool_result");
+    EXPECT_EQ(second.toolSearches, 1);
+    EXPECT_EQ(second.toolsFound, (std::vector<std::string>{"open"}));
+    ASSERT_EQ(second.toolCalls.size(), 1u);
+    EXPECT_EQ(second.toolCalls[0].name, "open");
+    EXPECT_EQ(StringFromJson(RawMember(second.blocks[1].rawJson, "tool_use_id").value()),
+        StringFromJson(RawMember(second.blocks[0].rawJson, "id").value()));
+    Continue(request, second, "{}");
+
+    // Once found it stays loaded.
+    const Response third = claude.Send(request).response.value();
+    EXPECT_EQ(third.toolSearches, 0);
+    ASSERT_EQ(third.toolCalls.size(), 1u);
+    EXPECT_EQ(third.toolCalls[0].name, "open");
+    Continue(request, third, "{}");
+    EXPECT_EQ(claude.Send(request).response.value().text, "Done.");
 }
 
 TEST(ClaudeStandInTest, RulesAnswerTheSameEveryRun) {
