@@ -101,7 +101,16 @@ TEST(VideoKeyValueTableTest, ACategoryAndAddedTimeComeBackOrAreNone) {
         video.categoryId = VideoTest::AddCategory(transaction, testDb, "Rope");
         video.addedAtUs = 1773144000000000;
 
-        const int64_t id = videos.AddVideo(transaction, VideoToKeyValueTable(video));
+        // What a save writes carries neither, so saving a video's own fields
+        // leaves its filing alone; whoever files it writes the two columns.
+        const KeyValueTable written = VideoToKeyValueTable(video);
+        EXPECT_EQ(written.count("category_id"), 0u);
+        EXPECT_EQ(written.count("added_at"), 0u);
+        const int64_t id = videos.AddVideo(transaction, written);
+        EXPECT_FALSE(VideoFromKeyValueTable(videos.GetVideo(transaction, id)).categoryId.has_value());
+        ASSERT_TRUE(videos.UpdateVideo(transaction, id, {
+            { "category_id", std::to_string(*video.categoryId) },
+            { "added_at", std::to_string(*video.addedAtUs) } }));
         KeyValueTable row = videos.GetVideo(transaction, id);
         VideoRecord read = VideoFromKeyValueTable(row);
         EXPECT_EQ(read.categoryId, video.categoryId);
