@@ -2,6 +2,8 @@
 
 #include <crow.h>
 
+#include "endpoints/video_endpoint_helper.h"
+
 // Live sessions: what a visitor sees, and scheduling and running them. Times are
 // microseconds since epoch.
 //
@@ -33,12 +35,21 @@
 //     move it can't make. Asking again for the one it has is harmless.
 //   POST /api/live_session_attach_recording {id, video_id} -> {id}. Once the session
 //     has ended (409 before); null takes the recording off.
+//
+// While the app's Live::WatchRoutesGate says they are closed, the two routes for
+// anyone answer 404 to everyone, managers too: the answer for a session that doesn't
+// exist. The managers' routes go on.
 namespace Endpoints {
 
 namespace LiveRoutes {
 
 // The one answer for a session that isn't there and one the caller may not watch.
 crow::response SessionNotFound();
+
+// The handler, asked only while the app's Live::WatchRoutesGate says open (or there is
+// none). Closed, the answer is SessionNotFound() and the request isn't looked at:
+// nothing it holds, nor who sent it, changes the answer.
+VideoRoutes::Handler WhenOpen(VideoRoutes::Handler handler);
 
 }  // namespace LiveRoutes
 

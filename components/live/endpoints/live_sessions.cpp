@@ -7,6 +7,7 @@
 #include <vector>
 
 #include "business_logic/live/live_session_service.h"
+#include "business_logic/live/watch_routes_gate.h"
 #include "business_logic/video/playback_resolver.h"
 #include "business_logic/video/video_access_policy.h"
 #include "business_logic/video/video_service.h"
@@ -20,6 +21,20 @@ namespace Endpoints {
 
 crow::response LiveRoutes::SessionNotFound() {
     return ErrorResponse::NotFound("There is no such live session.");
+}
+
+VideoRoutes::Handler LiveRoutes::WhenOpen(VideoRoutes::Handler handler) {
+    return [handler = std::move(handler)](
+               EndpointAuthHelper& helper, Transaction& transaction,
+               const crow::request& req, crow::response& resp) -> Json::Value {
+        const auto gate = helper.GetService<Live::WatchRoutesGate>();
+        if (gate
+            && !gate->IsOpen(transaction, helper.GetDatabaseHelper(), helper.GetSecretsHelper())) {
+            resp = SessionNotFound();
+            return {};
+        }
+        return handler(helper, transaction, req, resp);
+    };
 }
 
 namespace {
@@ -238,16 +253,16 @@ public:
         CROW_ROUTE(webApp->GetApp(), "/api/live_sessions")
             .methods(crow::HTTPMethod::Get)(
                 [=](const crow::request& req, crow::response& resp) {
-                    Handle(webApp, req, resp, SessionUse::Reads, &ListSessions);
+                    Handle(webApp, req, resp, SessionUse::Reads, WhenOpen(&ListSessions));
                 });
         CROW_ROUTE(webApp->GetApp(), "/api/live_session/<int>")
             .methods(crow::HTTPMethod::Get)(
                 [=](const crow::request& req, crow::response& resp, int64_t sessionId) {
                     Handle(webApp, req, resp, SessionUse::Reads,
-                        [sessionId](EndpointAuthHelper& helper, Transaction& transaction,
+                        WhenOpen([sessionId](EndpointAuthHelper& helper, Transaction& transaction,
                             const crow::request&, crow::response& answer) {
                             return GetSession(helper, transaction, answer, sessionId);
-                        });
+                        }));
                 });
         CROW_ROUTE(webApp->GetApp(), "/api/manage_live_sessions")
             .methods(crow::HTTPMethod::Get)(

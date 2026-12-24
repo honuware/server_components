@@ -207,3 +207,77 @@ TEST(ParticipationEndpointTest, ASessionTheyMayNotWatchIsNotThere) {
 }
 
 }  // namespace
+
+// ---- closed by the app ----
+
+namespace {
+
+// With the site's sessions closed nobody asks to join or comes on stage, whatever
+// they send, and nobody is kept on camera either.
+TEST(ParticipationEndpointTest, AClosedSiteTakesNoGuestsAndLetsThemLeave) {
+    ServerConfigScope serverConfig;
+    TestDatabaseUtil testDb;
+    testDb.RunInTransaction("ParticipationClosed", [&](Transaction& transaction) {
+        EndpointTestHelper endpointHelper(transaction, testDb);
+        const int64_t session = AddSession(transaction, testDb, "One");
+        const std::string own = "/api/live_participation/" + std::to_string(session);
+        const std::string inSession = IdBody("session_id", session);
+        SetLivePageShown(endpointHelper, true);
+        const SignedIn host = SignInAsHost(endpointHelper, transaction, "host@example.com");
+        const SignedIn bo = SignInAsMember(endpointHelper, transaction, "bo@example.com");
+        const int64_t boRequest = AddParticipant(transaction, testDb, session, bo.personId, "on_stage");
+        const SignedIn cy = SignInAsMember(endpointHelper, transaction, "cy@example.com");
+        const int64_t cyRequest = AddParticipant(transaction, testDb, session, cy.personId, "invited");
+        const int64_t deeRequest = AddParticipant(transaction, testDb, session,
+            AddPerson(transaction, testDb, "dee@example.com"), "requested");
+        const SignedIn ana = SignInAsMember(endpointHelper, transaction, "ana@example.com");
+        const std::string ask = AskBody(endpointHelper, session);
+        const crow::response missing = Get(endpointHelper, "/api/live_participation/999999999");
+        ASSERT_EQ(missing.code, 404);
+
+        SetLivePageShown(endpointHelper, false);
+        const auto expectClosed = [&](const char* who) {
+            const auto expectNotThere = [&](const crow::response& response, const std::string& what) {
+                EXPECT_EQ(response.code, 404) << who << " " << what;
+                EXPECT_EQ(response.body, missing.body) << who << " " << what;
+            };
+            expectNotThere(Get(endpointHelper, own), own);
+            for (const std::string& url : { "/api/live_join_request", "/api/live_stage_enter" }) {
+                for (const std::string& body : { ask, inSession, std::string("not json") }) {
+                    expectNotThere(Post(endpointHelper, url, body), url + " " + body);
+                }
+            }
+        };
+        expectClosed("somebody who never asked");
+        EXPECT_EQ(CountRows(transaction, "live_participants"), 3);
+        SignInAgain(endpointHelper, cy);
+        expectClosed("an invited guest");
+        EXPECT_EQ(StatusOf(transaction, cyRequest), "invited");
+        SignOut(endpointHelper);
+        expectClosed("signed out");
+
+        // Getting off camera, and turning an invitation down, never ask the gate.
+        SignInAgain(endpointHelper, bo);
+        expectClosed("a guest on stage");
+        const crow::response left = Post(endpointHelper, "/api/live_stage_leave", inSession);
+        EXPECT_EQ(left.code, 200) << left.body;
+        EXPECT_EQ(StatusOf(transaction, boRequest), "left");
+        SignInAgain(endpointHelper, cy);
+        EXPECT_EQ(Post(endpointHelper, "/api/live_join_cancel", inSession).code, 200);
+        EXPECT_NE(StatusOf(transaction, cyRequest), "invited");
+
+        // The host still sees who is there and can act on them.
+        SignInAgain(endpointHelper, host);
+        expectClosed("the host");
+        EXPECT_EQ(Get(endpointHelper, "/api/live_participants/" + std::to_string(session)).code, 200);
+        EXPECT_EQ(Post(endpointHelper, "/api/live_participant_decline", IdBody("id", deeRequest)).code, 200);
+        EXPECT_EQ(StatusOf(transaction, deeRequest), "declined");
+
+        SetLivePageShown(endpointHelper, true);
+        SignInAgain(endpointHelper, ana);
+        const crow::response asked = Post(endpointHelper, "/api/live_join_request", ask);
+        EXPECT_EQ(asked.code, 200) << asked.body;
+    });
+}
+
+}  // namespace

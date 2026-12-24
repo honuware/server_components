@@ -231,15 +231,15 @@ public:
             .methods(crow::HTTPMethod::Get)(
                 [=](const crow::request& req, crow::response& resp, int64_t sessionId) {
                     Handle(webApp, req, resp, SessionUse::Reads,
-                        [sessionId](EndpointAuthHelper& helper, Transaction& transaction,
+                        WhenOpen([sessionId](EndpointAuthHelper& helper, Transaction& transaction,
                             const crow::request&, crow::response& answer) {
                             return GetOwnParticipation(helper, transaction, answer, sessionId);
-                        });
+                        }));
                 });
         CROW_ROUTE(webApp->GetApp(), "/api/live_join_request")
             .methods(crow::HTTPMethod::Post)(
                 [=](const crow::request& req, crow::response& resp) {
-                    Handle(webApp, req, resp, SessionUse::Reads, ChangingOwn(true, &RequestToJoin));
+                    Handle(webApp, req, resp, SessionUse::Reads, WhenOpen(ChangingOwn(true, &RequestToJoin)));
                 });
         CROW_ROUTE(webApp->GetApp(), "/api/live_join_cancel")
             .methods(crow::HTTPMethod::Post)(
@@ -249,7 +249,7 @@ public:
         CROW_ROUTE(webApp->GetApp(), "/api/live_stage_enter")
             .methods(crow::HTTPMethod::Post)(
                 [=](const crow::request& req, crow::response& resp) {
-                    Handle(webApp, req, resp, SessionUse::Reads, ChangingOwn(true, &EnterStage));
+                    Handle(webApp, req, resp, SessionUse::Reads, WhenOpen(ChangingOwn(true, &EnterStage)));
                 });
         CROW_ROUTE(webApp->GetApp(), "/api/live_stage_leave")
             .methods(crow::HTTPMethod::Post)(
