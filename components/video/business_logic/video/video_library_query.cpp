@@ -38,6 +38,7 @@ const char* KindName(LevelKind kind) {
         case LevelKind::Tag: return "tag";
         case LevelKind::NewVideos: return "new";
         case LevelKind::NotWatched: return "unwatched";
+        case LevelKind::Saved: return "saved";
     }
     return "";
 }
@@ -179,9 +180,11 @@ LibraryProblem ParseStack(std::string_view text, std::vector<StackLevel>& levels
             level.kind = LevelKind::NewVideos;
         } else if (name == KindName(LevelKind::NotWatched)) {
             level.kind = LevelKind::NotWatched;
+        } else if (name == KindName(LevelKind::Saved)) {
+            level.kind = LevelKind::Saved;
         } else {
             return Problem("stack",
-                "A filter is instructor, category, tag, new or unwatched, and \""
+                "A filter is instructor, category, tag, new, unwatched or saved, and \""
                     + std::string(name.substr(0, 20)) + "\" is none of them.");
         }
         if (colon != std::string_view::npos) {
@@ -364,6 +367,14 @@ std::string VideoLibraryQuery::Narrowing(
                     sql += " AND NOT EXISTS (SELECT 1 FROM video_watches nw "
                         "WHERE nw.video_id = v.id AND nw.finished_at IS NOT NULL "
                         "AND nw.person_id = "
+                        + params.AddParam(StringFromInt(*viewer_.viewerPersonId)) + "::bigint)";
+                }
+                break;
+            case LevelKind::Saved:
+                // Signed out, nobody is known to have saved anything.
+                if (viewer_.viewerPersonId.has_value()) {
+                    sql += " AND EXISTS (SELECT 1 FROM video_saves ns "
+                        "WHERE ns.video_id = v.id AND ns.person_id = "
                         + params.AddParam(StringFromInt(*viewer_.viewerPersonId)) + "::bigint)";
                 }
                 break;

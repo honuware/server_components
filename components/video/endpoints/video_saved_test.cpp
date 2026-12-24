@@ -181,6 +181,14 @@ TEST(VideoSavedEndpointTest, AViewIsSavedRenamedAndDeleted) {
         EXPECT_THAT(ViewNames(endpointHelper),
             ElementsAre("New this week=new;unwatched/", "Rope by Jenn=instructor:3;category:1/climb"));
 
+        // A view may hold the Saved filter.
+        response = save(R"({"name":"Saved rope","stack":"saved;category:1"})");
+        ASSERT_EQ(response.code, 200) << response.body;
+        EXPECT_THAT(ViewNames(endpointHelper), ElementsAre("New this week=new;unwatched/",
+            "Rope by Jenn=instructor:3;category:1/climb", "Saved rope=saved;category:1/"));
+        EXPECT_EQ(Post(endpointHelper, "/api/video_saved_view_delete",
+            R"({"id":)" + S(Parse(response)["id"].Get<int64_t>()) + "}").code, 200);
+
         // Renamed, under the same ID.
         response = save(R"({"id":)" + S(view) + R"(,"name":"Rope","stack":"category:1"})");
         ASSERT_EQ(response.code, 200) << response.body;
@@ -239,6 +247,7 @@ TEST(VideoSavedEndpointTest, NobodyElseSeesItNotEvenAnAdmin) {
             SCOPED_TRACE(who);
             // Their own lists are empty.
             EXPECT_THAT(Titles(Get(endpointHelper, "/api/video_saved")), IsEmpty());
+            EXPECT_THAT(Titles(Get(endpointHelper, "/api/video_library_videos?stack=saved")), IsEmpty());
             EXPECT_THAT(Titles(Get(endpointHelper, "/api/video_library_continue")), IsEmpty());
             EXPECT_THAT(ViewNames(endpointHelper), IsEmpty());
             // The video shows as they left it themselves: not saved, not finished.
