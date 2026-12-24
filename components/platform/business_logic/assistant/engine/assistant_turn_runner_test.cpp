@@ -188,7 +188,8 @@ std::string ToolSearch(const std::string& id, const std::string& query,
 // The names of the request's tools, with " deferred" after one that is.
 std::vector<std::string> SentTools(const Claude::MessagesRequest& request) {
     std::vector<std::string> names;
-    for (const Json::Value& tool : Json::Value::FromText(request.toolsJson).GetArray()) {
+    const Json::Value tools = Json::Value::FromText(request.toolsJson);
+    for (const Json::Value& tool : tools.GetArray()) {
         const Json::Value* deferred = nullptr;
         names.push_back(tool["name"].Get<std::string>()
             + (tool.HasChild("defer_loading", &deferred) && deferred->Get<bool>() ? " deferred" : ""));

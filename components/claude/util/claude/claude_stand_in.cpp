@@ -228,7 +228,9 @@ Turn ReadTurn(const MessagesRequest& request) {
 // Whether the request sends `tool` deferred, for Claude to search for.
 bool IsDeferred(const MessagesRequest& request, const std::string& tool) {
     if (request.toolsJson.empty()) return false;
-    for (const Json::Value& one : Json::Value::FromText(request.toolsJson).GetArray()) {
+    // Kept while its array is read.
+    const Json::Value tools = Json::Value::FromText(request.toolsJson);
+    for (const Json::Value& one : tools.GetArray()) {
         const Json::Value* deferred = nullptr;
         if (TextMember(one, "name") == tool && one.HasChild("defer_loading", &deferred)) {
             return deferred->Is<bool>() && deferred->Get<bool>();
