@@ -16,6 +16,10 @@ namespace Endpoints {
 // the password, until sign-in's window has passed
 // (Auth::PersonHelper::CheckCurrentPassword). They are counted apart from wrong
 // sign-ins, so they can't lock the account's owner out of signing in elsewhere.
+//
+// A new password that doesn't meet the rules (Auth::PasswordPolicy) is a 400 with
+// `field` "new_password" and the rule's code as `constraint`, answered only once
+// old_password is found right.
 void UpdateUserPassword(
     EndpointAuthHelper& endpointAuthHelper,
     const crow::request& req,

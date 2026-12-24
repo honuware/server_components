@@ -534,7 +534,7 @@ TEST(ExternalLoginLinkerTest, ResettingThePasswordTakesAwayTheMicrosoftLinkTheAc
         std::smatch match;
         ASSERT_TRUE(std::regex_search(body, match, std::regex("secret=([A-Za-z0-9_-]+)")));
         ASSERT_EQ(reset.CompleteReset(f.transaction, f.secrets, "owner@example.com",
-                                      match[1].str(), "owners-password").outcome,
+                                      match[1].str(), "a-fresh-secret").outcome,
                   PasswordResetOutcome::Success);
 
         EXPECT_TRUE(f.logins.ListForPerson(f.transaction, made.personId).empty());
@@ -544,7 +544,7 @@ TEST(ExternalLoginLinkerTest, ResettingThePasswordTakesAwayTheMicrosoftLinkTheAc
 
         // The owner's own Microsoft account links with the password they set.
         ExternalSignInResult owner = f.Finish(
-            f.MakeCode("microsoft", "tid.owner", "owner@example.com", false), "owners-password");
+            f.MakeCode("microsoft", "tid.owner", "owner@example.com", false), "a-fresh-secret");
         EXPECT_EQ(owner.outcome, Outcome::SignedIn);
         EXPECT_EQ(owner.personId, made.personId);
         EXPECT_TRUE(owner.linkedNow);

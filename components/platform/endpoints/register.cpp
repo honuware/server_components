@@ -1,6 +1,7 @@
 #include "register.h"
 
 #include "endpoints/endpoint_auth_helper.h"
+#include "endpoints/password_rules.h"
 #include "endpoints/registration_hooks.h"
 #include "business_logic/auth/login_gate.h"
 #include "business_logic/auth/person.h"
@@ -136,11 +137,18 @@ void Register(
     std::string email = emailValue->Get<std::string>();
     std::string password = passwordValue->Get<std::string>();
 
+    // Before the address is looked up, so a refusal says nothing about whether it
+    // has an account.
+    const Auth::PersonInfo info{ email, firstName, lastName };
+    if (const auto problem = MakePasswordPolicy(endpointAuthHelper).Check(password, info)) {
+        resp = PasswordRefused(*problem, "password");
+        return;
+    }
+
     endpointAuthHelper.GetTransactionProvider()->RunInTransaction(
         [&](Transaction& transaction) {
             Auth::PersonHelper personHelper(
                 endpointAuthHelper.GetDatabaseHelper());
-            Auth::PersonInfo info{ email, firstName, lastName };
             // An address that has an account gets the same answer as a new
             // one, or anybody could ask here who has an account. Its owner
             // gets an email that says so.

@@ -1,6 +1,7 @@
 #include "update_user_password.h"
 
 #include "endpoints/endpoint_auth_helper.h"
+#include "endpoints/password_rules.h"
 #include "business_logic/auth/person.h"
 #include "business_logic/auth/proxy_trust.h"
 #include "business_logic/auth/session.h"
@@ -84,45 +85,72 @@ void UpdateUserPassword(
     const std::string oldPassword = itOld->second.Get<std::string>();
     const std::string newPassword = itNew->second.Get<std::string>();
 
-    try {
-        tp->RunInTransaction([&](Transaction& transaction) {
-            Auth::Session& session = endpointAuthHelper.GetSession();
-            if (!session.IsLoggedIn()) {
-                resp = ErrorResponse::NotAuthenticated();
-                return;
-            }
+    const std::string clientIp = Auth::ResolveClientIp(req);
+    int personId = 0;
+    Auth::PersonInfo info;
+    // True when the signed-in person gave their current password, and then fills in
+    // `personId` and `info`. Otherwise the refusal is in resp.
+    const auto currentPasswordIsRight = [&](Transaction& transaction) {
+        Auth::Session& session = endpointAuthHelper.GetSession();
+        if (!session.IsLoggedIn()) {
+            resp = ErrorResponse::NotAuthenticated();
+            return false;
+        }
 
-            const int personId = session.GetPersonId();
-            if (personId <= 0) {
-                resp = ErrorResponse::NotAuthenticated();
+        personId = session.GetPersonId();
+        if (personId <= 0) {
+            resp = ErrorResponse::NotAuthenticated();
+            return false;
+        }
+
+        // Lookup email from person record (like UpdateUserInfo flows).
+        Auth::PersonHelper personHelper(endpointAuthHelper.GetDatabaseHelper());
+        if (!personHelper.LookupPerson(transaction, personId, info)) {
+            resp = ErrorResponse::NotAuthenticated();
+            return false;
+        }
+
+        // Limited as sign-in is. A wrong one is recorded in this
+        // transaction, so refuse by returning, never by throwing.
+        switch (personHelper.CheckCurrentPassword(
+            transaction, endpointAuthHelper.GetSecretsHelper(),
+            personId, oldPassword, clientIp)) {
+        case Auth::PersonHelper::CurrentPasswordResult::Right:
+            return true;
+        case Auth::PersonHelper::CurrentPasswordResult::Wrong:
+            resp = ErrorResponse::InvalidCredentials("The current password you entered is incorrect");
+            return false;
+        case Auth::PersonHelper::CurrentPasswordResult::TooManyAttempts:
+            break;
+        }
+        resp = ErrorResponse::TooManyAttempts();
+        return false;
+    };
+
+    try {
+        bool isRight = false;
+        tp->RunInTransaction([&](Transaction& transaction) {
+            isRight = currentPasswordIsRight(transaction);
+        });
+        if (!isRight) {
+            return;
+        }
+
+        // Between the two transactions, as the leaked-password check waits on the
+        // network.
+        if (const auto problem = MakePasswordPolicy(endpointAuthHelper).Check(newPassword, info)) {
+            resp = PasswordRefused(*problem, "new_password");
+            return;
+        }
+
+        tp->RunInTransaction([&](Transaction& transaction) {
+            // Again: the owner may have reset the password meanwhile, to be rid of
+            // whoever is asking.
+            if (!currentPasswordIsRight(transaction)) {
                 return;
             }
 
             Auth::PersonHelper personHelper(endpointAuthHelper.GetDatabaseHelper());
-
-            // Lookup email from person record (like UpdateUserInfo flows).
-            Auth::PersonInfo info;
-            if (!personHelper.LookupPerson(transaction, personId, info)) {
-                resp = ErrorResponse::NotAuthenticated();
-                return;
-            }
-
-            // Limited as sign-in is. A wrong one is recorded in this
-            // transaction, so refuse by returning, never by throwing.
-            const std::string clientIp = Auth::ResolveClientIp(req);
-            switch (personHelper.CheckCurrentPassword(
-                transaction, endpointAuthHelper.GetSecretsHelper(),
-                personId, oldPassword, clientIp)) {
-            case Auth::PersonHelper::CurrentPasswordResult::Right:
-                break;
-            case Auth::PersonHelper::CurrentPasswordResult::Wrong:
-                resp = ErrorResponse::InvalidCredentials("The current password you entered is incorrect");
-                return;
-            case Auth::PersonHelper::CurrentPasswordResult::TooManyAttempts:
-                resp = ErrorResponse::TooManyAttempts();
-                return;
-            }
-
             // Pass the SecretsHelper so the Argon2id cost is driven by
             // kAuthArgon2OpsLimit / kAuthArgon2MemLimitKb rather than the
             // INTERACTIVE fallback. Phase 2.5 of the security review.

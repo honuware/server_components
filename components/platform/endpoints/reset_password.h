@@ -12,7 +12,9 @@ namespace Endpoints {
 // Finishing website Phase 11.4. The reset mail's link opens the SPA, which
 // posts here (the secret never travels in an API URL). 200 when the password
 // was set; otherwise ONE generic 400, "reset link is invalid or expired",
-// whatever was wrong with the link. Failures are capped per IP, as /api/verify
+// whatever was wrong with the link. A password that doesn't meet the rules
+// (Auth::PasswordPolicy) is a 400 with `field` "new_password" and the rule's code
+// as `constraint`; it uses up neither the link nor a try. Failures are capped per IP, as /api/verify
 // does, with the generic 429. A body that is not JSON is a 400, answered
 // before this is called.
 void ResetPassword(

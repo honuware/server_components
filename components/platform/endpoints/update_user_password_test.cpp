@@ -4,6 +4,7 @@
 #include <gmock/gmock.h>
 
 #include "endpoints/endpoint_test_helper.h"
+#include "endpoints/password_rules_test_util.h"
 #include "endpoints/web_app.h"
 #include "business_logic/auth/login_gate.h"
 #include "business_logic/auth/person.h"
@@ -461,6 +462,75 @@ TEST(UpdateUserPasswordTest, GuessesAtTheEmailChangeCountHereToo) {
             { "current_password", std::string("guess") } }, "10.0.0.1").code, 401);
         EXPECT_EQ(ChangePassword(endpointHelper, "guess").code, 401);
         EXPECT_EQ(ChangePassword(endpointHelper, kRight).code, 429);
+    });
+    Auth::ServerConfig::Shutdown();
+}
+
+crow::response ChangePasswordTo(
+    EndpointTestHelper& endpointHelper, std::string_view oldPassword, std::string_view newPassword) {
+    return Post(endpointHelper, "/api/update_user_password", Json::JsonObject{
+        { "old_password", std::string(oldPassword) },
+        { "new_password", std::string(newPassword) } }, "10.0.0.1");
+}
+
+TEST(UpdateUserPasswordTest, ANewPasswordThatBreaksARuleIsRefusedOnceTheCurrentOneIsRight) {
+    Auth::ServerConfig::Shutdown();
+    Auth::ServerConfig::InitializeTestMode();
+
+    TestDatabaseUtil testDb;
+    testDb.RunInTransaction("UpdateUserPasswordRules", [&](Transaction& transaction) {
+        EndpointTestHelper endpointHelper(transaction, testDb);
+        auto leaks = Endpoints::Test::UseRealPasswordRules(endpointHelper);
+        leaks->leaked = { "correct horse battery staple" };
+        const std::string email = "river@example.com";
+        const int64_t personId = SignIn(transaction, testDb, endpointHelper, email);
+        Auth::PersonHelper personHelper(testDb.GetDatabaseHelper());
+        const auto rule = [&](std::string_view password) {
+            crow::response resp = ChangePasswordTo(endpointHelper, kRight, password);
+            EXPECT_EQ(resp.code, 400) << password;
+            const Json::Value refusal = Json::Value::FromText(resp.body);
+            EXPECT_EQ(refusal["field"].Get<std::string>(), "new_password") << password;
+            return refusal["constraint"].Get<std::string>();
+        };
+
+        EXPECT_EQ(rule(""), "too_short");
+        EXPECT_EQ(rule("NewPassword!"), "too_short");
+        EXPECT_EQ(rule("down by the river bank"), "contains_name");
+        EXPECT_EQ(rule("who was the first person"), "contains_name");
+        EXPECT_EQ(rule("correct horse battery staple"), "leaked");
+        EXPECT_TRUE(personHelper.VerifyPassword(transaction, email, kRight));
+        EXPECT_EQ(CountedGuesses(transaction, testDb, personId), 0);
+
+        // With the current one wrong, nothing is said of the new one, or asked.
+        const size_t asked = leaks->asked.size();
+        EXPECT_EQ(ChangePasswordTo(endpointHelper, "guess", "p").code, 401);
+        EXPECT_EQ(ChangePasswordTo(endpointHelper, "guess", "violet harbour kettle").code, 401);
+        EXPECT_EQ(leaks->asked.size(), asked);
+        EXPECT_EQ(CountedGuesses(transaction, testDb, personId), 2);
+
+        EXPECT_EQ(ChangePasswordTo(endpointHelper, kRight, "violet harbour kettle").code, 200);
+        EXPECT_TRUE(personHelper.VerifyPassword(transaction, email, "violet harbour kettle"));
+    });
+    Auth::ServerConfig::Shutdown();
+}
+
+TEST(UpdateUserPasswordTest, APasswordResetDuringTheLeakCheckIsKept) {
+    Auth::ServerConfig::Shutdown();
+    Auth::ServerConfig::InitializeTestMode();
+
+    TestDatabaseUtil testDb;
+    testDb.RunInTransaction("UpdateUserPasswordResetMeanwhile", [&](Transaction& transaction) {
+        EndpointTestHelper endpointHelper(transaction, testDb);
+        auto leaks = Endpoints::Test::UseRealPasswordRules(endpointHelper);
+        const std::string email = "pw_meanwhile@example.com";
+        SignIn(transaction, testDb, endpointHelper, email);
+        Auth::PersonHelper personHelper(testDb.GetDatabaseHelper());
+        leaks->onAsked = [&]() {
+            personHelper.UpdatePassword(transaction, email, "the owner's own choice");
+        };
+
+        EXPECT_EQ(ChangePasswordTo(endpointHelper, kRight, "violet harbour kettle").code, 401);
+        EXPECT_TRUE(personHelper.VerifyPassword(transaction, email, "the owner's own choice"));
     });
     Auth::ServerConfig::Shutdown();
 }
