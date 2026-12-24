@@ -12,6 +12,7 @@
 #include "sql_util/table_helpers/video_table_test_support.h"
 #include "test/src/util/database_test_helper.h"
 #include "util/secrets/secret_keys.h"
+#include "util/secrets/secrets_helper_test_util.h"
 
 namespace Endpoints {
 namespace {
