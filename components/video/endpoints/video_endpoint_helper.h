@@ -83,7 +83,7 @@ Json::Value NumberOrNull(const std::optional<int64_t>& number);
 // The handler, asked only while the app has the watch routes open
 // (Video::WatchRoutesGate). Closed, the request isn't looked at and answers the
 // 404 of a video that isn't there.
-Handler WhenOpen(Handler handler);
+Handler WhenVideosOpen(Handler handler);
 
 // The viewer as the lists' rule takes one (TableHelpers::VideoViewerCondition).
 TableHelpers::VideosFilter ViewerFilter(const Video::VideoViewer& viewer);

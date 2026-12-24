@@ -240,37 +240,37 @@ public:
         CROW_ROUTE(webApp->GetApp(), "/api/video_progress")
             .methods(crow::HTTPMethod::Post)(
                 [=](const crow::request& req, crow::response& resp) {
-                    Handle(webApp, req, resp, SessionUse::Reads, WhenOpen(&SaveProgress));
+                    Handle(webApp, req, resp, SessionUse::Reads, WhenVideosOpen(&SaveProgress));
                 });
         CROW_ROUTE(webApp->GetApp(), "/api/video_save")
             .methods(crow::HTTPMethod::Post)(
                 [=](const crow::request& req, crow::response& resp) {
-                    Handle(webApp, req, resp, SessionUse::Reads, WhenOpen(&Save));
+                    Handle(webApp, req, resp, SessionUse::Reads, WhenVideosOpen(&Save));
                 });
         CROW_ROUTE(webApp->GetApp(), "/api/video_unsave")
             .methods(crow::HTTPMethod::Post)(
                 [=](const crow::request& req, crow::response& resp) {
-                    Handle(webApp, req, resp, SessionUse::Reads, WhenOpen(&Unsave));
+                    Handle(webApp, req, resp, SessionUse::Reads, WhenVideosOpen(&Unsave));
                 });
         CROW_ROUTE(webApp->GetApp(), "/api/video_saved")
             .methods(crow::HTTPMethod::Get)(
                 [=](const crow::request& req, crow::response& resp) {
-                    Handle(webApp, req, resp, SessionUse::Reads, WhenOpen(&ListSaved));
+                    Handle(webApp, req, resp, SessionUse::Reads, WhenVideosOpen(&ListSaved));
                 });
         CROW_ROUTE(webApp->GetApp(), "/api/video_saved_views")
             .methods(crow::HTTPMethod::Get)(
                 [=](const crow::request& req, crow::response& resp) {
-                    Handle(webApp, req, resp, SessionUse::Reads, WhenOpen(&ListViews));
+                    Handle(webApp, req, resp, SessionUse::Reads, WhenVideosOpen(&ListViews));
                 });
         CROW_ROUTE(webApp->GetApp(), "/api/video_saved_view_save")
             .methods(crow::HTTPMethod::Post)(
                 [=](const crow::request& req, crow::response& resp) {
-                    Handle(webApp, req, resp, SessionUse::Reads, WhenOpen(&SaveView));
+                    Handle(webApp, req, resp, SessionUse::Reads, WhenVideosOpen(&SaveView));
                 });
         CROW_ROUTE(webApp->GetApp(), "/api/video_saved_view_delete")
             .methods(crow::HTTPMethod::Post)(
                 [=](const crow::request& req, crow::response& resp) {
-                    Handle(webApp, req, resp, SessionUse::Reads, WhenOpen(&DeleteView));
+                    Handle(webApp, req, resp, SessionUse::Reads, WhenVideosOpen(&DeleteView));
                 });
     }
 };

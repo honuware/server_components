@@ -193,7 +193,7 @@ Json::JsonObject VideoJson(
     };
 }
 
-Handler WhenOpen(Handler handler) {
+Handler WhenVideosOpen(Handler handler) {
     return [handler = std::move(handler)](
                EndpointAuthHelper& helper, Transaction& transaction,
                const crow::request& req, crow::response& resp) -> Json::Value {

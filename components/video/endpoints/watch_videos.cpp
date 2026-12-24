@@ -169,13 +169,13 @@ public:
         CROW_ROUTE(webApp->GetApp(), "/api/videos")
             .methods(crow::HTTPMethod::Get)(
                 [=](const crow::request& req, crow::response& resp) {
-                    Handle(webApp, req, resp, SessionUse::Reads, WhenOpen(&ListVideos));
+                    Handle(webApp, req, resp, SessionUse::Reads, WhenVideosOpen(&ListVideos));
                 });
         CROW_ROUTE(webApp->GetApp(), "/api/video/<int>")
             .methods(crow::HTTPMethod::Get)(
                 [=](const crow::request& req, crow::response& resp, int64_t videoId) {
                     Handle(webApp, req, resp, SessionUse::Reads,
-                        WhenOpen([videoId](EndpointAuthHelper& helper, Transaction& transaction,
+                        WhenVideosOpen([videoId](EndpointAuthHelper& helper, Transaction& transaction,
                             const crow::request&, crow::response& answer) {
                             return GetVideo(helper, transaction, answer, videoId);
                         }));
@@ -183,7 +183,7 @@ public:
         CROW_ROUTE(webApp->GetApp(), "/api/video_by_share")
             .methods(crow::HTTPMethod::Post)(
                 [=](const crow::request& req, crow::response& resp) {
-                    Handle(webApp, req, resp, SessionUse::Ignores, WhenOpen(&GetVideoByShare));
+                    Handle(webApp, req, resp, SessionUse::Ignores, WhenVideosOpen(&GetVideoByShare));
                 });
         // Someone opening a link may be signed out, with no CSRF cookie. Nothing
         // is lost: the route acts on nobody's session.

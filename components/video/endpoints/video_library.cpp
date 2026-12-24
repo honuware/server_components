@@ -220,27 +220,27 @@ public:
         CROW_ROUTE(webApp->GetApp(), "/api/video_library_groups")
             .methods(crow::HTTPMethod::Get)(
                 [=](const crow::request& req, crow::response& resp) {
-                    Handle(webApp, req, resp, SessionUse::Reads, WhenOpen(&Groups));
+                    Handle(webApp, req, resp, SessionUse::Reads, WhenVideosOpen(&Groups));
                 });
         CROW_ROUTE(webApp->GetApp(), "/api/video_library_videos")
             .methods(crow::HTTPMethod::Get)(
                 [=](const crow::request& req, crow::response& resp) {
-                    Handle(webApp, req, resp, SessionUse::Reads, WhenOpen(&Videos));
+                    Handle(webApp, req, resp, SessionUse::Reads, WhenVideosOpen(&Videos));
                 });
         CROW_ROUTE(webApp->GetApp(), "/api/video_library_suggestions")
             .methods(crow::HTTPMethod::Get)(
                 [=](const crow::request& req, crow::response& resp) {
-                    Handle(webApp, req, resp, SessionUse::Reads, WhenOpen(&Suggestions));
+                    Handle(webApp, req, resp, SessionUse::Reads, WhenVideosOpen(&Suggestions));
                 });
         CROW_ROUTE(webApp->GetApp(), "/api/video_library_continue")
             .methods(crow::HTTPMethod::Get)(
                 [=](const crow::request& req, crow::response& resp) {
-                    Handle(webApp, req, resp, SessionUse::Reads, WhenOpen(&ContinueWatching));
+                    Handle(webApp, req, resp, SessionUse::Reads, WhenVideosOpen(&ContinueWatching));
                 });
         CROW_ROUTE(webApp->GetApp(), "/api/video_library_next")
             .methods(crow::HTTPMethod::Get)(
                 [=](const crow::request& req, crow::response& resp) {
-                    Handle(webApp, req, resp, SessionUse::Reads, WhenOpen(&Next));
+                    Handle(webApp, req, resp, SessionUse::Reads, WhenVideosOpen(&Next));
                 });
     }
 };
