@@ -1,5 +1,6 @@
 #include "util/claude/claude_stand_in.h"
 
+#include <array>
 #include <cstdio>
 #include <filesystem>
 #include <fstream>
@@ -267,6 +268,24 @@ TEST(ClaudeStandInTest, RulesGiveANumberAsTextWhenAsked) {
     EXPECT_NE(played[2].find("find.missing"), std::string::npos) << played[2];
 }
 
+TEST(ClaudeStandInTest, RulesTakeTheFirstPlaceholderWithAValue) {
+    RulesClaude claude(R"json({"rules": [{"when": "go", "steps": [
+        {"tool": "find", "input": {}},
+        {"tool": "open", "input": {"id": "{{find.id|find.other}}"}},
+        {"text": "It said {{find.a|find.b}}."}]}], "otherwise": "x"})json");
+    const auto play = [&](const std::string& found) {
+        MessagesRequest request = Ask("go");
+        return Play(claude, request, {{"find", found}});
+    };
+    using Played = std::vector<std::string>;
+    EXPECT_EQ(play(R"({"id":1,"other":2,"a":"A","b":"B"})"),
+        (Played{"find {}", R"(open {"id":1})", "It said A."}));
+    EXPECT_EQ(play(R"({"other":2,"b":"B"})"),
+        (Played{"find {}", R"(open {"id":2})", "It said B."}));
+    EXPECT_EQ(play(R"({"id":1})").back(),
+        "The stand-in model found no value for find.a|find.b.");
+}
+
 TEST(ClaudeStandInTest, RulesEndTheTurnWhenThePersonCancelsTheCard) {
     RulesClaude claude(kRules);
     MessagesRequest request = Ask("find yoga");
@@ -331,6 +350,32 @@ TEST(ClaudeStandInTest, BuiltInRulesPlayTheWalkthrough) {
         RulesClaude claude(BuiltInRules());
         MessagesRequest request = Ask(words);
         EXPECT_EQ(Play(claude, request, kSiteResults), expected) << words;
+    }
+}
+
+// plan_update answers without a "done" when there's nothing to change, and when
+// another class on the plan is linked to this one.
+TEST(ClaudeStandInTest, BuiltInRulesSayWhatThePlanAnsweredWhenNothingChanged) {
+    const WednesdayNoon clock;
+    const std::vector<std::array<std::string, 3>> cases = {
+        {"Add a yoga class to my week", R"({"already":"It's on their weekly plan."})",
+            "Yin: It's on their weekly plan."},
+        {"Add a yoga class to my week",
+            R"({"changed":false,"question":"This class needs Flow, Mondays at 5:30 PM too. Add both?",
+                "if_yes":"Call plan_update again with with_linked_classes true."})",
+            "Yin: This class needs Flow, Mondays at 5:30 PM too. Add both?"},
+        {"I can't make it Monday",
+            R"({"changed":false,"question":"These need this class: Yin, Thursdays at 9:00 AM. Change them too?",
+                "if_yes":"Call plan_update again with with_linked_classes true."})",
+            "Flow on Mon Dec 28, 5:30 PM: These need this class: Yin, Thursdays at 9:00 AM. Change them too?"}};
+    for (const auto& [words, answer, expected] : cases) {
+        RulesClaude claude(BuiltInRules());
+        std::map<std::string, std::string> results = kSiteResults;
+        results["plan_update"] = answer;
+        MessagesRequest request = Ask(words);
+        const std::vector<std::string> played = Play(claude, request, results);
+        ASSERT_EQ(played.size(), 3u) << words;
+        EXPECT_EQ(played.back(), expected);
     }
 }
 

@@ -65,7 +65,9 @@ private:
 //   {{date.today}}, {{date.tomorrow}}, {{date.tuesday}}
 //                         a date such as 2026-12-29, the weekday being the next
 //                         one after today, by Util::NowUs() in UTC;
-//   {{text.tool.path}}    any of these as text, for an input that takes only text.
+//   {{text.tool.path}}    any of these as text, for an input that takes only text;
+//   {{tool.a|tool.b}}     the first of these that has a value, for a tool that
+//                         answers in more than one way.
 // A placeholder that is a whole JSON string keeps its value's type, so a number
 // stays a number. When a tool answers with an error or a refusal, the person
 // cancels its card, or a placeholder has no value, the reply says so and the turn

@@ -276,6 +276,19 @@ Json::Value ValueOf(const std::string& placeholder, const Turn& turn) {
     return value;
 }
 
+// The value of the first of a placeholder's alternatives, "a.b|a.c", that has one.
+Json::Value FirstValueOf(const std::string& placeholder, const Turn& turn) {
+    std::istringstream alternatives(placeholder);
+    for (std::string one; std::getline(alternatives, one, '|');) {
+        try {
+            return ValueOf(one, turn);
+        } catch (const NoValue&) {
+            // The next one may have it.
+        }
+    }
+    throw NoValue(placeholder);
+}
+
 // `text` with each {{...}} filled in; the value itself, with its type, when the
 // text is nothing but one placeholder.
 Json::Value Fill(const std::string& text, const Turn& turn) {
@@ -285,7 +298,7 @@ Json::Value Fill(const std::string& text, const Turn& turn) {
         const size_t open = text.find("{{", at);
         const size_t close = open == std::string::npos ? open : text.find("}}", open);
         if (close == std::string::npos) return Json::Value(filled + text.substr(at));
-        const Json::Value value = ValueOf(text.substr(open + 2, close - open - 2), turn);
+        const Json::Value value = FirstValueOf(text.substr(open + 2, close - open - 2), turn);
         if (open == 0 && close + 2 == text.size()) return value;
         filled += text.substr(at, open - at) + value.ToSimpleString();
         at = close + 2;
@@ -500,7 +513,7 @@ std::string_view BuiltInRules() {
        "class_schedule_slot_id": "{{account_get_weekly_plan.next_four_weeks.dates.0.class_schedule_slot_id}}",
        "date": "{{account_get_weekly_plan.next_four_weeks.dates.0.date}}",
        "note": "", "with_linked_classes": false}},
-     {"text": "{{account_get_weekly_plan.next_four_weeks.dates.0.class_name}} on {{account_get_weekly_plan.next_four_weeks.dates.0.when}}: {{plan_update.done}}"}]},
+     {"text": "{{account_get_weekly_plan.next_four_weeks.dates.0.class_name}} on {{account_get_weekly_plan.next_four_weeks.dates.0.when}}: {{plan_update.done|plan_update.already|plan_update.question}}"}]},
   {"when": "\\bcancel\\b.*\\b(booking|appointment|massage|class)\\b",
    "steps": [
      {"tool": "account_find_bookings", "input": {
@@ -521,7 +534,7 @@ std::string_view BuiltInRules() {
        "action": "add_weekly",
        "class_schedule_slot_id": "{{schedule_find_times.times.0.class_schedule_slot_id}}",
        "date": "", "note": "", "with_linked_classes": false}},
-     {"text": "{{schedule_find_times.times.0.name}}: {{plan_update.done}}"}]}
+     {"text": "{{schedule_find_times.times.0.name}}: {{plan_update.done|plan_update.already|plan_update.question}}"}]}
 ],
 "otherwise": "I can only help with this website and what you can do on it."
 })json";
