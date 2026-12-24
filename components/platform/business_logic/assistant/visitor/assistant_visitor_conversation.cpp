@@ -86,7 +86,7 @@ int64_t VisitorTurns::StartConversation(Transaction& transaction) {
     return id;
 }
 
-TurnReply VisitorTurns::SendMessage(int64_t conversationId, const std::string& text,
+TurnReply VisitorTurns::AnswerMessage(int64_t conversationId, const std::string& text,
     const PageContext& page, TurnRunner::SteadyTime deadline) {
     int64_t current = conversationId;
     parts_.transactions->RunInTransaction([&](Transaction& transaction) {
@@ -116,7 +116,7 @@ TurnReply VisitorTurns::SendMessage(int64_t conversationId, const std::string& t
         }
         current = StartConversation(transaction);
     });
-    TurnReply reply = TurnRunner(parts_, visitor_, deadline).SendMessage(current, text, page);
+    TurnReply reply = TurnRunner(parts_, visitor_, deadline).AnswerMessage(current, text, page);
     reply.newConversation = reply.newConversation || current != conversationId;
     return reply;
 }

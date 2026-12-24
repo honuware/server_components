@@ -31,7 +31,7 @@ int64_t AssistantMessages::AddMessage(Transaction& transaction, const NewAssista
         transaction, databaseHelper_, DbSchema::kAssistantMessagesTable, row);
 }
 
-KeyValueTable AssistantMessages::GetMessage(Transaction& transaction, int64_t id) const {
+KeyValueTable AssistantMessages::LookupMessage(Transaction& transaction, int64_t id) const {
     return DbCrud::GetRow(
         transaction, databaseHelper_, DbSchema::kAssistantMessagesTable,
         DbSchema::kAssistantMessagesId, StringFromInt(id));

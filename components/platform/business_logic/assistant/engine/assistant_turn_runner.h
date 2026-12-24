@@ -108,7 +108,7 @@ public:
     int64_t StartConversation(Transaction& transaction);
 
     // `text` is what the person typed. A card still waiting is cancelled.
-    TurnReply SendMessage(int64_t conversationId, const std::string& text, const PageContext& page);
+    TurnReply AnswerMessage(int64_t conversationId, const std::string& text, const PageContext& page);
 
     // Confirm runs the card's tool, once the person is found to still have it;
     // either way the model is told and says what comes next.

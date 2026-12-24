@@ -64,7 +64,7 @@ struct Visit {
         }, asker);
     }
     TurnReply Say(int64_t conversation) {
-        return Turns().SendMessage(conversation, "Hi", {}, std::chrono::steady_clock::now() + kLongestTurn);
+        return Turns().AnswerMessage(conversation, "Hi", {}, std::chrono::steady_clock::now() + kLongestTurn);
     }
     std::string Status(int64_t conversation) {
         return TableHelpers::AssistantConversations(db).GetConversation(txn, conversation).at("status");

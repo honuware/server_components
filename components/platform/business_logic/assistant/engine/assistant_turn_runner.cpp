@@ -239,7 +239,7 @@ std::vector<ToolResultText> TurnRunner::SettleUnanswered(
     return results;
 }
 
-TurnReply TurnRunner::SendMessage(
+TurnReply TurnRunner::AnswerMessage(
     int64_t conversationId, const std::string& text, const PageContext& page) {
     Turn turn;
     std::optional<TurnReply> refused;

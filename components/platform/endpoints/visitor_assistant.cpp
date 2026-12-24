@@ -513,7 +513,7 @@ bool PostVisitorAssistantMessage(
     const auto deadline = std::chrono::steady_clock::now() + kLongestTurn;
     auto run = [deferred, turns = *turns, conversationId, text, page, deadline]() mutable {
         try {
-            deferred->Finish(ReplyAnswer(turns.SendMessage(conversationId, text, page, deadline)));
+            deferred->Finish(ReplyAnswer(turns.AnswerMessage(conversationId, text, page, deadline)));
         } catch (const std::exception& e) {
             deferred->Finish(ErrorResponse::InternalError(e.what()));
         } catch (...) {
@@ -538,7 +538,7 @@ void PostVisitorAssistantFeedback(
             ReadNumber(*body, "message_id", "Say which reply it's about.", resp);
         if (!messageId) return;
         TableHelpers::AssistantMessages messages(helper.GetDatabaseHelper());
-        const KeyValueTable message = messages.GetMessage(transaction, *messageId);
+        const KeyValueTable message = messages.LookupMessage(transaction, *messageId);
         if (message.empty()
             || Column(message, DbSchema::kAssistantMessagesRole)
                 != DbSchema::kAssistantMessagesRoleAssistant

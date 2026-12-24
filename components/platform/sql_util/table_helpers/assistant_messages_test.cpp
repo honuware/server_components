@@ -43,7 +43,7 @@ TEST(AssistantMessagesTableTest, TheContentComesBackByteForByteWithItsUsage) {
         message.costMicros = 6;
         message.stopReason = "end_turn";
 
-        const KeyValueTable row = messages.GetMessage(transaction, messages.AddMessage(transaction, message));
+        const KeyValueTable row = messages.LookupMessage(transaction, messages.AddMessage(transaction, message));
 
         EXPECT_EQ(Column(row, DbSchema::kAssistantMessagesContentJson), content);
         EXPECT_EQ(Column(row, DbSchema::kAssistantMessagesDisplayText), "Hello");
@@ -89,11 +89,11 @@ TEST(AssistantMessagesTableTest, FeedbackIsSetWithItsNoteAndTakenBack) {
         const int64_t id = messages.AddMessage(transaction, {
             .conversationId = AddConversation(transaction, testDb), .position = 1,
             .role = "assistant", .contentJson = "[]" });
-        EXPECT_EQ(Column(messages.GetMessage(transaction, id), DbSchema::kAssistantMessagesFeedback), "");
+        EXPECT_EQ(Column(messages.LookupMessage(transaction, id), DbSchema::kAssistantMessagesFeedback), "");
 
         // A note is the person's words, never SQL.
         messages.SetFeedback(transaction, id, DbSchema::kAssistantMessagesFeedbackDown, "NULL");
-        const KeyValueTable row = messages.GetMessage(transaction, id);
+        const KeyValueTable row = messages.LookupMessage(transaction, id);
         EXPECT_EQ(Column(row, DbSchema::kAssistantMessagesFeedback), "down");
         EXPECT_EQ(Column(row, DbSchema::kAssistantMessagesFeedbackNote), "NULL");
 

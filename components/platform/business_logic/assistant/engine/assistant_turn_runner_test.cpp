@@ -100,7 +100,7 @@ struct TurnBench {
     }
 
     TurnReply Say(const std::string& text) {
-        TurnReply reply = Runner().SendMessage(conversation, text, page);
+        TurnReply reply = Runner().AnswerMessage(conversation, text, page);
         if (reply.conversationId != 0) conversation = reply.conversationId;
         return reply;
     }
@@ -431,7 +431,7 @@ TEST(AssistantTurnRunnerTest, SomeoneElsesConversationAndCardArentThere) {
     WithBench("TurnOthers", [](TurnBench& bench) {
         const TurnReply asked = bench.Card("a");
         bench.person.id = bench.db.AddPerson(bench.txn, "other@example.com", "Bo", "Test", "h");
-        EXPECT_EQ(bench.Runner().SendMessage(bench.conversation, "hi", {}).outcome,
+        EXPECT_EQ(bench.Runner().AnswerMessage(bench.conversation, "hi", {}).outcome,
             TurnReply::Outcome::NotFound);
         EXPECT_EQ(bench.Answer(asked.card->actionId, true).outcome, TurnReply::Outcome::NotFound);
         EXPECT_EQ(bench.ActionStatus(asked.card->actionId), "pending");
@@ -593,7 +593,7 @@ TEST(AssistantTurnRunnerTest, OneTurnAtATime) {
         bench.claude->onSend = [&] {
             if (tried) return;
             tried = true;
-            const TurnReply second = bench.Runner().SendMessage(bench.conversation, "And?", {});
+            const TurnReply second = bench.Runner().AnswerMessage(bench.conversation, "And?", {});
             EXPECT_EQ(second.limit.limit, Limit::StillAnswering);
             // The card was cancelled by the message being answered.
             EXPECT_EQ(bench.Answer(asked.card->actionId, true).outcome, TurnReply::Outcome::CardAnswered);
@@ -620,7 +620,7 @@ struct Race {
             conversation = Runner().StartConversation(transaction);
         });
         claude->QueueToolUse("t1", "thing_change", R"({"text":"a"})");
-        action = Runner().SendMessage(conversation, "Change a", {}).card.value().actionId;
+        action = Runner().AnswerMessage(conversation, "Change a", {}).card.value().actionId;
     }
 
     // `inFirst` runs in the turn's first transaction, as its tools are made.
@@ -702,7 +702,7 @@ TEST(AssistantTurnRunnerTest, AMessageSentWhileACardIsConfirmedHearsStillAnsweri
     race.claude->QueueText("Changed.");
     const auto [confirmed, sent] = race.Run(
         [&](TurnRunner& runner) { return runner.AnswerCard(race.action, true, {}); },
-        [&](TurnRunner& runner) { return runner.SendMessage(race.conversation, "Wait", {}); });
+        [&](TurnRunner& runner) { return runner.AnswerMessage(race.conversation, "Wait", {}); });
     EXPECT_EQ(confirmed.outcome, TurnReply::Outcome::Answered);
     EXPECT_EQ(confirmed.cardStatus, "done");
     EXPECT_EQ(confirmed.text, "Changed.");
@@ -715,7 +715,7 @@ TEST(AssistantTurnRunnerTest, AConfirmPressedWhileAMessageIsSentFindsTheCardCanc
     Race race;
     race.claude->QueueText("Then I won't.");
     const auto [sent, confirmed] = race.Run(
-        [&](TurnRunner& runner) { return runner.SendMessage(race.conversation, "Wait", {}); },
+        [&](TurnRunner& runner) { return runner.AnswerMessage(race.conversation, "Wait", {}); },
         [&](TurnRunner& runner) { return runner.AnswerCard(race.action, true, {}); });
     EXPECT_EQ(sent.outcome, TurnReply::Outcome::Answered);
     EXPECT_EQ(sent.text, "Then I won't.");

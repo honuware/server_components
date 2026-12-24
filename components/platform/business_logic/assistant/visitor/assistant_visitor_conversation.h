@@ -40,7 +40,7 @@ public:
     // In the caller's transaction. Returns its id.
     int64_t StartConversation(Transaction& transaction);
 
-    TurnReply SendMessage(int64_t conversationId, const std::string& text,
+    TurnReply AnswerMessage(int64_t conversationId, const std::string& text,
         const PageContext& page, TurnRunner::SteadyTime deadline);
 
 private:

@@ -487,7 +487,7 @@ void PostAssistantFeedback(EndpointAuthHelper& helper, const crow::request& req,
         const std::optional<Json::Value> body = ReadBody(req, resp);
         if (!body) return;
         TableHelpers::AssistantMessages messages(helper.GetDatabaseHelper());
-        const KeyValueTable message = messages.GetMessage(transaction, messageId);
+        const KeyValueTable message = messages.LookupMessage(transaction, messageId);
         if (message.empty()
             || Column(message, DbSchema::kAssistantMessagesRole)
                 != DbSchema::kAssistantMessagesRoleAssistant
@@ -553,7 +553,7 @@ bool PostAssistantMessage(EndpointAuthHelper& helper, const crow::request& req,
         person = caller.person;
     });
     return person && HandOff(helper, req, resp, *person, [=](TurnRunner& runner) {
-        return runner.SendMessage(conversationId, text, page);
+        return runner.AnswerMessage(conversationId, text, page);
     });
 }
 

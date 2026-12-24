@@ -38,7 +38,7 @@ public:
     // that position.
     int64_t AddMessage(Transaction& transaction, const NewAssistantMessage& message);
 
-    KeyValueTable GetMessage(Transaction& transaction, int64_t id) const;
+    KeyValueTable LookupMessage(Transaction& transaction, int64_t id) const;
 
     // In position order: the order they are sent back in.
     KeyValueTableArray GetMessages(Transaction& transaction, int64_t conversationId) const;
