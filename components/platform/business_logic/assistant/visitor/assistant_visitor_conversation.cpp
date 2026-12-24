@@ -54,9 +54,12 @@ VisitorTurns::VisitorTurns(TurnRunner::Parts parts, MakePrompt makePrompt, int64
     : parts_(std::move(parts)), makePrompt_(std::move(makePrompt)), visitor_(VisitorAsPerson(visitorAskerId)) {
 }
 
+// Sent as the runner sends them (TurnRunner::Tools): it compares its own hash
+// with the one saved here, and takes a difference for changed tools.
 ToolSet VisitorTurns::Tools(Transaction& transaction) const {
     return ToolSet(
-        parts_.makeTools(transaction, visitor_, std::make_shared<PageState>()), visitor_.permissions);
+        parts_.makeTools(transaction, visitor_, std::make_shared<PageState>()), visitor_.permissions,
+        parts_.toolLoading, parts_.claude->OffersToolSearch());
 }
 
 int64_t VisitorTurns::StartConversation(Transaction& transaction) {
