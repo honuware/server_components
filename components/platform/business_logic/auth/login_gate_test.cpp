@@ -249,6 +249,66 @@ TEST(LoginGateTest, EmptyIpSkipsPerIpCheck) {
     });
 }
 
+// ---------- CheckBeforeCurrentPassword ----------
+
+TEST(LoginGateTest, CurrentPasswordHasSignInsLimitsPerAccountAndPerIp) {
+    TestDatabaseUtil testDb;
+    testDb.RunInTransaction("CurrentPasswordLimits", [&](Transaction& tx) {
+        auto secrets = Secrets::Test::MakeTestSecretsHelper();
+        SeedLoginGateSecrets(tx, secrets, /*emailThreshold=*/2, /*ipThreshold=*/3);
+        LoginGate gate(testDb.GetDatabaseHelper());
+        auto fail = [&](int64_t personId) {
+            InsertFailures(tx, testDb.GetDatabaseHelper(), 1, LoginGate::AccountKey(personId),
+                "10.0.0.1", DbSchema::kLoginAttemptsKindCurrentPassword);
+        };
+
+        fail(1);
+        EXPECT_EQ(gate.CheckBeforeCurrentPassword(tx, secrets, 1, "10.0.0.1"),
+                  LoginGateResult::Allow);
+        fail(1);
+        EXPECT_EQ(gate.CheckBeforeCurrentPassword(tx, secrets, 1, "10.0.0.1"),
+                  LoginGateResult::RateLimitedAccount);
+        // Account 11 is not account 1.
+        EXPECT_EQ(gate.CheckBeforeCurrentPassword(tx, secrets, 11, "10.0.0.1"),
+                  LoginGateResult::Allow);
+        fail(2);
+        EXPECT_EQ(gate.CheckBeforeCurrentPassword(tx, secrets, 11, "10.0.0.1"),
+                  LoginGateResult::RateLimitedIp);
+        EXPECT_EQ(gate.CheckBeforeCurrentPassword(tx, secrets, 11, ""),
+                  LoginGateResult::Allow);
+
+        // Two minutes on, past the one-minute window.
+        tx.RunSqlStatement(
+            "UPDATE login_attempts SET attempted_at = attempted_at - 120000000");
+        EXPECT_EQ(gate.CheckBeforeCurrentPassword(tx, secrets, 1, "10.0.0.1"),
+                  LoginGateResult::Allow);
+    });
+}
+
+TEST(LoginGateTest, CurrentPasswordsAndSignInsAreCountedApart) {
+    TestDatabaseUtil testDb;
+    testDb.RunInTransaction("CurrentPasswordApart", [&](Transaction& tx) {
+        auto secrets = Secrets::Test::MakeTestSecretsHelper();
+        SeedLoginGateSecrets(tx, secrets, 1, 1);
+        LoginGate gate(testDb.GetDatabaseHelper());
+        const int64_t personId = testDb.AddPerson(tx, "u@example.com", "F", "L", "h");
+
+        InsertFailures(tx, testDb.GetDatabaseHelper(), 3, LoginGate::AccountKey(personId),
+            "10.0.0.1", DbSchema::kLoginAttemptsKindCurrentPassword);
+        EXPECT_EQ(gate.CheckBeforeLogin(tx, secrets, "u@example.com", "10.0.0.1"),
+                  LoginGateResult::Allow);
+
+        InsertFailures(tx, testDb.GetDatabaseHelper(), 3, "u@example.com", "10.0.0.2");
+        tx.RunSqlStatement("DELETE FROM login_attempts WHERE kind = $1",
+            std::string(DbSchema::kLoginAttemptsKindCurrentPassword));
+        tx.RunSqlStatement(
+            "UPDATE people SET locked_until = now_us() + 3600000000 WHERE email = $1",
+            std::string("u@example.com"));
+        EXPECT_EQ(gate.CheckBeforeCurrentPassword(tx, secrets, personId, "10.0.0.2"),
+                  LoginGateResult::Allow);
+    });
+}
+
 // ---------- CheckBeforeVerify ----------
 
 TEST(LoginGateTest, VerifyAllowWhenUnderThreshold) {
@@ -726,7 +786,7 @@ void InsertEmailChangeMails(
     for (int i = 0; i < n; ++i) {
         attempts.RecordAttempt(tx, newEmail, "10.0.0.1",
             DbSchema::kLoginAttemptsKindEmailChange, /*success=*/true);
-        attempts.RecordAttempt(tx, LoginGate::EmailChangeAccountKey(personId), "10.0.0.1",
+        attempts.RecordAttempt(tx, LoginGate::AccountKey(personId), "10.0.0.1",
             DbSchema::kLoginAttemptsKindEmailChange, /*success=*/true);
     }
 }
@@ -829,8 +889,8 @@ TEST(LoginGateTest, EmailChangeDefaultsAreFivePerAddressAndFivePerAccountAnHour)
     });
 }
 
-TEST(LoginGateTest, EmailChangeAccountKeyCanNotBeAnAddress) {
-    EXPECT_EQ(LoginGate::EmailChangeAccountKey(42), "person:42");
+TEST(LoginGateTest, AnAccountKeyCanNotBeAnAddress) {
+    EXPECT_EQ(LoginGate::AccountKey(42), "person:42");
 }
 
 // ---------- CheckBeforeResetPassword ----------

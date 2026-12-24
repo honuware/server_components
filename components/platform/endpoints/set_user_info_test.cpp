@@ -7,6 +7,7 @@
 
 #include "endpoints/endpoint_test_helper.h"
 #include "endpoints/web_app.h"
+#include "business_logic/auth/login_gate.h"
 #include "business_logic/auth/person.h"
 #include "business_logic/auth/server_config.h"
 #include "business_logic/auth/session.h"
@@ -206,7 +207,7 @@ TEST(SetUserInfoTest, ANewEmailWithoutTheRightCurrentPasswordIsRefused) {
                       "SELECT COUNT(*) FROM auth_events WHERE kind = $1 AND person_id = $2",
                       std::string(DbSchema::kAuthEventsKindLoginFailure),
                       std::to_string(personId)), "1")
-            << "the wrong password is a failed sign-in, the missing one is not";
+            << "the wrong password is logged, the missing one is not";
     });
 
     Auth::ServerConfig::Shutdown();
@@ -254,7 +255,7 @@ std::string TypeOf(const crow::response& resp) {
 
 constexpr int64_t kHourUs = 3600LL * 1000000LL;
 
-TEST(SetUserInfoTest, PastTheSignInLimitEvenTheRightPasswordIsRefused) {
+TEST(SetUserInfoTest, PastTheGuessLimitEvenTheRightPasswordIsRefused) {
     Auth::ServerConfig::Shutdown();
     Auth::ServerConfig::InitializeTestMode();
 
@@ -279,8 +280,8 @@ TEST(SetUserInfoTest, PastTheSignInLimitEvenTheRightPasswordIsRefused) {
             << "a refused change changes nothing";
         EXPECT_TRUE(endpointHelper.GetMailHelper()->GetMessages().empty());
         TableHelpers::LoginAttempts attempts(testDb.GetDatabaseHelper());
-        EXPECT_EQ(attempts.RecentFailureCountForEmail(transaction, info.email,
-                      DbSchema::kLoginAttemptsKindLogin, kHourUs), 2);
+        EXPECT_EQ(attempts.RecentFailureCountForEmail(transaction, Auth::LoginGate::AccountKey(personId),
+                      DbSchema::kLoginAttemptsKindCurrentPassword, kHourUs), 2);
         EXPECT_EQ(transaction.RunSqlStatementReturningOneValue(
                       "SELECT COUNT(*) FROM auth_events WHERE kind = $1 AND person_id = $2",
                       std::string(DbSchema::kAuthEventsKindLoginFailure),
@@ -295,15 +296,17 @@ TEST(SetUserInfoTest, PastTheSignInLimitEvenTheRightPasswordIsRefused) {
     Auth::ServerConfig::Shutdown();
 }
 
-TEST(SetUserInfoTest, TheGuessThatLocksTheAccountIsLoggedAsALock) {
+TEST(SetUserInfoTest, GuessesAreLoggedAndNeverLockTheOwnerOut) {
     Auth::ServerConfig::Shutdown();
     Auth::ServerConfig::InitializeTestMode();
 
     TestDatabaseUtil testDb;
-    testDb.RunInTransaction("SetUserInfoGuessLocks", [&](Transaction& transaction) {
+    testDb.RunInTransaction("SetUserInfoGuessesNeverLock", [&](Transaction& transaction) {
         EndpointTestHelper endpointHelper(transaction, testDb);
-        endpointHelper.GetSecretsHelper()->AddSecret(
-            transaction, Secrets::kAuthAccountLockoutAfterFailures, "2");
+        auto secrets = endpointHelper.GetSecretsHelper();
+        secrets->AddSecret(transaction, Secrets::kAuthAccountLockoutAfterFailures, "2");
+        secrets->AddSecret(transaction, Secrets::kWebsiteAddress, "example.test");  // sign-in needs it
+        secrets->AddSecret(transaction, Secrets::kAuthLoginMaxFailuresPerEmailPerWindow, "2");
         Auth::PersonInfo info{ "info_user@example.com", "First", "Last" };
         const int64_t personId = SignIn(transaction, testDb, endpointHelper, info, "MyPassword!");
         auto eventCount = [&](std::string_view kind) {
@@ -319,19 +322,18 @@ TEST(SetUserInfoTest, TheGuessThatLocksTheAccountIsLoggedAsALock) {
         };
 
         EXPECT_EQ(guess("guess").code, 401);
-        EXPECT_EQ(eventCount(DbSchema::kAuthEventsKindLoginFailure), "1");
-        EXPECT_EQ(eventCount(DbSchema::kAuthEventsKindAccountLocked), "0");
-
-        crow::response locking = guess("guess");
-        EXPECT_EQ(locking.code, 401);
-        EXPECT_EQ(TypeOf(locking), ErrorCodes::kInvalidCredentials);
+        EXPECT_EQ(guess("guess").code, 401);
         EXPECT_EQ(eventCount(DbSchema::kAuthEventsKindLoginFailure), "2");
-        EXPECT_EQ(eventCount(DbSchema::kAuthEventsKindAccountLocked), "1");
 
-        // Locked: refused before the password is looked at, and not logged again.
+        // Refused before the password is looked at, and not logged again.
         EXPECT_EQ(guess("MyPassword!").code, 429);
         EXPECT_EQ(eventCount(DbSchema::kAuthEventsKindLoginFailure), "2");
-        EXPECT_EQ(eventCount(DbSchema::kAuthEventsKindAccountLocked), "1");
+
+        EXPECT_EQ(eventCount(DbSchema::kAuthEventsKindAccountLocked), "0");
+        EXPECT_EQ(Post(endpointHelper, "/api/login", Json::JsonObject{
+            { "email", info.email },
+            { "password", std::string("MyPassword!") },
+            { "remember", false } }).code, 200);
     });
 
     Auth::ServerConfig::Shutdown();
@@ -439,14 +441,14 @@ TEST(SetUserInfoTest, ARequestThatFailsLaterStillCounts) {
         EndpointTestHelper endpointHelper(transaction, testDb);
         endpointHelper.KeepEachTransactionApart();
         Auth::PersonInfo info{ "info_user@example.com", "First", "Last" };
-        SignIn(transaction, testDb, endpointHelper, info, "MyPassword!");
+        const int64_t personId = SignIn(transaction, testDb, endpointHelper, info, "MyPassword!");
 
         EXPECT_EQ(AskToMove(endpointHelper, "new_email@example.com", "guess", "\xff").code, 401);
         EXPECT_EQ(AskToMove(endpointHelper, "new_email@example.com", "MyPassword!", "\xff").code, 401);
 
         TableHelpers::LoginAttempts attempts(testDb.GetDatabaseHelper());
-        EXPECT_EQ(attempts.RecentFailureCountForEmail(transaction, info.email,
-                      DbSchema::kLoginAttemptsKindLogin, kHourUs), 1);
+        EXPECT_EQ(attempts.RecentFailureCountForEmail(transaction, Auth::LoginGate::AccountKey(personId),
+                      DbSchema::kLoginAttemptsKindCurrentPassword, kHourUs), 1);
         EXPECT_EQ(attempts.RecentAttemptCountForEmail(transaction, "new_email@example.com",
                       DbSchema::kLoginAttemptsKindEmailChange, kHourUs), 1);
         EXPECT_EQ(endpointHelper.GetMailHelper()->GetMessages().size(), 1u);

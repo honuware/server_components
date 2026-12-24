@@ -162,36 +162,31 @@ EmailChangeRequestOutcome EmailChangeHelper::RequestChange(
     if (ReadColumn(person, DbSchema::kPeoplePasswordHash).empty()) {
         return EmailChangeRequestOutcome::NoPassword;
     }
-    // Whoever holds an open session could otherwise guess the password here
-    // without end, so it is limited, and counted, as a sign-in is.
-    LoginGate gate(databaseHelper_);
-    if (gate.CheckBeforeLogin(transaction, secrets, currentEmail, clientIp) !=
-        LoginGateResult::Allow) {
-        return EmailChangeRequestOutcome::TooManyPasswordAttempts;
-    }
     if (currentPassword.empty()) {
         return EmailChangeRequestOutcome::WrongPassword;
     }
-    TableHelpers::LoginAttempts attempts(databaseHelper_);
-    PersonHelper personHelper(databaseHelper_);
-    const auto login = personHelper.LoginPerson(
-        transaction, secrets, currentEmail, currentPassword);
-    if (!login.success) {
-        attempts.RecordAttempt(transaction, currentEmail, clientIp,
-            DbSchema::kLoginAttemptsKindLogin, /*success=*/false);
-        return login.justLocked
-            ? EmailChangeRequestOutcome::WrongPasswordLockedAccount
-            : EmailChangeRequestOutcome::WrongPassword;
+    // Whoever holds an open session could otherwise guess the password here
+    // without end.
+    switch (PersonHelper(databaseHelper_).CheckCurrentPassword(
+        transaction, secrets, personId, currentPassword, clientIp)) {
+    case PersonHelper::CurrentPasswordResult::Right:
+        break;
+    case PersonHelper::CurrentPasswordResult::Wrong:
+        return EmailChangeRequestOutcome::WrongPassword;
+    case PersonHelper::CurrentPasswordResult::TooManyAttempts:
+        return EmailChangeRequestOutcome::TooManyPasswordAttempts;
     }
     if (!people_.LookupPersonByEmail(transaction, wanted).empty()) {
         return EmailChangeRequestOutcome::AddressTaken;
     }
+    LoginGate gate(databaseHelper_);
     if (gate.CheckBeforeEmailChangeMail(transaction, secrets, wanted, personId) !=
         LoginGateResult::Allow) {
         return EmailChangeRequestOutcome::TooManyMails;
     }
+    TableHelpers::LoginAttempts attempts(databaseHelper_);
     for (const std::string& counted :
-         { wanted, LoginGate::EmailChangeAccountKey(personId) }) {
+         { wanted, LoginGate::AccountKey(personId) }) {
         attempts.RecordAttempt(transaction, counted, clientIp,
             DbSchema::kLoginAttemptsKindEmailChange, /*success=*/true);
     }

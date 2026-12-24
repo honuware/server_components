@@ -54,8 +54,15 @@ namespace DbSchema {
 	inline constexpr std::string_view kLoginAttemptsKindRegister = "register";
 	// A confirmation mail for a change of email address. Each mail is two rows:
 	// one with the new address in email_lower, one with the account's key
-	// (Auth::LoginGate::EmailChangeAccountKey), so both caps can count it.
+	// (Auth::LoginGate::AccountKey), so both caps can count it.
 	inline constexpr std::string_view kLoginAttemptsKindEmailChange = "email_change";
+
+	// A signed-in person's wrong CURRENT password (changing the password or the
+	// email address). A kind of its own, apart from "login": whoever has
+	// someone's signed-in browser may use up the guesses here, and the
+	// account's owner can still sign in somewhere else. email_lower holds the
+	// account's key (Auth::LoginGate::AccountKey), not its address.
+	inline constexpr std::string_view kLoginAttemptsKindCurrentPassword = "current_password";
 
 	void MakeLoginAttemptsTable(DatabaseInfo databaseInfo);
 

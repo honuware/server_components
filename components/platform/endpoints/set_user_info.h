@@ -20,8 +20,9 @@ namespace Endpoints {
 // password) changes nothing.
 //
 // Two limits answer 429 (type too_many_attempts), and also change nothing: the
-// account's sign-in limit, before the password is looked at (a wrong one here
-// is a failed sign-in); and the caps on confirmation mails per new address and
+// limit on wrong current passwords, before the password is looked at
+// (Auth::PersonHelper::CheckCurrentPassword: shared with
+// /api/update_user_password, and apart from the sign-in limit); and the caps on confirmation mails per new address and
 // per account (Auth::LoginGate::CheckBeforeEmailChangeMail). Only a new email
 // is ever counted or limited.
 //

@@ -37,7 +37,8 @@ enum class LoginGateResult {
     AccountLocked,
     RateLimitedEmail,
     RateLimitedIp,
-    // CheckBeforeEmailChangeMail only: the signed-in account's own cap.
+    // The signed-in account's own cap: CheckBeforeCurrentPassword and
+    // CheckBeforeEmailChangeMail.
     RateLimitedAccount,
 };
 
@@ -58,6 +59,19 @@ public:
         Transaction& transaction,
         Secrets::SecretsHelperPtr secrets,
         std::string_view email,
+        std::string_view ip);
+
+    // Check before a signed-in person's CURRENT password is looked at
+    // (PersonHelper::CheckCurrentPassword). Sign-in's settings, per account
+    // and then per IP, over a count of its own: wrong ones here never count
+    // towards, or lock, a sign-in, and wrong sign-ins never count here. So
+    // whoever has someone's signed-in browser can't lock the owner out of
+    // signing in elsewhere, and a stranger at the sign-in page can't stop the
+    // owner from changing the password.
+    LoginGateResult CheckBeforeCurrentPassword(
+        Transaction& transaction,
+        Secrets::SecretsHelperPtr secrets,
+        int64_t personId,
         std::string_view ip);
 
     // Pre-flight check for /api/verify. Per-IP only; verify doesn't
@@ -107,10 +121,10 @@ public:
         int64_t personId);
 
     // What stands for the account in login_attempts.email_lower when its
-    // confirmation mails are counted: "person:<id>". Not its address, which a
+    // confirmation mails or wrong current passwords are counted: "person:<id>". Not its address, which a
     // confirmed change replaces, and with it the count would start again. It
     // has no "@", so no address can equal it.
-    static std::string EmailChangeAccountKey(int64_t personId);
+    static std::string AccountKey(int64_t personId);
 
     // Pre-flight check for /api/reset_password (a reset link being used).
     // Failures per IP only, like verify: the caller has no confirmed email.
@@ -129,6 +143,15 @@ public:
 
 private:
     DatabaseHelper databaseHelper_;
+
+    // Sign-in's limits on failures of `kind`: first those of `who` (an
+    // address, or an AccountKey), then those of `ip`. "" skips either.
+    LoginGateResult CheckFailures(
+        Transaction& transaction,
+        Secrets::SecretsHelperPtr secrets,
+        std::string_view who,
+        std::string_view ip,
+        std::string_view kind);
 
     // Helper: read a numeric secret with a fallback default. The
     // gate is conservative — when a secret is missing or unparseable,
