@@ -168,6 +168,11 @@ target_sources(honuware_platform
     platform_requests.cpp
     platform_request_tool.h
     platform_request_tool.cpp
+    # Helpdesk Phase 12: the assistant for signed-out visitors.
+    visitor_assistant_service.h
+    visitor_assistant_service.cpp
+    visitor_assistant.h
+    visitor_assistant.cpp
     admin_assistant_retention.h
     admin_assistant_retention.cpp
     admin_cleanup_idempotency_keys.h
@@ -264,6 +269,7 @@ target_sources(${HONUWARE_TESTS_TARGET}
     assistant_studio_guard_test.cpp
     platform_requests_test.cpp
     platform_request_tool_test.cpp
+    visitor_assistant_test.cpp
     admin_cleanup_idempotency_keys_test.cpp
     admin_notify_admin_alerts_test.cpp
 )

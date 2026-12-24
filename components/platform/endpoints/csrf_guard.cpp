@@ -50,7 +50,13 @@ constexpr std::string_view kCsrfHeaderName = "X-CSRF-Token";
 // Phase 26: the same holds for /api/paypal/webhook (PayPal itself verifies the
 // event's signature before we act on it) and /api/authorize_net/webhook (an
 // HMAC-SHA512 of the body under the studio's signature key).
-constexpr std::array<std::string_view, 13> kBootstrapPaths = {
+//
+// Helpdesk Phase 12: the /api/visitor_assistant POSTs are for people who aren't
+// signed in, and so have no csrft cookie. A forged one does nothing: the visitor
+// is an HttpOnly, SameSite=Lax cookie, which another site's POST goes without,
+// and the routes take only an application/json body, which another site's form
+// can't send. They have no ids in their addresses, so that each is listed whole.
+constexpr std::array<std::string_view, 18> kBootstrapPaths = {
     "/api/login",
     "/api/register",
     "/api/remember",
@@ -64,6 +70,11 @@ constexpr std::array<std::string_view, 13> kBootstrapPaths = {
     "/api/stand_in_idp/microsoft/token",
     "/api/paypal/webhook",
     "/api/authorize_net/webhook",
+    "/api/visitor_assistant/notice",
+    "/api/visitor_assistant/conversations",
+    "/api/visitor_assistant/messages",
+    "/api/visitor_assistant/feedback",
+    "/api/visitor_assistant/end",
 };
 
 constexpr std::chrono::minutes kRejectLogThrottle{1};

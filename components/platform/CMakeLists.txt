@@ -24,6 +24,8 @@ target_sources(${HONUWARE_TESTS_TARGET} PUBLIC
 add_subdirectory(business_logic/assistant)
 # Helpdesk Phase 3: its conversation engine.
 add_subdirectory(business_logic/assistant/engine)
+# Helpdesk Phase 12: the assistant for signed-out visitors, over the engine.
+add_subdirectory(business_logic/assistant/visitor)
 # Helpdesk Phase 10: what studios ask the platform team.
 add_subdirectory(business_logic/platform_requests)
 add_subdirectory(business_logic/auth)

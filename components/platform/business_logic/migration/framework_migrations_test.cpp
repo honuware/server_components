@@ -35,6 +35,7 @@
 #include "sql_util/table_helpers/admin_column_data_info.h"
 #include "sql_util/table_helpers/assistant_conversations.h"
 #include "sql_util/table_helpers/assistant_messages.h"
+#include "sql_util/table_helpers/assistant_visitors.h"
 #include "sql_util/table_helpers/platform_requests.h"
 #include "sql_util/table_helpers/admin_column_redactions.h"
 #include "sql_util/table_helpers/device_tokens.h"
@@ -686,6 +687,52 @@ TEST(FrameworkMigrationsTest, PlatformRequestsMigrationCreatesTheTableAndIsSafeT
         unknown.kind = "complaint";
         EXPECT_THROW(requests.AddRequest(transaction, unknown), std::exception)
             << "the checks came with it";
+    });
+}
+
+// Helpdesk Phase 12: a database whose conversations each needed a person takes
+// visitors' too, and keeps the ones it had.
+TEST(FrameworkMigrationsTest, AssistantVisitorsMigrationLetsAConversationHaveAVisitor) {
+    TestDatabaseUtil testDb;
+    testDb.RunInTransaction("AssistantVisitorsMigration", [&](Transaction& transaction) {
+        // As it was before.
+        transaction.RunSqlStatement(
+            "ALTER TABLE assistant_conversations DROP COLUMN visitor_id CASCADE, "
+            "ALTER COLUMN person_id SET NOT NULL");
+        DbOps::DropTable(transaction, DbSchema::kAssistantVisitorsTable);
+        DbOps::DropTable(transaction, DbSchema::kAssistantVisitorUsageDailyTable);
+        TableHelpers::People people(testDb.GetDatabaseHelper());
+        const int64_t person = people.AddPerson(transaction, "asks@example.com", "A", "B", "hash");
+        TableHelpers::AssistantConversations conversations(testDb.GetDatabaseHelper());
+        const int64_t before = conversations.AddConversation(
+            transaction, person, DbSchema::kAssistantTierMember, "t", "s");
+
+        const std::vector<Migration> migrations = BuildFrameworkMigrations();
+        const Migration* visitors = nullptr;
+        for (const Migration& migration : migrations) {
+            if (migration.id == NamespacedMigrationId(
+                    kFrameworkMigrationNamespace, "0013_assistant_visitors")) {
+                visitors = &migration;
+            }
+        }
+        ASSERT_NE(visitors, nullptr) << "the migration is missing from the chain";
+        visitors->apply(transaction);
+
+        EXPECT_FALSE(conversations.GetConversation(transaction, before).empty());
+        TableHelpers::AssistantVisitors helper(testDb.GetDatabaseHelper());
+        const int64_t visitor = helper.Acknowledge(transaction, "key", "address", 1);
+        const int64_t asked = conversations.AddConversation(
+            transaction, TableHelpers::AskerIdOfVisitor(visitor), DbSchema::kAssistantTierVisitor,
+            "t", "s");
+        EXPECT_NO_THROW(visitors->apply(transaction)) << "the next deploy runs it again";
+        EXPECT_FALSE(conversations.GetConversation(transaction, asked).empty());
+        EXPECT_EQ(transaction.RunSqlStatementReturningOneValue(
+                      "SELECT count(*) FROM pg_constraint "
+                      "WHERE conname = 'assistant_conversations_one_asker_check'"), "1");
+
+        EXPECT_THROW(transaction.RunSqlStatement(
+                         "UPDATE assistant_conversations SET visitor_id = NULL"), std::exception)
+            << "a conversation is always somebody's";
     });
 }
 

@@ -415,7 +415,9 @@ TEST(CreateFrameworkTablesTest, ANewDatabaseGetsEveryTableAndIndex) {
                  "auth_events_kind_when_idx",
                  "assistant_conversations_person_last_message_idx",
                  "assistant_conversations_last_message_idx",
-                 "assistant_actions_person_created_idx" }) {
+                 "assistant_actions_person_created_idx",
+                 "assistant_conversations_visitor_last_message_idx",
+                 "assistant_visitors_address_created_idx" }) {
             EXPECT_EQ(transaction.RunSqlStatementReturningOneValue(
                           "SELECT count(*) FROM pg_indexes WHERE indexname = $1", index), "1")
                 << index;

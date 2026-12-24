@@ -44,7 +44,7 @@ TEST(AssistantTablesTest, TheListNamesEveryTableThatIsRegistered) {
         listed.insert(std::string(table));
     }
     EXPECT_EQ(listed, registered);
-    EXPECT_EQ(listed.size(), 8u);
+    EXPECT_EQ(listed.size(), 10u);
 }
 
 TEST(AssistantTablesTest, EveryTableThatNamesAPersonGoesWithThem) {
@@ -53,6 +53,8 @@ TEST(AssistantTablesTest, EveryTableThatNamesAPersonGoesWithThem) {
              kAssistantPersonUsageDailyTable, kAssistantNoticeAcknowledgementsTable }) {
         EXPECT_THAT(CreateTableSql(table), HasSubstr("REFERENCES people(id) ON DELETE CASCADE")) << table;
     }
+    EXPECT_THAT(CreateTableSql(kAssistantConversationsTable),
+                HasSubstr("REFERENCES assistant_visitors(id) ON DELETE CASCADE"));
     for (std::string_view table : { kAssistantMessagesTable, kAssistantActionsTable }) {
         EXPECT_THAT(CreateTableSql(table),
                     HasSubstr("REFERENCES assistant_conversations(id) ON DELETE CASCADE")) << table;
@@ -80,6 +82,10 @@ TEST(AssistantTablesTest, AStatusRoleTierOrThumbNobodyDefinedIsRefused) {
                 HasSubstr("CHECK (feedback IN ('up', 'down'))"));
     EXPECT_THAT(CreateTableSql(kAssistantActionsTable),
                 HasSubstr("CHECK (status IN ('pending', 'confirmed', 'cancelled', 'expired', 'done', 'failed'))"));
+    EXPECT_THAT(CreateTableSql(kAssistantVisitorUsageDailyTable),
+                HasSubstr("CHECK (counted_by IN ('browser', 'address'))"));
+    EXPECT_THAT(CreateTableSql(kAssistantConversationsTable),
+                HasSubstr("CHECK ((person_id IS NULL) <> (visitor_id IS NULL))"));
 }
 
 // The statements a new database is built with, run in the order it uses.
@@ -106,10 +112,19 @@ TEST(AssistantTablesTest, TheIndexesCanBeCreatedTwice) {
     testDb.RunInTransaction("AssistantIndexes", [&](Transaction& transaction) {
         CreateAssistantIndexes(transaction);
         EXPECT_NO_THROW(CreateAssistantIndexes(transaction));
+        CreateAssistantVisitorIndexes(transaction);
+        EXPECT_NO_THROW(CreateAssistantVisitorIndexes(transaction));
         EXPECT_EQ(transaction.RunSqlStatementReturningOneValue(
                       "SELECT count(*) FROM pg_indexes WHERE indexname LIKE 'assistant\\_%\\_idx'"),
-                  "3");
+                  "5");
     });
+}
+
+// What is kept of a visitor leads to nobody.
+TEST(AssistantTablesTest, AVisitorsRowsNameNoPerson) {
+    for (std::string_view table : { kAssistantVisitorsTable, kAssistantVisitorUsageDailyTable }) {
+        EXPECT_THAT(CreateTableSql(table), ::testing::Not(HasSubstr("people"))) << table;
+    }
 }
 
 }  // namespace

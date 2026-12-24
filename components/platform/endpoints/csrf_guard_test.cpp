@@ -247,6 +247,27 @@ TEST(CsrfGuardTest, RemovingALinkedSignInStillNeedsTheToken) {
     EXPECT_TRUE(WasRejected(res));
 }
 
+// Helpdesk Phase 12: a signed-out visitor has no csrft cookie. The signed-in
+// helpdesk's POSTs still need the token.
+TEST(CsrfGuardTest, TheAssistantsVisitorPathsBypassAndItsOthersDont) {
+    const auto rejected = [](const std::string& path) {
+        CsrfGuard guard;
+        auto req = MakeReq(crow::HTTPMethod::Post, path);
+        crow::response res;
+        CsrfGuard::context ctx;
+        guard.before_handle(req, res, ctx);
+        return WasRejected(res);
+    };
+    for (const char* path : { "notice", "conversations", "messages", "feedback", "end" }) {
+        EXPECT_FALSE(rejected("/api/visitor_assistant/" + std::string(path))) << path;
+    }
+    EXPECT_TRUE(rejected("/api/visitor_assistant/conversations/1"));
+    for (const char* path : { "notice", "conversations", "conversations/1/messages",
+             "messages/1/feedback" }) {
+        EXPECT_TRUE(rejected("/api/assistant/" + std::string(path))) << path;
+    }
+}
+
 TEST(CsrfGuardTest, BootstrapPathWithQueryStringStillBypasses) {
     CsrfGuard guard;
     auto req = MakeReq(crow::HTTPMethod::Post, "/api/login?next=/account");

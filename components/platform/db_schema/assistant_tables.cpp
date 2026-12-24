@@ -36,12 +36,26 @@ void AddCreatedNow(DatabaseInfo& databaseInfo, std::string_view table, std::stri
 		table, column, DB_TYPE_BIGINT, kDatabaseInfoDefaultNow);
 }
 
+void MakeVisitors(DatabaseInfo& databaseInfo) {
+	constexpr std::string_view table = kAssistantVisitorsTable;
+	databaseInfo.AddTable(table);
+	databaseInfo.AddColumnPrimaryKey(table, kAssistantVisitorsId, DB_TYPE_BIGSERIAL);
+	databaseInfo.AddColumnSimple(table, kAssistantVisitorsVisitorKey, DB_TYPE_STRING);
+	databaseInfo.AddColumnSimple(table, kAssistantVisitorsAddressKey, DB_TYPE_STRING);
+	databaseInfo.AddColumnSimple(table, kAssistantVisitorsNoticeVersion, DB_TYPE_INT);
+	AddCreatedNow(databaseInfo, table, kAssistantVisitorsAcknowledgedUs);
+	AddCreatedNow(databaseInfo, table, kAssistantVisitorsCreatedUs);
+	databaseInfo.AddUniqueConstraint(table, kAssistantVisitorsVisitorKey);
+}
+
 void MakeConversations(DatabaseInfo& databaseInfo) {
 	constexpr std::string_view table = kAssistantConversationsTable;
 	databaseInfo.AddTable(table);
 	databaseInfo.AddColumnPrimaryKey(table, kAssistantConversationsId, DB_TYPE_BIGSERIAL);
-	databaseInfo.AddColumnForeignKeyRef(
+	databaseInfo.AddColumnForeignKeyRefNullable(
 		kPeopleTable, kPeopleId, table, kAssistantConversationsPersonId);
+	databaseInfo.AddColumnForeignKeyRefNullable(
+		kAssistantVisitorsTable, kAssistantVisitorsId, table, kAssistantConversationsVisitorId);
 	databaseInfo.AddColumnSimple(table, kAssistantConversationsStatus, DB_TYPE_STRING);
 	databaseInfo.AddColumnSimple(table, kAssistantConversationsTier, DB_TYPE_STRING);
 	databaseInfo.AddColumnSimple(table, kAssistantConversationsToolsHash, DB_TYPE_STRING);
@@ -58,6 +72,10 @@ void MakeConversations(DatabaseInfo& databaseInfo) {
 			kAssistantConversationsStatusCapped }));
 	databaseInfo.AddCheckConstraint(
 		table, kAssistantConversationsTierCheck, IsATier(kAssistantConversationsTier));
+	databaseInfo.AddCheckConstraint(
+		table, kAssistantConversationsOneAskerCheck,
+		"(" + std::string(kAssistantConversationsPersonId) + " IS NULL) <> ("
+			+ std::string(kAssistantConversationsVisitorId) + " IS NULL)");
 }
 
 void MakePromptSnapshots(DatabaseInfo& databaseInfo) {
@@ -184,6 +202,23 @@ void MakePersonUsageDaily(DatabaseInfo& databaseInfo) {
 		table, kAssistantPersonUsageDailyTierCheck, IsATier(kAssistantPersonUsageDailyTier));
 }
 
+void MakeVisitorUsageDaily(DatabaseInfo& databaseInfo) {
+	constexpr std::string_view table = kAssistantVisitorUsageDailyTable;
+	databaseInfo.AddTable(table);
+	databaseInfo.AddColumnPrimaryKey(table, kAssistantVisitorUsageDailyId, DB_TYPE_BIGSERIAL);
+	databaseInfo.AddColumnSimple(table, kAssistantVisitorUsageDailyCountedBy, DB_TYPE_STRING);
+	databaseInfo.AddColumnSimple(table, kAssistantVisitorUsageDailyCountedKey, DB_TYPE_STRING);
+	databaseInfo.AddColumnSimple(table, kAssistantVisitorUsageDailyDayDateUs, DB_TYPE_BIGINT);
+	AddCount(databaseInfo, table, kAssistantVisitorUsageDailyMessages);
+	databaseInfo.AddUniqueConstraint(
+		table, kAssistantVisitorUsageDailyCountedBy, kAssistantVisitorUsageDailyCountedKey,
+		kAssistantVisitorUsageDailyDayDateUs);
+	databaseInfo.AddCheckConstraint(
+		table, kAssistantVisitorUsageDailyCountedByCheck,
+		OneOf(kAssistantVisitorUsageDailyCountedBy, {
+			kAssistantVisitorUsageDailyByBrowser, kAssistantVisitorUsageDailyByAddress }));
+}
+
 void MakeNoticeAcknowledgements(DatabaseInfo& databaseInfo) {
 	constexpr std::string_view table = kAssistantNoticeAcknowledgementsTable;
 	databaseInfo.AddTable(table);
@@ -201,6 +236,7 @@ void MakeNoticeAcknowledgements(DatabaseInfo& databaseInfo) {
 
 const std::vector<std::string_view>& AssistantTables() {
 	static const std::vector<std::string_view> tables = {
+		kAssistantVisitorsTable,
 		kAssistantConversationsTable,
 		kAssistantPromptSnapshotsTable,
 		kAssistantMessagesTable,
@@ -208,12 +244,14 @@ const std::vector<std::string_view>& AssistantTables() {
 		kAssistantUsageMonthlyTable,
 		kAssistantToolUsageMonthlyTable,
 		kAssistantPersonUsageDailyTable,
+		kAssistantVisitorUsageDailyTable,
 		kAssistantNoticeAcknowledgementsTable,
 	};
 	return tables;
 }
 
 void MakeAssistantTables(DatabaseInfo databaseInfo) {
+	MakeVisitors(databaseInfo);
 	MakeConversations(databaseInfo);
 	MakePromptSnapshots(databaseInfo);
 	MakeMessages(databaseInfo);
@@ -221,6 +259,7 @@ void MakeAssistantTables(DatabaseInfo databaseInfo) {
 	MakeUsageMonthly(databaseInfo);
 	MakeToolUsageMonthly(databaseInfo);
 	MakePersonUsageDaily(databaseInfo);
+	MakeVisitorUsageDaily(databaseInfo);
 	MakeNoticeAcknowledgements(databaseInfo);
 }
 
@@ -234,6 +273,15 @@ void CreateAssistantIndexes(Transaction& transaction) {
 	transaction.RunSqlStatement(
 		"CREATE INDEX IF NOT EXISTS assistant_actions_person_created_idx "
 		"ON assistant_actions (person_id, created_us DESC)");
+}
+
+void CreateAssistantVisitorIndexes(Transaction& transaction) {
+	transaction.RunSqlStatement(
+		"CREATE INDEX IF NOT EXISTS assistant_conversations_visitor_last_message_idx "
+		"ON assistant_conversations (visitor_id, last_message_us DESC)");
+	transaction.RunSqlStatement(
+		"CREATE INDEX IF NOT EXISTS assistant_visitors_address_created_idx "
+		"ON assistant_visitors (address_key, created_us)");
 }
 
 }  // namespace DbSchema

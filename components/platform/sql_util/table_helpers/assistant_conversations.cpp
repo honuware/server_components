@@ -4,6 +4,7 @@
 
 #include "db_schema/assistant_tables.h"
 #include "sql_util/database_access/database_crud_helpers.h"
+#include "sql_util/table_helpers/assistant_visitors.h"
 #include "util/types.h"
 
 namespace TableHelpers {
@@ -14,9 +15,15 @@ constexpr std::string_view kSqlFinishTurn =
     "UPDATE assistant_conversations SET turn_started_us = NULL "
     "WHERE id = $1 AND turn_started_us = $2 RETURNING id";
 
-constexpr std::string_view kSqlHasTurnStartedSince =
-    "SELECT EXISTS (SELECT 1 FROM assistant_conversations "
-    "WHERE person_id = $1 AND turn_started_us > $2)";
+// Whose conversations a statement is about: $1 is their id.
+std::string WhereAsker(int64_t askerId) {
+    return IsVisitorAsker(askerId) ? "WHERE visitor_id = $1" : "WHERE person_id = $1";
+}
+
+// The id in the column WhereAsker names.
+std::string IdOfAsker(int64_t askerId) {
+    return StringFromInt(IsVisitorAsker(askerId) ? VisitorIdOfAsker(askerId) : askerId);
+}
 
 // Added to in the database, so two calls finishing together both count.
 constexpr std::string_view kSqlAddModelCall =
@@ -27,6 +34,10 @@ constexpr std::string_view kSqlAddModelCall =
 constexpr std::string_view kSqlDeleteLastMessagedBefore =
     "WITH gone AS (DELETE FROM assistant_conversations "
     "WHERE last_message_us < $1 RETURNING 1) SELECT count(*) FROM gone";
+
+constexpr std::string_view kSqlDeleteVisitorsLastMessagedBefore =
+    "WITH gone AS (DELETE FROM assistant_conversations "
+    "WHERE visitor_id IS NOT NULL AND last_message_us < $1 RETURNING 1) SELECT count(*) FROM gone";
 
 }  // namespace
 
@@ -43,7 +54,9 @@ int64_t AssistantConversations::AddConversation(
     return DbCrud::AddRowToTableFetchInt64PrimaryKey(
         transaction, databaseHelper_, DbSchema::kAssistantConversationsTable,
         {
-            { std::string(DbSchema::kAssistantConversationsPersonId), StringFromInt(personId) },
+            { std::string(IsVisitorAsker(personId) ? DbSchema::kAssistantConversationsVisitorId
+                                                  : DbSchema::kAssistantConversationsPersonId),
+              IdOfAsker(personId) },
             { std::string(DbSchema::kAssistantConversationsStatus),
               std::string(DbSchema::kAssistantConversationsStatusOpen) },
             { std::string(DbSchema::kAssistantConversationsTier), std::string(tier) },
@@ -53,9 +66,15 @@ int64_t AssistantConversations::AddConversation(
 }
 
 KeyValueTable AssistantConversations::GetConversation(Transaction& transaction, int64_t id) const {
-    return DbCrud::GetRow(
+    KeyValueTable row = DbCrud::GetRow(
         transaction, databaseHelper_, DbSchema::kAssistantConversationsTable,
         DbSchema::kAssistantConversationsId, StringFromInt(id));
+    const auto visitor = row.find(std::string(DbSchema::kAssistantConversationsVisitorId));
+    if (visitor != row.end() && !visitor->second.empty()) {
+        row[std::string(DbSchema::kAssistantConversationsPersonId)] =
+            StringFromInt(AskerIdOfVisitor(std::stoll(visitor->second)));
+    }
+    return row;
 }
 
 void AssistantConversations::SetStatus(
@@ -84,7 +103,24 @@ bool AssistantConversations::FinishTurn(Transaction& transaction, int64_t id, in
 bool AssistantConversations::HasTurnStartedSince(
     Transaction& transaction, int64_t personId, int64_t sinceUs) const {
     return transaction.RunSqlStatementReturningOneValue(
-               kSqlHasTurnStartedSince, StringFromInt(personId), StringFromInt(sinceUs)) == "t";
+               "SELECT EXISTS (SELECT 1 FROM assistant_conversations " + WhereAsker(personId)
+                   + " AND turn_started_us > $2)",
+               IdOfAsker(personId), StringFromInt(sinceUs)) == "t";
+}
+
+int64_t AssistantConversations::EndOpenConversations(Transaction& transaction, int64_t personId) {
+    return std::stoll(transaction.RunSqlStatementReturningOneValue(
+        "WITH ended AS (UPDATE assistant_conversations SET status = 'ended' " + WhereAsker(personId)
+            + " AND status = 'open' RETURNING 1) SELECT count(*) FROM ended",
+        IdOfAsker(personId)));
+}
+
+int64_t AssistantConversations::CountStartedSince(
+    Transaction& transaction, int64_t personId, int64_t sinceUs) const {
+    return std::stoll(transaction.RunSqlStatementReturningOneValue(
+        "SELECT count(*) FROM assistant_conversations " + WhereAsker(personId)
+            + " AND created_us > $2",
+        IdOfAsker(personId), StringFromInt(sinceUs)));
 }
 
 void AssistantConversations::AddModelCall(
@@ -96,6 +132,12 @@ void AssistantConversations::AddModelCall(
 int64_t AssistantConversations::DeleteLastMessagedBefore(Transaction& transaction, int64_t beforeUs) {
     return std::stoll(transaction.RunSqlStatementReturningOneValue(
         kSqlDeleteLastMessagedBefore, StringFromInt(beforeUs)));
+}
+
+int64_t AssistantConversations::DeleteVisitorsLastMessagedBefore(
+    Transaction& transaction, int64_t beforeUs) {
+    return std::stoll(transaction.RunSqlStatementReturningOneValue(
+        kSqlDeleteVisitorsLastMessagedBefore, StringFromInt(beforeUs)));
 }
 
 }  // namespace TableHelpers
