@@ -15,6 +15,7 @@ namespace Endpoints {
                 endpointAuthHelper.Initialize();
                 if (req.body.empty()) {
                     resp = ErrorResponse::BadRequest("No message body.");
+                    resp.end();
                     return;
                 }
                 Json::Value result = GetFkOptions(
@@ -67,7 +68,7 @@ namespace Endpoints {
 
             std::string tableName = tableNameValue->Get<std::string>();
 
-            endpointAuthHelper.RequireTableAllowed(transaction, tableName);
+            endpointAuthHelper.RequireChoicesAllowed(transaction, tableName);
 
             std::string searchText;
             if (message.HasChild("search_text", &searchTextValue) &&

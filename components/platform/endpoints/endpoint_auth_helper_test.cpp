@@ -248,4 +248,46 @@ TEST(EndpointAuthHelperTest, RequireTableAllowedThroughAGrant) {
     Auth::ServerConfig::Shutdown();
 }
 
+// A choice rule opens a table to a form's picker and to nothing else.
+TEST(EndpointAuthHelperTest, RequireChoicesAllowedAsksEachRuleForThatTable) {
+    Auth::ServerConfig::Shutdown();
+    Auth::ServerConfig::InitializeTestMode();
+
+    TestDatabaseUtil testDb;
+    testDb.RunInTransaction("RequireChoicesAllowed", [&](Transaction& transaction) {
+        EndpointTestHelper endpointHelper(transaction, testDb);
+        WebApp& webApp = endpointHelper.GetWebApp();
+        endpointHelper.AddAllowedTable(transaction, "roles");
+        {
+            crow::request req;
+            crow::response resp;
+            EndpointAuthHelper signedOut(webApp, req, resp);
+            signedOut.Initialize();
+            EXPECT_NO_THROW(signedOut.RequireChoicesAllowed(transaction, "roles"));
+            EXPECT_THROW(signedOut.RequireChoicesAllowed(transaction, "people"), LoginRequiredError);
+        }
+
+        endpointHelper.SignInAsNewPerson(transaction, "chooser@example.com");
+        crow::request req;
+        crow::response resp;
+        EndpointAuthHelper helper(webApp, req, resp);
+        helper.Initialize();
+        EXPECT_THROW(helper.RequireChoicesAllowed(transaction, "people"), std::invalid_argument);
+
+        webApp.AddChoiceRule("people", [](EndpointAuthHelper&, Transaction&) { return false; });
+        EXPECT_THROW(helper.RequireChoicesAllowed(transaction, "people"), std::invalid_argument);
+
+        webApp.AddChoiceRule("people", [](EndpointAuthHelper& asked, Transaction&) {
+            return asked.GetSession().IsLoggedIn();
+        });
+        EXPECT_EQ(webApp.GetChoiceRules("people").size(), 2u);
+        EXPECT_TRUE(webApp.GetChoiceRules("login_attempts").empty());
+        EXPECT_NO_THROW(helper.RequireChoicesAllowed(transaction, "people"));
+        EXPECT_THROW(helper.RequireChoicesAllowed(transaction, "login_attempts"), std::invalid_argument);
+        EXPECT_THROW(helper.RequireTableAllowed(transaction, "people"), std::invalid_argument);
+    });
+
+    Auth::ServerConfig::Shutdown();
+}
+
 } // namespace

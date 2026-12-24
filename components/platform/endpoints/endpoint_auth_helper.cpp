@@ -273,6 +273,16 @@ void EndpointAuthHelper::RequireTableAllowed(
         "Table(" + std::string(tableName) + ") is not an allowed table.");
 }
 
+void EndpointAuthHelper::RequireChoicesAllowed(
+    Transaction& transaction, std::string_view tableName) {
+    for (const WebApp::ChoiceRule& rule : app_.GetChoiceRules(tableName)) {
+        if (rule(*this, transaction)) {
+            return;
+        }
+    }
+    RequireTableAllowed(transaction, tableName);
+}
+
 bool EndpointAuthHelper::RequirePermission(
     Transaction& transaction,
     std::string_view permissionName,

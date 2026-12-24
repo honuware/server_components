@@ -3,10 +3,15 @@
 #include <iostream>
 #include <sstream>
 #include <fstream>
+#include <functional>
+#include <map>
 #include <memory>
+#include <string>
+#include <string_view>
 #include <typeindex>
 #include <typeinfo>
 #include <unordered_map>
+#include <vector>
 #include <crow.h>
 #include <crow/middlewares/cors.h>
 #include <crow/middlewares/cookie_parser.h>
@@ -62,6 +67,8 @@ namespace Tenancy {
     class TenantResourceRegistry;
 
 }  // namespace Tenancy
+
+class EndpointAuthHelper;
 
 // Wraps the Crow application for production and testing purposes.
 class WebApp {
@@ -130,6 +137,20 @@ public:
         }
         return std::static_pointer_cast<T>(it->second);
     }
+
+    // Whether the caller may choose from a table's rows, for a form that points
+    // at them.
+    using ChoiceRule = std::function<bool(EndpointAuthHelper&, Transaction&)>;
+
+    // Opens a table to /api/get_fk_options and /api/resolve_fk_display, which
+    // give each row's ID and display text, for whoever `rule` says yes to. It
+    // opens nothing else: a grant in admin_table_permissions would let them read
+    // whole rows and change them too. A component calls it from its AddRoute,
+    // beside the routes of the form. Every rule for a table is asked until one
+    // says yes.
+    void AddChoiceRule(std::string_view tableName, ChoiceRule rule);
+    // The rules added for a table; empty when there are none.
+    const std::vector<ChoiceRule>& GetChoiceRules(std::string_view tableName) const;
 
     // Phase 3.8: returns the canonical (table, column) redaction set
     // loaded once at startup. Endpoints that construct
@@ -201,6 +222,7 @@ private:
     Auth::CookieManagerFactoryPtr cookieManagerFactory_;
     TableHelpers::ColumnRedactionSet columnRedactions_;
     std::unordered_map<std::type_index, std::shared_ptr<void>> services_;
+    std::map<std::string, std::vector<ChoiceRule>, std::less<>> choiceRules_;
     std::shared_ptr<Tenancy::TenantResolver> tenantResolver_;
     std::shared_ptr<Tenancy::TenantResourceRegistry> tenantRegistry_;
     Util::LogThrottle requestSetupLogThrottle_{std::chrono::minutes(1)};

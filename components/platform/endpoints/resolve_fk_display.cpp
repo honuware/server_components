@@ -15,6 +15,7 @@ namespace Endpoints {
                 endpointAuthHelper.Initialize();
                 if (req.body.empty()) {
                     resp = ErrorResponse::BadRequest("No message body.");
+                    resp.end();
                     return;
                 }
                 Json::Value result = ResolveFkDisplay(
@@ -66,7 +67,7 @@ namespace Endpoints {
 
             std::string tableName = tableNameValue->Get<std::string>();
 
-            endpointAuthHelper.RequireTableAllowed(transaction, tableName);
+            endpointAuthHelper.RequireChoicesAllowed(transaction, tableName);
 
             if (!message.HasChild("values", &valuesValue)) {
                 throw std::invalid_argument("values not found.");
