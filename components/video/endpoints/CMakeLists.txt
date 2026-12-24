@@ -20,6 +20,7 @@ target_sources(${HONUWARE_VIDEO_TESTS_TARGET}
     PUBLIC
     chapters_test.cpp
     manage_videos_test.cpp
+    register_video_endpoints_test.cpp
     request_fields_test.cpp
     video_templates_test.cpp
     video_route_census_rows_test.cpp

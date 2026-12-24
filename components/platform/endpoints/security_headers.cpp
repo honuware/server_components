@@ -36,6 +36,8 @@ constexpr std::string_view kHsts =
 //     photo that way to resize it, and without blob: every JPEG and PNG upload
 //     fails. For images only: a blob: script or frame would be a way in.
 //   - connect-src 'self': fetch/XHR same-origin only
+//   - media-src: not sent, so video and sound fall back to default-src, unless
+//     the app plays video files from other sites (see kMediaSrcAnyHttps)
 //   - frame-src 'self' https://www.google.com: see below
 //   - frame-ancestors 'none': nobody embeds us in an iframe, unless the app
 //     says which sites may (SetFrameAncestorsProvider)
@@ -62,6 +64,11 @@ constexpr std::string_view kHsts =
 // its own `frame-ancestors` allows it too.
 // An app with frames of its own adds them with SetFrameSources.
 constexpr std::string_view kFrameSrcBase = "'self' https://www.google.com";
+
+// For an app that calls AllowVideoFilesFromOtherSites. A media file is played and
+// never run, and the page can't read what is in one from another site. What it
+// does allow is a request to any https site, which is why an app has to ask.
+constexpr std::string_view kMediaSrcAnyHttps = "media-src 'self' https:; ";
 
 // Always-on baseline. Cheap, no dev side effects.
 constexpr std::string_view kXContentTypeOptions = "nosniff";
@@ -182,7 +189,8 @@ void SecurityHeaders::SetFrameSources(std::vector<std::string> origins) {
 std::string BuildContentSecurityPolicy(
     const std::optional<Payments::CspSources>& payment,
     const std::optional<std::vector<std::string>>& frameAncestors,
-    const std::vector<std::string>& frameSources) {
+    const std::vector<std::string>& frameSources,
+    bool videoFilesFromOtherSites) {
     const Payments::CspSources sources = payment.value_or(Payments::CspSources{});
     std::vector<std::string> frames = frameSources;
     frames.insert(frames.end(), sources.frame.begin(), sources.frame.end());
@@ -202,12 +210,14 @@ std::string BuildContentSecurityPolicy(
         ancestors = directive("frame-ancestors", "'self'", SafeOrigins(*frameAncestors));
     }
     // Only the directives a card form needs are widened by a processor,
-    // frame-src by the app too, and frame-ancestors by the page's own list.
+    // frame-src by the app too, media-src by the app alone, and frame-ancestors
+    // by the page's own list.
     return "default-src 'self'; " +
         directive("script-src", "'self'", sources.script) + "; " +
         directive("style-src", "'self' 'unsafe-inline'", sources.style) + "; " +
         "img-src 'self' data: blob:; " +
         directive("connect-src", "'self'", sources.connect) + "; " +
+        (videoFilesFromOtherSites ? std::string(kMediaSrcAnyHttps) : std::string()) +
         directive("frame-src", kFrameSrcBase, frames) + "; " +
         (sources.font.empty() ? std::string() : directive("font-src", "'self'", sources.font) + "; ") +
         ancestors + "; "
@@ -283,7 +293,8 @@ void SecurityHeaders::after_handle(
             }
         }
         res.set_header("Content-Security-Policy",
-            BuildContentSecurityPolicy(payment, frameAncestors, frameSources_));
+            BuildContentSecurityPolicy(
+                payment, frameAncestors, frameSources_, videoFilesFromOtherSites_));
         // The list is in this header and not in the body the ETag was made
         // from. A shared cache that revalidated its copy would be told 304 and
         // could go on serving the old list, so a site taken off it could still
