@@ -68,6 +68,13 @@ Layer intent:
   `/api/visitor_assistant/`. Where the engine takes a person's id, a visitor has a
   negative one (`TableHelpers::AskerIdOfVisitor`). It is nobody's: never look
   a person up by it.
+  A server with many sites finds each request's site in one place,
+  `Endpoints::FindRequestSite` (`endpoints/request_site.h`); never read
+  `X-Honuware-Site` or `Host` for it anywhere else. Open a site's or the control
+  database with `MakeNamedDatabaseHelper`: `MakeProductionDatabaseHelper` lets
+  `HONUWARE_DB_NAME` send it elsewhere, and is for the deployment's primary one.
+  The control database's tables change through `Tenancy::BuildControlMigrations`,
+  never through the framework's migrations.
 - **video** — `components/video`, one layer above `platform`: the video catalog's
   tables, access rules, share links and `/api/video*` routes. **Opt-in**: nothing
   below it may name it, and its tests go to `${HONUWARE_VIDEO_TESTS_TARGET}`, never
