@@ -54,6 +54,18 @@ std::string VideoViewerCondition(const VideosFilter& filter, ExecParamsHelper& p
     return "(v.status = 'ready' AND v.visibility <> 'link' AND (" + mayWatch + "))";
 }
 
+std::string VideoWatchCondition(const VideosFilter& filter, ExecParamsHelper& params) {
+    if (filter.everything || filter.managesVideos) {
+        return "(TRUE)";
+    }
+    std::string listed = VideoViewerCondition(filter, params);
+    if (!filter.viewerPersonId.has_value()) {
+        return listed;
+    }
+    return "(" + listed + " OR v.owner_person_id = "
+        + params.AddParam(StringFromInt(*filter.viewerPersonId)) + "::bigint)";
+}
+
 VideosFilter VideosFilter::Everything() {
     VideosFilter filter;
     filter.everything = true;

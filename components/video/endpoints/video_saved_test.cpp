@@ -300,6 +300,58 @@ TEST(VideoSavedEndpointTest, NobodyElseSeesItNotEvenAnAdmin) {
     });
 }
 
+// Whoever the watch page opens a video for can keep their place in it: its
+// owner and someone who manages videos, whatever its status or visibility.
+TEST(VideoSavedEndpointTest, TheOwnerAndAManagerKeepTheirPlaceInAVideoOnlyTheyMayOpen) {
+    ServerConfigScope scope;
+    TestDatabaseUtil testDb;
+    testDb.RunInTransaction("SavedOwnOrManaged", [&](Transaction& transaction) {
+        EndpointTestHelper endpointHelper(transaction, testDb);
+        const int64_t owner = endpointHelper.SignInAsNewPerson(transaction, "place-owner@example.com");
+        const std::vector<int64_t> videos = {
+            AddPlayableVideo(transaction, testDb, owner, "Draft", "public", "draft"),
+            AddPlayableVideo(transaction, testDb, owner, "Archived", "signed_in", "archived"),
+            AddPlayableVideo(transaction, testDb, owner, "By link", "link"),
+        };
+        const auto keepsTheirPlace = [&](const char* who) {
+            for (int64_t video : videos) {
+                SCOPED_TRACE(std::string(who) + ", video " + S(video));
+                ASSERT_EQ(Get(endpointHelper, "/api/video/" + S(video)).code, 200);
+                EXPECT_EQ(Post(endpointHelper, "/api/video_progress",
+                    VideoBody(video, R"("position_ms":1234)")).code, 200);
+                EXPECT_EQ(Post(endpointHelper, "/api/video_save", VideoBody(video)).code, 200);
+                EXPECT_EQ(Get(endpointHelper,
+                    "/api/video_library_next?video_id=" + S(video)).code, 200);
+                Json::Value shown = Parse(Get(endpointHelper, "/api/video/" + S(video)));
+                EXPECT_EQ(shown["position_ms"].Get<int64_t>(), 1234);
+                EXPECT_TRUE(shown["saved"].Get<bool>());
+                EXPECT_FALSE(shown["finished"].Get<bool>());
+                EXPECT_EQ(Post(endpointHelper, "/api/video_progress",
+                    VideoBody(video, R"("watched":true)")).code, 200);
+                shown = Parse(Get(endpointHelper, "/api/video/" + S(video)));
+                EXPECT_TRUE(shown["finished"].Get<bool>());
+            }
+        };
+        keepsTheirPlace("the owner");
+        SignInAsManager(endpointHelper, transaction, "place-manager@example.com");
+        keepsTheirPlace("someone who manages videos");
+
+        // Anyone else is still told there is no such video.
+        endpointHelper.SignInAsNewPerson(transaction, "place-member@example.com");
+        for (int64_t video : videos) {
+            SCOPED_TRACE(video);
+            EXPECT_EQ(Get(endpointHelper, "/api/video/" + S(video)).code, 404);
+            EXPECT_EQ(Post(endpointHelper, "/api/video_progress",
+                VideoBody(video, R"("position_ms":1234)")).code, 404);
+            EXPECT_EQ(Post(endpointHelper, "/api/video_progress",
+                VideoBody(video, R"("watched":true)")).code, 404);
+            EXPECT_EQ(Post(endpointHelper, "/api/video_save", VideoBody(video)).code, 404);
+            EXPECT_EQ(Get(endpointHelper,
+                "/api/video_library_next?video_id=" + S(video)).code, 404);
+        }
+    });
+}
+
 class ClosedGate : public Video::WatchRoutesGate {
 public:
     bool IsOpen(Transaction&, DatabaseHelper, Secrets::SecretsHelperPtr) const override {

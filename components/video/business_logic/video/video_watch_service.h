@@ -26,10 +26,14 @@ struct NextVideo {
 // alone: every method works for the viewer it was made with and reads nobody
 // else's rows.
 //
-// "May watch" here is the rule the list goes by (TableHelpers::VideoViewerCondition):
-// a `ready` video that isn't `link`. Someone who may no longer watch a video
-// doesn't see it in what they saved or started, and the rows stay, so it is
-// there again when they may.
+// "May watch" one video is the watch page's rule (VideoAccessPolicy::CanView, as
+// TableHelpers::VideoWatchCondition): whoever the page opens a video for keeps
+// their position, mark and save in it, so its owner and someone who manages
+// videos do in a draft, an archived video or a `link` one. The lists (saved,
+// continue watching, what follows) go by the rule the library lists by
+// (TableHelpers::VideoViewerCondition): a `ready` video that isn't `link`.
+// Someone who may no longer watch a video doesn't see it in what they saved or
+// started, and the rows stay, so it is there again when they may.
 class VideoWatchService {
 public:
     // A video counts as finished from this much of its length.
@@ -40,7 +44,7 @@ public:
 
     VideoWatchService(DatabaseHelper databaseHelper, TableHelpers::VideosFilter viewer);
 
-    // Whether the viewer may be shown the video.
+    // Whether the watch page opens the video for the viewer.
     bool MayWatch(Transaction& transaction, int64_t videoId) const;
 
     // Keeps where the viewer is. The video's own length decides whether it's
@@ -75,7 +79,7 @@ public:
     KeyValueTableArray Views(Transaction& transaction) const;
 
     // For each tag the video has a place under (or for `tagId` alone), the next
-    // video under it that the viewer may watch. Nothing when the viewer may not
+    // video under it that a list would offer the viewer. Nothing when the viewer may not
     // watch the video itself.
     std::optional<std::vector<NextVideo>> Next(
         Transaction& transaction, int64_t videoId, std::optional<int64_t> tagId) const;

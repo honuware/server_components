@@ -1,12 +1,14 @@
 #include "business_logic/video/video_watch_service.h"
 
 #include <string>
+#include <utility>
 #include <vector>
 
 #include <gmock/gmock.h>
 #include <gtest/gtest.h>
 
 #include "sql_util/table_helpers/video_table_test_support.h"
+#include "sql_util/table_helpers/video_tags.h"
 #include "sql_util/table_helpers/video_watches.h"
 #include "test/src/util/database_test_helper.h"
 
@@ -124,6 +126,67 @@ TEST(VideoWatchServiceTest, NothingIsKeptForAVisitorOrAVideoTheyMayNotWatch) {
         }
         EXPECT_EQ(transaction.RunSqlStatementReturningOneValue(
             "SELECT (SELECT count(*) FROM video_watches) + (SELECT count(*) FROM video_saves)"), "0");
+    });
+}
+
+// The watch page opens any video for its owner and for whoever manages videos
+// (VideoAccessPolicy::CanView), so their position, mark and save are kept there too.
+TEST(VideoWatchServiceTest, KeptForTheOwnerAndAManagerOnAVideoOnlyTheyMayOpen) {
+    TestDatabaseUtil testDb;
+    testDb.RunInTransaction("WatchOwnOrManaged", [&](Transaction& transaction) {
+        TableHelpers::VideoWatches watches(testDb.GetDatabaseHelper());
+        const int64_t owner = AddPerson(transaction, testDb, "kept-owner@example.com");
+        const int64_t manager = AddPerson(transaction, testDb, "kept-manager@example.com");
+        const int64_t member = AddPerson(transaction, testDb, "kept-member@example.com");
+        const std::vector<int64_t> videos = {
+            AddVideo(transaction, testDb, owner, "Draft", "draft", "public"),
+            AddVideo(transaction, testDb, owner, "Archived", "archived", "signed_in"),
+            AddVideo(transaction, testDb, owner, "By link", "ready", "link"),
+            AddVideo(transaction, testDb, owner, "Private", "ready", "private"),
+        };
+        const int64_t after = AddVideo(transaction, testDb, owner, "After");
+        const int64_t tag = TagId(transaction, testDb, "Kept");
+        for (int64_t video : videos) {
+            FileVideo(transaction, testDb, video, {}, 0, { "Kept" });
+        }
+        FileVideo(transaction, testDb, after, {}, 0, { "Kept" });
+        std::vector<int64_t> order = videos;
+        order.push_back(after);
+        TableHelpers::VideoTags(testDb.GetDatabaseHelper()).SaveOrder(transaction, tag, order);
+
+        VideoWatchService asOwner = ServiceFor(testDb, owner);
+        VideoWatchService asManager(
+            testDb.GetDatabaseHelper(), VideosFilter::ForViewer(manager, true, {}));
+        VideoWatchService asMember = ServiceFor(testDb, member);
+        for (int64_t video : videos) {
+            SCOPED_TRACE(video);
+            for (const auto& [service, person] :
+                 { std::pair{ &asOwner, owner }, std::pair{ &asManager, manager } }) {
+                SCOPED_TRACE(person);
+                EXPECT_TRUE(service->MayWatch(transaction, video));
+                EXPECT_TRUE(service->SaveProgress(transaction, video, 1000, std::nullopt));
+                EXPECT_EQ(watches.GetWatch(transaction, person, video).at("position_ms"), "1000");
+                EXPECT_TRUE(service->MarkWatched(transaction, video, true));
+                EXPECT_NE(watches.GetWatch(transaction, person, video).at("finished_at"), "");
+                EXPECT_TRUE(service->Save(transaction, video));
+                // What follows is still only what a list would offer them: never
+                // a draft, an archived video or a `link` one, and so the private
+                // one, which is `ready` and theirs to see, and after it the last.
+                const auto next = service->Next(transaction, video, tag);
+                ASSERT_TRUE(next.has_value());
+                ASSERT_EQ(next->size(), 1u);
+                ASSERT_TRUE(next->at(0).video.has_value());
+                EXPECT_EQ(next->at(0).video->title, video == videos.back() ? "After" : "Private");
+            }
+            // Nobody else, as before.
+            EXPECT_FALSE(asMember.MayWatch(transaction, video));
+            EXPECT_FALSE(asMember.SaveProgress(transaction, video, 1000, std::nullopt));
+            EXPECT_FALSE(asMember.MarkWatched(transaction, video, true));
+            EXPECT_FALSE(asMember.Save(transaction, video));
+            EXPECT_FALSE(asMember.Next(transaction, video, tag).has_value());
+        }
+        EXPECT_EQ(transaction.RunSqlStatementReturningOneValue(
+            "SELECT (SELECT count(*) FROM video_watches) + (SELECT count(*) FROM video_saves)"), "16");
     });
 }
 

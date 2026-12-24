@@ -152,6 +152,23 @@ TEST(VideoAccessPolicyTest, TheListFilterAgrees) {
                         && video.status == "ready" && video.visibility != "link")
                     << who.name << ", " << video.title;
             }
+            // And the SQL for one video someone is watching says exactly the same.
+            const TableHelpers::VideosFilter filter = TableHelpers::VideosFilter::ForViewer(
+                who.viewer.personId, who.viewer.ManagesVideos(),
+                { who.viewer.permissionIds.begin(), who.viewer.permissionIds.end() });
+            ExecParamsHelper params;
+            const std::string watch = TableHelpers::VideoWatchCondition(filter, params);
+            std::set<int64_t> opened;
+            for (const KeyValueTable& row :
+                 transaction.RunSqlStatementReturningKeyValueTableArrayHelper(
+                     "SELECT v.id FROM videos v WHERE " + watch, params)) {
+                opened.insert(std::stoll(row.at("id")));
+            }
+            for (const VideoRecord& video : all) {
+                EXPECT_EQ(opened.count(video.id) != 0,
+                    VideoAccessPolicy::CanView(who.viewer, video))
+                    << "watching: " << who.name << ", " << video.title;
+            }
         }
     });
 }

@@ -39,6 +39,14 @@ struct VideosFilter {
 // parameters.
 std::string VideoViewerCondition(const VideosFilter& filter, ExecParamsHelper& params);
 
+// Whether the viewer may open `videos v` on its watch page, in brackets:
+// Video::VideoAccessPolicy::CanView in SQL. That is what a list offers them and
+// also, whatever its status or visibility, a video that is theirs, and any video
+// for someone who manages videos. For what a person does with one video they
+// are watching (their position, a save, what follows it); a list goes by
+// VideoViewerCondition. A test checks it agrees with CanView.
+std::string VideoWatchCondition(const VideosFilter& filter, ExecParamsHelper& params);
+
 // "{1,2}", which Postgres reads as a bigint[].
 std::string BigintArrayText(const std::vector<int64_t>& values);
 

@@ -36,7 +36,7 @@ bool VideoWatchService::MayWatch(Transaction& transaction, int64_t videoId) cons
     const std::string id = params.AddParam(StringFromInt(videoId));
     return !transaction.RunSqlStatementReturningKeyValueTableArrayHelper(
         "SELECT v.id FROM videos v WHERE v.id = " + id + "::bigint AND "
-            + TableHelpers::VideoViewerCondition(viewer_, params),
+            + TableHelpers::VideoWatchCondition(viewer_, params),
         params).empty();
 }
 
@@ -50,7 +50,7 @@ bool VideoWatchService::SaveProgress(
     const std::string id = params.AddParam(StringFromInt(videoId));
     const KeyValueTableArray rows = transaction.RunSqlStatementReturningKeyValueTableArrayHelper(
         "SELECT v.duration_ms FROM videos v WHERE v.id = " + id + "::bigint AND "
-            + TableHelpers::VideoViewerCondition(viewer_, params),
+            + TableHelpers::VideoWatchCondition(viewer_, params),
         params);
     if (rows.empty()) {
         return false;
