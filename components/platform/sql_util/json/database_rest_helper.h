@@ -185,7 +185,7 @@ public:
 			  "place_holder": "...",
 			  "primary_key": "bool if primary key",
 			  "regex": "...",
-			  "required": "bool if this field is required",
+			  "required": "bool if this field is required; always f for a nullable column",
 			  "rows": "int number of rows",
 			  "type": "SQL type",
 			  "unique": "bool if this is unique"

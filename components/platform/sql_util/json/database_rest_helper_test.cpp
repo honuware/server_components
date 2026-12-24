@@ -1,5 +1,8 @@
 #include "sql_util/json/database_rest_helper.h"
 
+#include <map>
+#include <string>
+
 #include <gtest/gtest.h>
 #include <gmock/gmock.h>
 
@@ -1267,6 +1270,81 @@ namespace
                     adminEnumValues,
                     adminColumnEnums),
                 JsonValueIs(Json::Value::FromText(kTestDatabaseSchemaWithHiddenReadonly)));
+            });
+    }
+
+    // Optional fields showed a required asterisk on Manage Data: a seed had
+    // marked a nullable text box and a nullable date required. A column the
+    // database lets be empty is never reported required; one it doesn't keeps
+    // what its row says.
+    TEST(DatabaseRestHelperTest, DatabaseMetadataNullableColumnIsNeverRequired)
+    {
+        TestDatabaseUtil testDatabaseUtil;
+        testDatabaseUtil.RunInTransaction("DatabaseMetadataNullableColumnIsNeverRequired", [&](Transaction& transaction) {
+            DbSchema::DatabaseInfo databaseInfo = testDatabaseUtil.GetDatabaseInfo();
+            DatabaseHelper databaseHelper = testDatabaseUtil.GetDatabaseHelper();
+
+            DatabaseRESTHelper helper(databaseHelper);
+
+            constexpr std::string_view kGroups = "optional_field_groups";
+            databaseInfo.AddTable(kGroups);
+            databaseInfo.AddColumnPrimaryKey(kGroups, "group_id", DB_TYPE_SERIAL);
+            databaseInfo.AddColumnSimple(kGroups, "name", DB_TYPE_STRING);
+            databaseInfo.AddColumnNullable(kGroups, "website", DB_TYPE_STRING);
+            databaseInfo.AddColumnNullable(kGroups, "meets_us", DB_TYPE_BIGINT);
+            databaseInfo.AddColumnNullable(kGroups, "notes", DB_TYPE_STRING);
+
+            TableHelpers::AdminTopLevelTables adminTopLevelTables(databaseHelper);
+            adminTopLevelTables.AddAdminTopLevelTable(transaction, kGroups);
+
+            TableHelpers::AdminTableFriendlyNames adminTableFriendlyNames(databaseHelper);
+            TableHelpers::AdminColumnFriendlyNames adminColumnFriendlyNames(databaseHelper);
+
+            TableHelpers::AdminColumnDataInfo adminColumnDataInfo(databaseHelper);
+            adminColumnDataInfo.AddAdminColumnDataInfo(
+                transaction, kGroups, "name", "Name", "", "", "", "text", "true");
+            adminColumnDataInfo.AddAdminColumnDataInfo(
+                transaction, kGroups, "website", "Website", "", "", "", "text", "true");
+            adminColumnDataInfo.AddAdminColumnDataInfo(
+                transaction, kGroups, "meets_us", "Meets", "", "", "", "date", "true");
+            // No word on required at all: still optional.
+            adminColumnDataInfo.AddAdminColumnDataInfo(
+                transaction, kGroups, "notes", "Notes", "", "", "", "text");
+
+            TableHelpers::AdminEnumValues adminEnumValues(databaseHelper);
+            TableHelpers::AdminColumnEnums adminColumnEnums(databaseHelper);
+
+            Json::Value metadata = helper.DatabaseMetadata(
+                transaction,
+                databaseInfo,
+                { "optional_field_groups" },
+                { "optional_field_groups" },
+                {},
+                adminTableFriendlyNames,
+                adminColumnFriendlyNames,
+                adminColumnDataInfo,
+                adminEnumValues,
+                adminColumnEnums);
+
+            ASSERT_EQ(metadata["tables"].GetArray().size(), 1u);
+            std::map<std::string, std::string> requiredByColumn;
+            std::map<std::string, std::string> nullableByColumn;
+            for (const Json::Value& column :
+                 metadata["tables"].GetArray()[0]["columns"].GetArray()) {
+                const std::string name = column["column_name"].Get<std::string>();
+                requiredByColumn[name] = column["required"].Get<std::string>();
+                nullableByColumn[name] = column["nullable"].Get<std::string>();
+            }
+            ASSERT_EQ(requiredByColumn.size(), 5u);
+            EXPECT_EQ(requiredByColumn["name"], "t");
+            EXPECT_EQ(nullableByColumn["name"], "f");
+            EXPECT_EQ(requiredByColumn["website"], "f");
+            EXPECT_EQ(nullableByColumn["website"], "t");
+            EXPECT_EQ(requiredByColumn["meets_us"], "f");
+            EXPECT_EQ(nullableByColumn["meets_us"], "t");
+            EXPECT_EQ(requiredByColumn["notes"], "f");
+            // The primary key has no row of its own: not required, as before.
+            EXPECT_EQ(requiredByColumn["group_id"], "f");
             });
     }
 
