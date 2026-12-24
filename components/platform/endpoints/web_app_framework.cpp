@@ -84,6 +84,17 @@ Auth::CookieManagerFactoryPtr WebApp::GetCookieManagerFactory() const {
     return cookieManagerFactory_;
 }
 
+void WebApp::AddChoiceRule(std::string_view tableName, ChoiceRule rule) {
+    choiceRules_[std::string(tableName)].push_back(std::move(rule));
+}
+
+const std::vector<WebApp::ChoiceRule>& WebApp::GetChoiceRules(
+    std::string_view tableName) const {
+    static const std::vector<ChoiceRule> none;
+    const auto found = choiceRules_.find(tableName);
+    return found == choiceRules_.end() ? none : found->second;
+}
+
 const TableHelpers::ColumnRedactionSet& WebApp::GetColumnRedactions() const {
     return columnRedactions_;
 }

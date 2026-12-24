@@ -8,6 +8,8 @@ class EndpointAuthHelper;
 
 namespace Endpoints {
 
+    // Rows to choose from, as each one's ID and display text. For whoever may
+    // read the table or choose from it (EndpointAuthHelper::RequireChoicesAllowed).
     // Expected POST body:
     // {
     //   "table_name": "...",

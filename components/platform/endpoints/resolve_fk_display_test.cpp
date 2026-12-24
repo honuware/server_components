@@ -253,5 +253,38 @@ namespace Endpoints {
             });
         }
 
+        // A component's rule lets somebody choose from a table they can't read.
+        TEST(ResolveFkDisplayTest, AChoiceRuleOpensTheTable) {
+            TestDatabaseUtil testDb;
+            testDb.RunInTransaction("AChoiceRuleOpensTheTable",
+                [&](Transaction& transaction) {
+                EndpointTestHelper endpointHelper(transaction, testDb);
+                const int64_t personId = endpointHelper.SignInAsNewPerson(
+                    transaction, "chooser@example.com");
+                AddDisplayTemplate(
+                    transaction, testDb, DbSchema::kPeopleTable, "{email}");
+
+                auto send = [&]() {
+                    crow::request req;
+                    req.method = crow::HTTPMethod::Post;
+                    req.url = "/api/resolve_fk_display";
+                    req.body = R"({"parent_table_name": "people", "values": [")"
+                        + std::to_string(personId) + R"("]})";
+                    crow::response resp;
+                    endpointHelper.GetWebApp().GetApp().handle_full(req, resp);
+                    return resp;
+                };
+                EXPECT_EQ(send().code, 400);
+
+                endpointHelper.GetWebApp().AddChoiceRule(DbSchema::kPeopleTable,
+                    [](EndpointAuthHelper&, Transaction&) { return true; });
+                const crow::response resp = send();
+                ASSERT_EQ(resp.code, 200) << resp.body;
+                Json::Value body = Json::Value::FromText(resp.body);
+                EXPECT_EQ(body["resolved"][std::to_string(personId)].Get<std::string>(),
+                    "chooser@example.com");
+            });
+        }
+
     }  // namespace
 }  // namespace Endpoints

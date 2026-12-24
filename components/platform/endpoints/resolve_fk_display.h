@@ -8,6 +8,8 @@ class EndpointAuthHelper;
 
 namespace Endpoints {
 
+    // The display text of the rows with these IDs, for the same callers as
+    // GetFkOptions.
     // Expected POST body:
     // {
     //   "parent_table_name": "...",

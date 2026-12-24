@@ -281,5 +281,39 @@ namespace Endpoints {
             });
         }
 
+        // A component's rule lets somebody choose from a table they can't read.
+        TEST(GetFkOptionsTest, AChoiceRuleOpensTheTable) {
+            TestDatabaseUtil testDb;
+            testDb.RunInTransaction("AChoiceRuleOpensTheTable",
+                [&](Transaction& transaction) {
+                EndpointTestHelper endpointHelper(transaction, testDb);
+                const int64_t personId = endpointHelper.SignInAsNewPerson(
+                    transaction, "chooser@example.com");
+                AddDisplayTemplate(
+                    transaction, testDb, DbSchema::kPeopleTable, "{email}");
+
+                auto send = [&]() {
+                    crow::request req;
+                    req.method = crow::HTTPMethod::Post;
+                    req.url = "/api/get_fk_options";
+                    req.body = R"({"table_name": "people"})";
+                    crow::response resp;
+                    endpointHelper.GetWebApp().GetApp().handle_full(req, resp);
+                    return resp;
+                };
+                EXPECT_EQ(send().code, 400);
+
+                endpointHelper.GetWebApp().AddChoiceRule(DbSchema::kPeopleTable,
+                    [](EndpointAuthHelper&, Transaction&) { return true; });
+                const crow::response resp = send();
+                ASSERT_EQ(resp.code, 200) << resp.body;
+                Json::Value body = Json::Value::FromText(resp.body);
+                const auto& options = body["options"].GetArray();
+                ASSERT_EQ(options.size(), 1);
+                EXPECT_EQ(options[0]["value"].Get<std::string>(), std::to_string(personId));
+                EXPECT_EQ(options[0]["display"].Get<std::string>(), "chooser@example.com");
+            });
+        }
+
     }  // namespace
 }  // namespace Endpoints

@@ -67,7 +67,7 @@ namespace Endpoints {
 
             std::string tableName = tableNameValue->Get<std::string>();
 
-            endpointAuthHelper.RequireTableAllowed(transaction, tableName);
+            endpointAuthHelper.RequireChoicesAllowed(transaction, tableName);
 
             std::string searchText;
             if (message.HasChild("search_text", &searchTextValue) &&

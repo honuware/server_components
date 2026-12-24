@@ -101,6 +101,14 @@ public:
     void RequireTableAllowed(
         Transaction& transaction, std::string_view tableName);
 
+    // The gate for the two endpoints a form's picker calls. Returns when the
+    // caller may read the table, or when a rule added with
+    // WebApp::AddChoiceRule lets them choose from it. Otherwise throws what
+    // RequireTableAllowed does. Never use it where more than a row's ID and
+    // display text is sent.
+    void RequireChoicesAllowed(
+        Transaction& transaction, std::string_view tableName);
+
     // Phase 3.6 of the security review: convenience gate for endpoints
     // that need a specific permission (e.g. /api/staff/* requires
     // `staff_access`). Returns true on allow. On false, writes the
