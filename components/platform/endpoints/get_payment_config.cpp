@@ -2,6 +2,7 @@
 
 #include <exception>
 
+#include "business_logic/tenancy/tenant_header.h"
 #include "endpoint_auth_helper.h"
 #include "web_app.h"
 #include "business_logic/payments/processor_settings_store.h"
@@ -21,7 +22,7 @@ void HandleGet(WebApp* webApp, const crow::request& req, crow::response& resp) {
             // Revalidated every time; each studio's answer is its own (control
             // mode picks the site from this header).
             resp.set_header("Cache-Control", "no-cache");
-            resp.set_header("Vary", "X-Honuware-Site");
+            resp.set_header("Vary", Tenancy::kSiteVary);
             resp.set_header("Content-Type", "application/json");
             resp.write(config.ToString());
         }

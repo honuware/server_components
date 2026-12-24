@@ -252,7 +252,7 @@ TEST(GetPageHeadTest, IsPublicReadsNoSessionAndRevalidates) {
         crow::response first = AskPageHead(endpointHelper, "?path=/classes");
         ASSERT_EQ(first.code, 200);
         EXPECT_EQ(first.get_header_value("Cache-Control"), "no-cache");
-        EXPECT_EQ(first.get_header_value("Vary"), "X-Honuware-Site");
+        EXPECT_EQ(first.get_header_value("Vary"), "X-Honuware-Site, Host");
         EXPECT_EQ(first.get_header_value("Set-Cookie"), "");
         const std::string etag = first.get_header_value("ETag");
         ASSERT_FALSE(etag.empty());

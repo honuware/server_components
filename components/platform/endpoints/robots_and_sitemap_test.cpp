@@ -106,7 +106,7 @@ TEST(RobotsAndSitemapTest, RobotsNamesThePrivateAreasAndTheSitemap) {
         ASSERT_EQ(robots.code, 200) << robots.body;
         EXPECT_EQ(robots.get_header_value("Content-Type"), "text/plain; charset=utf-8");
         EXPECT_EQ(robots.get_header_value("Cache-Control"), "public, max-age=3600");
-        EXPECT_EQ(robots.get_header_value("Vary"), "X-Honuware-Site");
+        EXPECT_EQ(robots.get_header_value("Vary"), "X-Honuware-Site, Host");
         EXPECT_EQ(robots.get_header_value("Set-Cookie"), "");
         EXPECT_EQ(robots.body,
                   "User-agent: *\n"

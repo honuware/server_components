@@ -3,6 +3,7 @@
 #include <exception>
 #include <string>
 
+#include "business_logic/tenancy/tenant_header.h"
 #include "endpoint_auth_helper.h"
 #include "page_route.h"
 #include "web_app.h"
@@ -29,7 +30,7 @@ void HandleGet(WebApp* webApp, const crow::request& req, crow::response& resp) {
             resp.set_header("Cache-Control", "no-cache");
             // Each site's answer is its own (control mode picks the site from
             // this header).
-            resp.set_header("Vary", "X-Honuware-Site");
+            resp.set_header("Vary", Tenancy::kSiteVary);
             resp.set_header("ETag", etag);
             if (Branding::IfNoneMatchMatches(req.get_header_value("If-None-Match"), etag)) {
                 resp.code = 304;

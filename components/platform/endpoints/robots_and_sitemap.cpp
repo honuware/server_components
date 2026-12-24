@@ -5,6 +5,7 @@
 #include <string>
 #include <vector>
 
+#include "business_logic/tenancy/tenant_header.h"
 #include "endpoint_auth_helper.h"
 #include "site_info.h"
 #include "web_app.h"
@@ -35,7 +36,7 @@ void HandleGet(WebApp* webApp, const crow::request& req, crow::response& resp,
         resp.code = 200;
         resp.set_header("Content-Type", contentType);
         resp.set_header("Cache-Control", complete ? kIndexCacheControl : "no-store");
-        resp.set_header("Vary", "X-Honuware-Site");
+        resp.set_header("Vary", Tenancy::kSiteVary);
         resp.write(body);
     }
     catch (const std::exception& e) {

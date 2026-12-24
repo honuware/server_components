@@ -53,6 +53,8 @@ TEST(GetPaymentConfigTest, AStudioThatNeverChoseIsOnSquareInTestMode) {
         ASSERT_EQ(resp.code, 200) << resp.body;
         EXPECT_EQ(resp.get_header_value("Content-Type"), "application/json");
         EXPECT_EQ(resp.get_header_value("Cache-Control"), "no-cache");
+        // A cache between the server and browsers keeps one answer per site.
+        EXPECT_EQ(resp.get_header_value("Vary"), "X-Honuware-Site, Host");
         const Json::Value config = Json::Value::FromText(resp.body);
         EXPECT_EQ(config["processor"].Get<std::string>(), "square");
         EXPECT_EQ(config["mode"].Get<std::string>(), "test");

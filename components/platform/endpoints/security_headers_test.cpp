@@ -781,11 +781,11 @@ TEST(SecurityHeadersTest, IntegrationSiteInfoKeepsItsVary) {
         crow::response resp;
         endpointHelper.GetWebApp().GetApp().handle_full(req, resp);
         ASSERT_EQ(resp.code, 200) << resp.body;
-        ASSERT_EQ(GetHeader(resp, "Vary"), "X-Honuware-Site");
+        ASSERT_EQ(GetHeader(resp, "Vary"), "X-Honuware-Site, Host");
 
         SecurityHeaders::context ctx;
         mw.after_handle(req, resp, ctx);
-        EXPECT_EQ(GetHeader(resp, "Vary"), "X-Honuware-Site, Origin");
+        EXPECT_EQ(GetHeader(resp, "Vary"), "X-Honuware-Site, Host, Origin");
     });
 
     Auth::ServerConfig::Shutdown();
