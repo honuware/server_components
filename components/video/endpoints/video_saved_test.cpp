@@ -31,7 +31,8 @@ std::vector<std::string> Titles(const crow::response& response) {
     EXPECT_EQ(response.code, 200) << response.body;
     std::vector<std::string> titles;
     if (response.code == 200) {
-        for (const Json::Value& item : Parse(response)["items"].GetArray()) {
+        const Json::Value parsed = Parse(response);
+        for (const Json::Value& item : parsed["items"].GetArray()) {
             titles.push_back(item["title"].Get<std::string>());
         }
     }
@@ -43,7 +44,8 @@ std::vector<std::string> ViewNames(EndpointTestHelper& endpointHelper) {
     EXPECT_EQ(response.code, 200) << response.body;
     std::vector<std::string> names;
     if (response.code == 200) {
-        for (const Json::Value& item : Parse(response)["items"].GetArray()) {
+        const Json::Value parsed = Parse(response);
+        for (const Json::Value& item : parsed["items"].GetArray()) {
             names.push_back(item["name"].Get<std::string>() + "=" + item["stack"].Get<std::string>()
                 + "/" + item["search"].Get<std::string>());
         }

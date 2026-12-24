@@ -31,7 +31,8 @@ std::vector<std::string> Described(const crow::response& response, const char* l
     if (response.code != 200) {
         return described;
     }
-    for (const Json::Value& item : Parse(response)[list].GetArray()) {
+    const Json::Value parsed = Parse(response);
+    for (const Json::Value& item : parsed[list].GetArray()) {
         described.push_back(item["name"].Get<std::string>() + ":"
             + std::to_string(item["count"].Get<int64_t>()));
     }
@@ -44,7 +45,8 @@ std::vector<std::string> Titles(const crow::response& response) {
     if (response.code != 200) {
         return titles;
     }
-    for (const Json::Value& item : Parse(response)["items"].GetArray()) {
+    const Json::Value parsed = Parse(response);
+    for (const Json::Value& item : parsed["items"].GetArray()) {
         titles.push_back(item["title"].Get<std::string>());
     }
     return titles;
@@ -361,7 +363,8 @@ TEST(VideoLibraryEndpointTest, TheVideoRoutesGiveInstructorsCategoryAndTagsByNam
             EXPECT_EQ(video.HasChild("position_ms", &field), signedIn);
         };
         const auto find = [&](const crow::response& response) {
-            for (const Json::Value& item : Parse(response)["items"].GetArray()) {
+            const Json::Value parsed = Parse(response);
+            for (const Json::Value& item : parsed["items"].GetArray()) {
                 if (item["id"].Get<int64_t>() == library.jennRope) {
                     return item;
                 }

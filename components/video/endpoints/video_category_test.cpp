@@ -23,7 +23,8 @@ std::vector<std::string> Names(EndpointTestHelper& endpointHelper) {
     const crow::response response = Get(endpointHelper, "/api/video_categories");
     EXPECT_EQ(response.code, 200) << response.body;
     std::vector<std::string> names;
-    for (const Json::Value& item : Parse(response)["items"].GetArray()) {
+    const Json::Value parsed = Parse(response);
+    for (const Json::Value& item : parsed["items"].GetArray()) {
         names.push_back(item["name"].Get<std::string>() + ":"
             + std::to_string(item["video_count"].Get<int64_t>()));
     }

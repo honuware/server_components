@@ -25,7 +25,8 @@ std::vector<std::string> Tags(EndpointTestHelper& endpointHelper) {
     const crow::response response = Get(endpointHelper, "/api/video_tags");
     EXPECT_EQ(response.code, 200) << response.body;
     std::vector<std::string> tags;
-    for (const Json::Value& item : Parse(response)["items"].GetArray()) {
+    const Json::Value parsed = Parse(response);
+    for (const Json::Value& item : parsed["items"].GetArray()) {
         tags.push_back(item["name"].Get<std::string>() + ":"
             + std::to_string(item["video_count"].Get<int64_t>())
             + (item["ordered"].Get<bool>() ? "!" : ""));
@@ -36,7 +37,8 @@ std::vector<std::string> Tags(EndpointTestHelper& endpointHelper) {
 // "title:position" of the tag's videos, from a 200 or from a 409's body.
 std::vector<std::string> Order(const crow::response& response) {
     std::vector<std::string> order;
-    for (const Json::Value& item : Parse(response)["items"].GetArray()) {
+    const Json::Value parsed = Parse(response);
+    for (const Json::Value& item : parsed["items"].GetArray()) {
         order.push_back(item["title"].Get<std::string>() + ":"
             + (item["position"].IsNull() ? "-" : std::to_string(item["position"].Get<int64_t>())));
     }
