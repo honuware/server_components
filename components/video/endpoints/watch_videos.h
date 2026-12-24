@@ -25,6 +25,11 @@ namespace Endpoints {
 //     token and a link that no longer works both answer that same 404. Too many
 //     of those from one address answer 429 (Video::ShareLinkGate). It never
 //     reads the session, so it needs no CSRF token.
+//
+// While the app's Video::WatchRoutesGate says they are closed, all three answer
+// 404 to everyone, whatever was sent, and a share token is neither looked up nor
+// counted. The answer for one video or a link is the one for a video that
+// doesn't exist.
 void RegisterWatchVideosRoutes();
 
 }  // namespace Endpoints

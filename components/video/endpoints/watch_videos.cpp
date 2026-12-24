@@ -12,6 +12,7 @@
 #include "business_logic/video/share_link_service.h"
 #include "business_logic/video/video_access_policy.h"
 #include "business_logic/video/video_service.h"
+#include "business_logic/video/watch_routes_gate.h"
 #include "endpoints/chapters.h"
 #include "endpoints/csrf_guard.h"
 #include "endpoints/video_endpoint_helper.h"
@@ -159,27 +160,43 @@ Json::Value GetVideoByShare(
     return {};
 }
 
+// The handler, asked only while the app has the watch routes open. Closed, the
+// request isn't looked at: nothing it holds changes the answer.
+Handler WhenOpen(Handler handler) {
+    return [handler = std::move(handler)](
+               EndpointAuthHelper& helper, Transaction& transaction,
+               const crow::request& req, crow::response& resp) -> Json::Value {
+        const auto gate = helper.GetService<Video::WatchRoutesGate>();
+        if (gate
+            && !gate->IsOpen(transaction, helper.GetDatabaseHelper(), helper.GetSecretsHelper())) {
+            resp = VideoNotFound();
+            return {};
+        }
+        return handler(helper, transaction, req, resp);
+    };
+}
+
 class WatchVideosRouting : public RoutingBase {
 public:
     void AddRoute(WebApp* webApp) override {
         CROW_ROUTE(webApp->GetApp(), "/api/videos")
             .methods(crow::HTTPMethod::Get)(
                 [=](const crow::request& req, crow::response& resp) {
-                    Handle(webApp, req, resp, SessionUse::Reads, &ListVideos);
+                    Handle(webApp, req, resp, SessionUse::Reads, WhenOpen(&ListVideos));
                 });
         CROW_ROUTE(webApp->GetApp(), "/api/video/<int>")
             .methods(crow::HTTPMethod::Get)(
                 [=](const crow::request& req, crow::response& resp, int64_t videoId) {
                     Handle(webApp, req, resp, SessionUse::Reads,
-                        [videoId](EndpointAuthHelper& helper, Transaction& transaction,
+                        WhenOpen([videoId](EndpointAuthHelper& helper, Transaction& transaction,
                             const crow::request&, crow::response& answer) {
                             return GetVideo(helper, transaction, answer, videoId);
-                        });
+                        }));
                 });
         CROW_ROUTE(webApp->GetApp(), "/api/video_by_share")
             .methods(crow::HTTPMethod::Post)(
                 [=](const crow::request& req, crow::response& resp) {
-                    Handle(webApp, req, resp, SessionUse::Ignores, &GetVideoByShare);
+                    Handle(webApp, req, resp, SessionUse::Ignores, WhenOpen(&GetVideoByShare));
                 });
         // Someone opening a link may be signed out, with no CSRF cookie. Nothing
         // is lost: the route acts on nobody's session.
