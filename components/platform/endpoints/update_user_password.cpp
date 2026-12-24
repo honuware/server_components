@@ -107,9 +107,19 @@ void UpdateUserPassword(
                 return;
             }
 
-            // Validate old password using email.
-            if (!personHelper.VerifyPassword(transaction, info.email, oldPassword)) {
+            // Limited as sign-in is. A wrong one is recorded in this
+            // transaction, so refuse by returning, never by throwing.
+            const std::string clientIp = Auth::ResolveClientIp(req);
+            switch (personHelper.CheckCurrentPassword(
+                transaction, endpointAuthHelper.GetSecretsHelper(),
+                personId, oldPassword, clientIp)) {
+            case Auth::PersonHelper::CurrentPasswordResult::Right:
+                break;
+            case Auth::PersonHelper::CurrentPasswordResult::Wrong:
                 resp = ErrorResponse::InvalidCredentials("The current password you entered is incorrect");
+                return;
+            case Auth::PersonHelper::CurrentPasswordResult::TooManyAttempts:
+                resp = ErrorResponse::TooManyAttempts();
                 return;
             }
 
@@ -131,7 +141,6 @@ void UpdateUserPassword(
             // a short window is the signature of a takeover spree.
             TableHelpers::AuthEvents authEvents(
                 endpointAuthHelper.GetDatabaseHelper());
-            std::string clientIp = Auth::ResolveClientIp(req);
             std::string userAgent = req.get_header_value("User-Agent");
             authEvents.RecordEvent(transaction,
                 DbSchema::kAuthEventsKindPasswordChanged,

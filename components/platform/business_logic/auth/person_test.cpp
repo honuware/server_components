@@ -3,6 +3,7 @@
 #include <gtest/gtest.h>
 #include <gmock/gmock.h>
 #include <algorithm>
+#include <atomic>
 #include <memory>
 #include <regex>
 #include <stdexcept>
@@ -18,8 +19,13 @@
 #include "util/secrets/secrets_helper_test_util.h"
 #include "util/mail/mail_helper_test_util.h"
 #include "test/src/util/database_test_helper.h"
+#include "test/src/util/global_database_test_support.h"
+#include "sql_util/database_access/pooled_transaction_provider.h"
 #include "sql_util/database_common.h"
 #include "business_logic/auth/auth_helper.h"
+#include "business_logic/auth/login_gate.h"
+#include "db_schema/login_attempts.h"
+#include "sql_util/table_helpers/login_attempts.h"
 #include "util/date_time_util.h"
 #include "util/types.h"
 #include "test/src/util/test_helper.h"
@@ -2002,6 +2008,97 @@ TEST(PersonHelperTest, LoginPersonRefusesAPersonWithoutASignInAndCountsNothing) 
         EXPECT_EQ(people.GetPersonById(transaction, id)
                       .at(std::string(DbSchema::kPeopleFailedLoginAttempts)), "0");
     });
+}
+
+TEST(PersonHelperTest, CheckCurrentPasswordCountsWrongOnesUpToTheLimitAndNeverLocksTheAccount) {
+    TestDatabaseUtil testDb;
+    testDb.RunInTransaction("CheckCurrentPasswordLimit", [&](Transaction& tx) {
+        using Result = PersonHelper::CurrentPasswordResult;
+        auto secrets = Secrets::Test::MakeTestSecretsHelper();
+        secrets->AddSecretTest(Secrets::kAuthLoginMaxFailuresPerEmailPerWindow, "2");
+        secrets->AddSecretTest(Secrets::kAuthAccountLockoutAfterFailures, "1");
+        PersonHelper personHelper(testDb.GetDatabaseHelper());
+        personHelper.CreateFullyValidatedUser(
+            tx, PersonInfo{ "current@example.com", "F", "L" }, "right");
+        TableHelpers::People people(testDb.GetDatabaseHelper());
+        const int64_t personId = std::stoll(people.LookupPersonByEmail(tx, "current@example.com")
+            .at(std::string(DbSchema::kPeopleId)));
+        auto check = [&](std::string_view password) {
+            return personHelper.CheckCurrentPassword(tx, secrets, personId, password, "10.0.0.1");
+        };
+        auto counted = [&]() {
+            return TableHelpers::LoginAttempts(testDb.GetDatabaseHelper()).RecentAttemptCountForEmail(
+                tx, LoginGate::AccountKey(personId),
+                DbSchema::kLoginAttemptsKindCurrentPassword, 60LL * 1000000LL);
+        };
+
+        EXPECT_EQ(check("guess"), Result::Wrong);
+        EXPECT_EQ(counted(), 1);
+        EXPECT_EQ(check("right"), Result::Right);
+        EXPECT_EQ(counted(), 1) << "the right one isn't counted";
+        EXPECT_EQ(check(""), Result::Wrong);
+        EXPECT_EQ(counted(), 2);
+        EXPECT_EQ(check("right"), Result::TooManyAttempts);
+        EXPECT_EQ(counted(), 2) << "a refused one isn't counted";
+
+        EXPECT_TRUE(personHelper.LoginPerson(tx, secrets, "current@example.com", "right").success);
+        EXPECT_EQ(LoginGate(testDb.GetDatabaseHelper()).CheckBeforeLogin(
+                      tx, secrets, "current@example.com", "10.0.0.1"),
+                  LoginGateResult::Allow);
+    });
+}
+
+// Real transactions side by side, on a scratch database made fresh on each run:
+// a test's own transaction is one connection.
+TEST(PersonHelperTest, CurrentPasswordGuessesSentTogetherCanNotPassTheLimitTogether) {
+    auto& support = GlobalDatabaseTestSupport::GetInstance();
+    DatabaseHelper db = support.EnsureNamedDatabase(
+        "test_honuware_current_password", support.GetDatabaseInfo());
+    constexpr int kGuesses = 4;
+    PooledTransactionProvider pool(db.GetDatabaseName(), /*maxConnections=*/kGuesses);
+    auto secrets = Secrets::Test::MakeTestSecretsHelper();
+    secrets->AddSecretTest(Secrets::kAuthLoginMaxFailuresPerEmailPerWindow, "1");
+    int64_t personId = 0;
+    pool.RunInTransaction([&](Transaction& tx) {
+        PersonHelper(db).CreateFullyValidatedUser(
+            tx, PersonInfo{ "together@example.com", "F", "L" }, "right");
+        personId = std::stoll(TableHelpers::People(db)
+            .LookupPersonByEmail(tx, "together@example.com").at(std::string(DbSchema::kPeopleId)));
+    });
+
+    std::atomic<int> ready{0};
+    std::atomic<int> wrong{0};
+    std::atomic<int> refused{0};
+    std::vector<std::thread> threads;
+    for (int i = 0; i < kGuesses; ++i) {
+        threads.emplace_back([&] {
+            // An exception must not leave a thread; the counts below show it.
+            try {
+                pool.RunInTransaction([&](Transaction& tx) {
+                    // Every transaction is open before the first guess.
+                    ready.fetch_add(1);
+                    while (ready.load() < kGuesses) {
+                        std::this_thread::yield();
+                    }
+                    const auto result = PersonHelper(db).CheckCurrentPassword(
+                        tx, secrets, personId, "guess", "10.0.0.1");
+                    if (result == PersonHelper::CurrentPasswordResult::Wrong) {
+                        wrong.fetch_add(1);
+                    } else if (result == PersonHelper::CurrentPasswordResult::TooManyAttempts) {
+                        refused.fetch_add(1);
+                    }
+                });
+            } catch (...) {
+                ready.fetch_add(1);
+            }
+        });
+    }
+    for (std::thread& thread : threads) {
+        thread.join();
+    }
+
+    EXPECT_EQ(wrong.load(), 1);
+    EXPECT_EQ(refused.load(), kGuesses - 1);
 }
 
 TEST(PersonHelperTest, ADeviceTokenOfAPersonWhoNowHasNoSignInIsRefused) {

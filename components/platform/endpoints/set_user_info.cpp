@@ -74,7 +74,6 @@ void SetUserInfo(
         std::string email;
         bool emailChangePending = false;
         bool wrongPassword = false;
-        bool justLocked = false;
         bool accepted = false;
 
         const auto& obj = message.GetChildren();
@@ -138,9 +137,6 @@ void SetUserInfo(
                 case Auth::EmailChangeRequestOutcome::Mailed:
                     emailChangePending = true;
                     break;
-                case Auth::EmailChangeRequestOutcome::WrongPasswordLockedAccount:
-                    justLocked = true;
-                    [[fallthrough]];
                 case Auth::EmailChangeRequestOutcome::WrongPassword:
                     wrongPassword = !currentPassword.empty();
                     resp = ErrorResponse::InvalidCredentials(
@@ -182,11 +178,6 @@ void SetUserInfo(
                 authEvents.RecordEvent(transaction,
                     DbSchema::kAuthEventsKindLoginFailure,
                     personId, clientIp, userAgent, /*detailJson=*/"");
-                if (justLocked) {
-                    authEvents.RecordEvent(transaction,
-                        DbSchema::kAuthEventsKindAccountLocked,
-                        personId, clientIp, userAgent, /*detailJson=*/"");
-                }
             });
         }
         if (!accepted) {

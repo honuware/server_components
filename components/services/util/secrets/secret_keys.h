@@ -135,7 +135,8 @@ inline constexpr std::string_view kAuthArgon2MemLimitKb = "auth_argon2_mem_limit
 
 // Phase 5 of the security review: rate-limit / brute-force defense.
 // All counts are "failures within the window"; successes don't count.
-// Login bucket — per-email and per-IP independently. Hitting either
+// Login bucket — per-email and per-IP independently. Also the limits on a
+// signed-in person's wrong current passwords, counted apart. Hitting either
 // threshold returns the same generic 429 to the client.
 inline constexpr std::string_view kAuthLoginMaxFailuresPerEmailPerWindow = "auth_login_max_failures_per_email";
 inline constexpr std::string_view kAuthLoginMaxFailuresPerIpPerWindow = "auth_login_max_failures_per_ip";

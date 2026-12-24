@@ -110,6 +110,29 @@ LoginGateResult LoginGate::CheckBeforeLogin(
         }
     }
 
+    return CheckFailures(
+        transaction, secrets, email, ip, DbSchema::kLoginAttemptsKindLogin);
+}
+
+LoginGateResult LoginGate::CheckBeforeCurrentPassword(
+    Transaction& transaction,
+    Secrets::SecretsHelperPtr secrets,
+    int64_t personId,
+    std::string_view ip) {
+    const LoginGateResult result = CheckFailures(
+        transaction, secrets, AccountKey(personId), ip,
+        DbSchema::kLoginAttemptsKindCurrentPassword);
+    return result == LoginGateResult::RateLimitedEmail
+        ? LoginGateResult::RateLimitedAccount
+        : result;
+}
+
+LoginGateResult LoginGate::CheckFailures(
+    Transaction& transaction,
+    Secrets::SecretsHelperPtr secrets,
+    std::string_view who,
+    std::string_view ip,
+    std::string_view kind) {
     int64_t windowMicros = LookupInt64Secret(
         transaction, secrets,
         Secrets::kAuthLoginFailureWindowInMicros,
@@ -125,13 +148,11 @@ LoginGateResult LoginGate::CheckBeforeLogin(
 
     TableHelpers::LoginAttempts attempts(databaseHelper_);
 
-    // Per-email check (only when we have an email — empty input
-    // skips, since there's no bucket to compare against).
-    if (!email.empty()) {
+    // Per-email (or per-account) check. Empty input skips, since
+    // there's no bucket to compare against.
+    if (!who.empty()) {
         int64_t emailFailures = attempts.RecentFailureCountForEmail(
-            transaction, email,
-            DbSchema::kLoginAttemptsKindLogin,
-            windowMicros);
+            transaction, who, kind, windowMicros);
         if (emailFailures >= emailThreshold) {
             return LoginGateResult::RateLimitedEmail;
         }
@@ -142,9 +163,7 @@ LoginGateResult LoginGate::CheckBeforeLogin(
     // false-positive on requests where the IP plumbing is incomplete.
     if (!ip.empty()) {
         int64_t ipFailures = attempts.RecentFailureCountForIp(
-            transaction, ip,
-            DbSchema::kLoginAttemptsKindLogin,
-            windowMicros);
+            transaction, ip, kind, windowMicros);
         if (ipFailures >= ipThreshold) {
             return LoginGateResult::RateLimitedIp;
         }
@@ -285,7 +304,7 @@ LoginGateResult LoginGate::CheckBeforeRegister(
     return LoginGateResult::Allow;
 }
 
-std::string LoginGate::EmailChangeAccountKey(int64_t personId) {
+std::string LoginGate::AccountKey(int64_t personId) {
     return "person:" + std::to_string(personId);
 }
 
@@ -316,7 +335,7 @@ LoginGateResult LoginGate::CheckBeforeEmailChangeMail(
         return LoginGateResult::RateLimitedEmail;
     }
     int64_t accountMails = attempts.RecentAttemptCountForEmail(
-        transaction, EmailChangeAccountKey(personId),
+        transaction, AccountKey(personId),
         DbSchema::kLoginAttemptsKindEmailChange,
         windowMicros);
     if (accountMails >= accountThreshold) {

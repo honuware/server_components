@@ -5,13 +5,16 @@
 
 #include "endpoints/endpoint_test_helper.h"
 #include "endpoints/web_app.h"
+#include "business_logic/auth/login_gate.h"
 #include "business_logic/auth/person.h"
 #include "business_logic/auth/server_config.h"
 #include "business_logic/auth/session.h"
 #include "db_schema/auth_events.h"
+#include "db_schema/login_attempts.h"
 #include "db_schema/people.h"
 #include "sql_util/database_access/database_crud_helpers.h"
 #include "sql_util/table_helpers/auth_events.h"
+#include "sql_util/table_helpers/login_attempts.h"
 #include "sql_util/table_helpers/people.h"
 #include "util/secrets/secret_keys.h"
 #include "util/types.h"
@@ -20,6 +23,7 @@
 #include "util/error_codes.h"
 #include "util/json_value.h"
 #include "util/secrets/secrets_helper_test_util.h"
+#include "util/thread_pool.h"
 
 namespace Endpoints {
 namespace {
@@ -272,6 +276,191 @@ TEST(UpdateUserPasswordTest, WrongOldPasswordDoesNotRecordAuthEvent) {
             "SELECT count(*) FROM auth_events WHERE kind = $1",
             std::string(DbSchema::kAuthEventsKindPasswordChanged));
         EXPECT_EQ(count, "0");
+    });
+    Auth::ServerConfig::Shutdown();
+}
+
+constexpr std::string_view kRight = "OldPassword!";
+
+// Makes a verified account with the password kRight, signs it in on the test
+// browser (in place of whoever was), and returns its id.
+int64_t SignIn(
+    Transaction& transaction, TestDatabaseUtil& testDb,
+    EndpointTestHelper& endpointHelper, const std::string& email) {
+    auto secrets = endpointHelper.GetSecretsHelper();
+    secrets->AddSecret(transaction, Secrets::kAuthSessionMaxDuractioninMicros,
+        std::to_string(15LL * 60LL * 1000000LL));
+    Auth::PersonHelper personHelper(testDb.GetDatabaseHelper());
+    personHelper.CreateFullyValidatedUser(
+        transaction, Auth::PersonInfo{ email, "First", "Last" }, kRight);
+    std::string sessionToken;
+    EXPECT_TRUE(personHelper.CreateSessionToken(transaction, secrets, email, sessionToken));
+    Auth::CookieProperties cp;
+    cp.path = "/";
+    cp.sameSite = Auth::CookieSameSitePolicy::None;
+    endpointHelper.GetCookieManagerTest()->SetCookie("session_token", sessionToken, cp);
+    return std::stoll(TableHelpers::People(testDb.GetDatabaseHelper())
+        .LookupPersonByEmail(transaction, email).at(std::string(DbSchema::kPeopleId)));
+}
+
+crow::response Post(
+    EndpointTestHelper& endpointHelper, const std::string& url, Json::JsonObject body,
+    const std::string& ip) {
+    crow::request req;
+    req.method = crow::HTTPMethod::Post;
+    req.url = url;
+    req.body = Json::Value(std::move(body)).ToString();
+    req.remote_ip_address = ip;
+    crow::response resp;
+    endpointHelper.GetWebApp().GetApp().handle_full(req, resp);
+    ThreadPool::GetInstance().Shutdown();
+    return resp;
+}
+
+crow::response ChangePassword(
+    EndpointTestHelper& endpointHelper, std::string_view oldPassword,
+    const std::string& ip = "10.0.0.1") {
+    return Post(endpointHelper, "/api/update_user_password", Json::JsonObject{
+        { "old_password", std::string(oldPassword) },
+        { "new_password", std::string("NewPassword!") } }, ip);
+}
+
+std::string TypeOf(const crow::response& resp) {
+    return Json::Value::FromText(resp.body)["type"].Get<std::string>();
+}
+
+int64_t CountedGuesses(Transaction& transaction, TestDatabaseUtil& testDb, int64_t personId) {
+    return TableHelpers::LoginAttempts(testDb.GetDatabaseHelper()).RecentAttemptCountForEmail(
+        transaction, Auth::LoginGate::AccountKey(personId),
+        DbSchema::kLoginAttemptsKindCurrentPassword, 3600LL * 1000000LL);
+}
+
+TEST(UpdateUserPasswordTest, PastTheLimitOfWrongPasswordsEvenTheRightOneIsRefusedUntilTheWindowPasses) {
+    Auth::ServerConfig::Shutdown();
+    Auth::ServerConfig::InitializeTestMode();
+
+    TestDatabaseUtil testDb;
+    testDb.RunInTransaction("UpdateUserPasswordGuessLimit", [&](Transaction& transaction) {
+        EndpointTestHelper endpointHelper(transaction, testDb);
+        endpointHelper.KeepEachTransactionApart();
+        auto secrets = endpointHelper.GetSecretsHelper();
+        secrets->AddSecret(transaction, Secrets::kAuthLoginMaxFailuresPerEmailPerWindow, "3");
+        secrets->AddSecret(transaction, Secrets::kAuthLoginFailureWindowInMicros, "60000000");
+        const std::string email = "pw_limit@example.com";
+        const int64_t personId = SignIn(transaction, testDb, endpointHelper, email);
+        Auth::PersonHelper personHelper(testDb.GetDatabaseHelper());
+
+        for (int i = 1; i <= 3; ++i) {
+            crow::response wrong = ChangePassword(endpointHelper, "guess");
+            EXPECT_EQ(wrong.code, 401);
+            EXPECT_EQ(TypeOf(wrong), ErrorCodes::kInvalidCredentials);
+            EXPECT_EQ(CountedGuesses(transaction, testDb, personId), i);
+        }
+        crow::response wrong = ChangePassword(endpointHelper, "guess");
+        crow::response right = ChangePassword(endpointHelper, kRight);
+
+        EXPECT_EQ(wrong.code, 429);
+        EXPECT_EQ(right.code, 429);
+        EXPECT_EQ(TypeOf(right), ErrorCodes::kTooManyAttempts);
+        EXPECT_EQ(right.body, wrong.body) << "nothing says which one was right";
+        EXPECT_EQ(CountedGuesses(transaction, testDb, personId), 3);
+        EXPECT_TRUE(personHelper.VerifyPassword(transaction, email, kRight));
+
+        // Two minutes on, past the one-minute window.
+        transaction.RunSqlStatement(
+            "UPDATE login_attempts SET attempted_at = attempted_at - 120000000");
+        EXPECT_EQ(ChangePassword(endpointHelper, kRight).code, 200);
+        EXPECT_TRUE(personHelper.VerifyPassword(transaction, email, "NewPassword!"));
+    });
+    Auth::ServerConfig::Shutdown();
+}
+
+TEST(UpdateUserPasswordTest, ARightPasswordDoesNotCount) {
+    Auth::ServerConfig::Shutdown();
+    Auth::ServerConfig::InitializeTestMode();
+
+    TestDatabaseUtil testDb;
+    testDb.RunInTransaction("UpdateUserPasswordRightNotCounted", [&](Transaction& transaction) {
+        EndpointTestHelper endpointHelper(transaction, testDb);
+        endpointHelper.GetSecretsHelper()->AddSecret(
+            transaction, Secrets::kAuthLoginMaxFailuresPerEmailPerWindow, "1");
+        const int64_t personId =
+            SignIn(transaction, testDb, endpointHelper, "pw_right@example.com");
+
+        EXPECT_EQ(ChangePassword(endpointHelper, kRight).code, 200);
+        EXPECT_EQ(ChangePassword(endpointHelper, "NewPassword!").code, 200);
+        EXPECT_EQ(CountedGuesses(transaction, testDb, personId), 0);
+    });
+    Auth::ServerConfig::Shutdown();
+}
+
+TEST(UpdateUserPasswordTest, OneAccountsWrongPasswordsLeaveAnotherAccountAndSigningInAlone) {
+    Auth::ServerConfig::Shutdown();
+    Auth::ServerConfig::InitializeTestMode();
+
+    TestDatabaseUtil testDb;
+    testDb.RunInTransaction("UpdateUserPasswordOthersUnaffected", [&](Transaction& transaction) {
+        EndpointTestHelper endpointHelper(transaction, testDb);
+        auto secrets = endpointHelper.GetSecretsHelper();
+        secrets->AddSecret(transaction, Secrets::kAuthLoginMaxFailuresPerEmailPerWindow, "2");
+        secrets->AddSecret(transaction, Secrets::kAuthAccountLockoutAfterFailures, "2");
+        secrets->AddSecret(transaction, Secrets::kWebsiteAddress, "example.test");  // sign-in needs it
+        SignIn(transaction, testDb, endpointHelper, "pw_guessed@example.com");
+        EXPECT_EQ(ChangePassword(endpointHelper, "guess").code, 401);
+        EXPECT_EQ(ChangePassword(endpointHelper, "guess").code, 401);
+        EXPECT_EQ(ChangePassword(endpointHelper, kRight).code, 429);
+
+        // The owner, somewhere else.
+        EXPECT_EQ(Post(endpointHelper, "/api/login", Json::JsonObject{
+            { "email", std::string("pw_guessed@example.com") },
+            { "password", std::string(kRight) },
+            { "remember", false } }, "10.0.0.2").code, 200);
+
+        SignIn(transaction, testDb, endpointHelper, "pw_other@example.com");
+        EXPECT_EQ(ChangePassword(endpointHelper, kRight).code, 200);
+    });
+    Auth::ServerConfig::Shutdown();
+}
+
+TEST(UpdateUserPasswordTest, WrongPasswordsFromOneIpCountWhicheverAccountTheyWereFor) {
+    Auth::ServerConfig::Shutdown();
+    Auth::ServerConfig::InitializeTestMode();
+
+    TestDatabaseUtil testDb;
+    testDb.RunInTransaction("UpdateUserPasswordGuessesPerIp", [&](Transaction& transaction) {
+        EndpointTestHelper endpointHelper(transaction, testDb);
+        endpointHelper.GetSecretsHelper()->AddSecret(
+            transaction, Secrets::kAuthLoginMaxFailuresPerIpPerWindow, "1");
+        SignIn(transaction, testDb, endpointHelper, "pw_first@example.com");
+        EXPECT_EQ(ChangePassword(endpointHelper, "guess", "10.0.0.1").code, 401);
+
+        // Another member, with no failures of their own.
+        SignIn(transaction, testDb, endpointHelper, "pw_second@example.com");
+
+        crow::response refused = ChangePassword(endpointHelper, kRight, "10.0.0.1");
+        EXPECT_EQ(refused.code, 429);
+        EXPECT_EQ(TypeOf(refused), ErrorCodes::kTooManyAttempts);
+        EXPECT_EQ(ChangePassword(endpointHelper, kRight, "10.0.0.2").code, 200);
+    });
+    Auth::ServerConfig::Shutdown();
+}
+
+TEST(UpdateUserPasswordTest, GuessesAtTheEmailChangeCountHereToo) {
+    Auth::ServerConfig::Shutdown();
+    Auth::ServerConfig::InitializeTestMode();
+
+    TestDatabaseUtil testDb;
+    testDb.RunInTransaction("UpdateUserPasswordSharedCount", [&](Transaction& transaction) {
+        EndpointTestHelper endpointHelper(transaction, testDb);
+        endpointHelper.GetSecretsHelper()->AddSecret(
+            transaction, Secrets::kAuthLoginMaxFailuresPerEmailPerWindow, "2");
+        SignIn(transaction, testDb, endpointHelper, "pw_shared@example.com");
+
+        EXPECT_EQ(Post(endpointHelper, "/api/set_user_info", Json::JsonObject{
+            { "email", std::string("pw_moved@example.com") },
+            { "current_password", std::string("guess") } }, "10.0.0.1").code, 401);
+        EXPECT_EQ(ChangePassword(endpointHelper, "guess").code, 401);
+        EXPECT_EQ(ChangePassword(endpointHelper, kRight).code, 429);
     });
     Auth::ServerConfig::Shutdown();
 }

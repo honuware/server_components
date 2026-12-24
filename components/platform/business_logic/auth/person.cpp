@@ -6,9 +6,11 @@
 #include <string>
 
 #include "db_schema/device_tokens.h"
+#include "db_schema/login_attempts.h"
 #include "db_schema/people.h"
 #include "db_schema/sessions.h"
 #include "business_logic/auth/auth_helper.h"
+#include "business_logic/auth/login_gate.h"
 #include "util/secrets/secrets_helper.h"
 #include "util/secrets/secret_keys.h"
 #include "sql_util/database_common.h" // StringFromInt etc.
@@ -17,6 +19,7 @@
 #include "account_exists_mail.h"
 #include "person_verify_mail.h"
 #include "sql_util/table_helpers/device_tokens.h"
+#include "sql_util/table_helpers/login_attempts.h"
 #include "sql_util/table_helpers/person_external_logins.h"
 #include "sql_util/table_helpers/sessions.h"
 #include "db_schema/roles.h"
@@ -575,6 +578,37 @@ PersonHelper::LoginAttemptResult PersonHelper::LoginPerson(
         (newAttempts == threshold) && (newLockedUntil > 0);
 
     return result;
+}
+
+PersonHelper::CurrentPasswordResult PersonHelper::CheckCurrentPassword(
+    Transaction& transaction,
+    Secrets::SecretsHelperPtr secrets,
+    int64_t personId,
+    std::string_view password,
+    std::string_view clientIp) {
+    // Without the lock, requests sent together would all read the count before
+    // any of them had added to it. NO KEY: rows that point at the person can
+    // still be written meanwhile.
+    transaction.RunSqlStatementReturningKeyValueTableArray(
+        "SELECT id FROM people WHERE id = $1::bigint FOR NO KEY UPDATE",
+        std::to_string(personId));
+
+    // Before the password is hashed, as at sign-in.
+    LoginGate gate(databaseHelper_);
+    if (gate.CheckBeforeCurrentPassword(transaction, secrets, personId, clientIp) !=
+        LoginGateResult::Allow) {
+        return CurrentPasswordResult::TooManyAttempts;
+    }
+
+    PersonInfo info;
+    if (LookupPerson(transaction, personId, info) &&
+        VerifyPassword(transaction, info.email, password)) {
+        return CurrentPasswordResult::Right;
+    }
+    TableHelpers::LoginAttempts(databaseHelper_).RecordAttempt(
+        transaction, LoginGate::AccountKey(personId), clientIp,
+        DbSchema::kLoginAttemptsKindCurrentPassword, /*success=*/false);
+    return CurrentPasswordResult::Wrong;
 }
 
 bool PersonHelper::CreateSessionToken(

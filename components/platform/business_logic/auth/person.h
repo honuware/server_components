@@ -166,6 +166,32 @@ public:
         Secrets::SecretsHelperPtr secrets,
         std::string_view email,
         std::string_view password);
+
+    // How CheckCurrentPassword ended.
+    enum class CurrentPasswordResult {
+        Right,
+        Wrong,
+        // Over the limit: the password was not looked at.
+        TooManyAttempts,
+    };
+    // For every route that asks a SIGNED-IN person for their current password.
+    // Limited as sign-in is, with its settings, but counted apart from it
+    // (LoginGate::CheckBeforeCurrentPassword): wrong ones never lock the
+    // account or use up its sign-ins. All those routes share the one count, so
+    // a second route gives no more guesses.
+    //
+    // A wrong one is recorded in `transaction`: commit it though the caller
+    // refuses the request, and before anything that could fail. A right one
+    // isn't recorded. Checks for one account wait for each other until the
+    // transaction ends, so guesses sent all at once can't pass the limit
+    // together. A `clientIp` of "" skips the per-IP count.
+    CurrentPasswordResult CheckCurrentPassword(
+        Transaction& transaction,
+        Secrets::SecretsHelperPtr secrets,
+        int64_t personId,
+        std::string_view password,
+        std::string_view clientIp);
+
     // Every session and every remember-me token is made by one of the next
     // methods (CreateSessionToken, CreateDeviceToken, TryLoginWithDeviceToken).
     // Each returns false for a person without a sign-in, so no way of signing
