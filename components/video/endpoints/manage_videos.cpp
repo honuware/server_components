@@ -498,8 +498,14 @@ Json::Value SavePoster(
         }
     }
     Images::ImageHelper images(databaseHelper, secrets);
-    const auto uploaded = images.UploadAndAssociatePhoto(transaction, DbSchema::kVideosTable,
-        videoId, std::vector<char>(req.body.begin(), req.body.end()), imageType);
+    Images::UploadResult uploaded;
+    try {
+        uploaded = images.UploadAndAssociatePhoto(transaction, DbSchema::kVideosTable,
+            videoId, std::vector<char>(req.body.begin(), req.body.end()), imageType);
+    } catch (const std::exception&) {
+        // Bytes that aren't the image they claim to be: the sender's mistake, not the server's.
+        uploaded.errorMessage = "That isn't an image the site can read.";
+    }
     if (!uploaded.success) {
         resp = ErrorResponse::BadRequest(uploaded.errorMessage);
         return {};
