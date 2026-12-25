@@ -950,6 +950,87 @@ TEST(SiteJobWorkerTest, ANameThatLeftCloudFrontIsNotCalledActive) {
     }
 }
 
+TEST(SiteJobWorkerTest, ACertificateThatWouldTakeADomainDownIsNotAttached) {
+    Platform platform;
+    platform.MakeSite();
+    const auto worker = platform.MakeWorker();
+    const int64_t cedar = platform.AskForDomain("cedar.example", "external");
+    worker->RunDue();
+    ASSERT_EQ(platform.Job(cedar).status, "done") << platform.Job(cedar).detail;
+    // Somebody took its names off in CloudFront, so the next certificate leaves them out.
+    auto tenant = platform.aws->GetDistributionTenant("site-acme").value();
+    const std::string before = tenant.certificateArn;
+    tenant.domains.resize(1);
+    platform.aws->UpdateDistributionTenant(tenant, std::nullopt);
+
+    const int64_t id = platform.AskForDomain("birch.example", "external");
+    worker->RunDue();
+    const SiteJobRow job = platform.Job(id);
+    EXPECT_EQ(job.status, "failed");
+    EXPECT_EQ(job.step, kStepAttachCertificate);
+    EXPECT_TRUE(Has(job.detail, "doesn't cover")) << job.detail;
+    EXPECT_TRUE(Has(job.detail, "cedar.example")) << job.detail;
+    EXPECT_EQ(platform.aws->GetDistributionTenant("site-acme")->certificateArn, before);
+    EXPECT_EQ(platform.Domains(), "acme.clients.example active, birch.example failed, "
+        "cedar.example active, www.birch.example failed, www.cedar.example active*");
+}
+
+TEST(SiteJobWorkerTest, TakesOverTheCertificateACancelledJobLeftForTheSameNames) {
+    Platform platform;
+    platform.MakeSite();
+    const auto worker = platform.MakeWorker();
+    platform.aws->SetControl("certificate", "pending-validation");
+    const int64_t first = platform.AskForDomain("birch.example", "external", /*hasWebsite=*/true);
+    worker->RunDue();
+    ASSERT_EQ(platform.Job(first).step, kStepWaitCertificate);
+    platform.Cancel(first);
+    const int64_t id = platform.AskForDomain("birch.example", "external", /*hasWebsite=*/true);
+    worker->RunDue();
+    EXPECT_EQ(platform.Job(id).step, kStepWaitCertificate) << platform.Job(id).detail;
+    EXPECT_EQ(platform.aws->CountCalls("UpdateDistributionTenant"), 1) << "asked for once";
+    platform.aws->SetControl("certificate", "issued");
+    platform.nowUs += 300 * kSecondUs;
+    worker->RunDue();
+    EXPECT_EQ(platform.Job(id).status, "done") << platform.Job(id).detail;
+    EXPECT_EQ(platform.aws->CountCalls("UpdateDistributionTenant"), 2) << "and attached";
+}
+
+TEST(SiteJobWorkerTest, SaysWhenACaaRecordForbidsOurCertificates) {
+    const std::string warning = "doesn't let Amazon make a certificate";
+    const std::map<std::string, bool> forbids = {{"0 issue \"letsencrypt.org\"", true},
+        {"0 issue \"amazon.com\"", false}, {"0 iodef \"mailto:pat\"", false}};
+    for (const auto& [value, expected] : forbids) {
+        Platform platform;
+        platform.MakeSite();
+        platform.aws->SetControl(
+            "public_dns", JsonArray{Platform::Record("birch.example", "CAA", value)});
+        const int64_t id = platform.AskForDomain("birch.example", "route53");
+        platform.MakeWorker()->RunDue();
+        const SiteJobRow job = platform.Job(id);
+        EXPECT_EQ(job.step, kStepConfirmRecords) << job.detail;
+        EXPECT_EQ(Has(job.detail, warning), expected) << job.detail;
+    }
+}
+
+TEST(SiteJobWorkerTest, ADomainThatFailedCanBeAddedWithTheOtherWayToLookAfterDns) {
+    Platform platform;
+    platform.MakeSite();
+    platform.aws->SetControl("dns_ready", false);
+    const auto worker = platform.MakeWorker();
+    const int64_t first = platform.AskForDomain("birch.example", "external");
+    worker->RunDue();
+    ASSERT_TRUE(platform.Job(first).domainId.has_value());
+    platform.Cancel(first);
+    const int64_t id = platform.AskForDomain("birch.example", "route53");
+    worker->RunDue();
+    EXPECT_EQ(platform.Job(id).step, kStepConfirmRecords) << platform.Job(id).detail;
+    EXPECT_EQ(platform.ControlValue("SELECT string_agg(domain || ' ' || dns_mode || ' ' || "
+        "status, ', ' ORDER BY domain) FROM tenant_domains WHERE domain LIKE '%birch.example'"),
+        "birch.example route53 pending_dns, www.birch.example route53 pending_dns");
+    EXPECT_FALSE(platform.Job(first).domainId.has_value()) << "its history stays, without the row";
+    EXPECT_TRUE(platform.Job(id).domainId.has_value());
+}
+
 // --- What's kept.
 
 TEST(SiteJobWorkerTest, ADatabaseErrorIsKeptWithoutTheRowItQuotes) {
