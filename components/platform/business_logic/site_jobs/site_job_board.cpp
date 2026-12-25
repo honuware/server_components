@@ -84,9 +84,8 @@ void CheckAddedRecord(const Util::DnsRecordSet& record, const AddDomainRequest& 
     std::set<std::string> values;
     for (const std::string& value : record.values) {
         if (!Util::IsDnsValue(record.type, value)) {
-            throw std::invalid_argument("'" + value + "' isn't what a" +
-                (record.type == "MX" ? "n MX record holds: give it like 10 mail.example.com."
-                                     : " " + record.type + " record holds"));
+            throw std::invalid_argument("'" + value + "' isn't a value for a record of type " +
+                record.type + (record.type == "MX" ? ": give it like 10 mail.example.com." : ""));
         }
         if (!values.insert(value).second) {
             throw std::invalid_argument("The record for " + record.name + " has '" + value +
@@ -241,10 +240,30 @@ SiteJobRow JobBoard::JobOrThrow(Transaction& transaction, int64_t jobId) {
     return *job;
 }
 
+std::vector<std::string> JobBoard::AskedForSince(Transaction& transaction, const SiteJobRow& job) {
+    const std::vector<std::string> names = NamesOf(job);
+    std::vector<std::string> since;
+    for (const SiteJobRow& other : jobs_.ListBySite(transaction, job.siteKey)) {
+        const bool didNothing = other.status == DbSchema::kSiteJobCancelled &&
+            other.attempts == 0 && other.step == StepsOf(other).front();
+        if (other.id <= job.id || didNothing) continue;
+        for (const std::string& name : NamesOf(other)) {
+            if (std::find(names.begin(), names.end(), name) != names.end()) since.push_back(name);
+        }
+    }
+    return since;
+}
+
 void JobBoard::Retry(Transaction& transaction, int64_t jobId, std::string_view by) {
     SiteJobRow job = JobOrThrow(transaction, jobId);
     if (job.status != DbSchema::kSiteJobFailed) {
         throw std::runtime_error("Only a failed job can be tried again: this one is " + job.status);
+    }
+    const std::vector<std::string> since = AskedForSince(transaction, job);
+    if (!since.empty()) {
+        throw std::runtime_error("A newer job added or removed " + since.front() +
+            " after this one failed, so this one can't be tried again. If the domain is still "
+            "wanted and no job is adding it, add it again");
     }
     job.status = std::string(DbSchema::kSiteJobQueued);
     job.detail.clear();
@@ -268,7 +287,8 @@ void JobBoard::Cancel(Transaction& transaction, int64_t jobId, std::string_view 
     job.detail = "Cancelled by " + std::string(by) + ". What it had made was left.";
     jobs_.Save(transaction, job);
     SetUnfinishedDomains(transaction, controlDatabaseHelper_, job,
-        DbSchema::kDomainStatusFailed, "Its setup was cancelled");
+        DbSchema::kDomainStatusFailed, "Its setup was cancelled",
+        AskedForSince(transaction, job));
     jobs_.AddEvent(transaction, jobId, job.step, DbSchema::kSiteJobEventPerson,
         "Cancelled by " + std::string(by));
 }

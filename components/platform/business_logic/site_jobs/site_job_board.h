@@ -33,9 +33,11 @@ public:
     int64_t SuspendSite(Transaction& transaction, std::string_view siteKey, std::string_view by);
     int64_t ResumeSite(Transaction& transaction, std::string_view siteKey, std::string_view by);
 
-    // Runs a failed job again, from the step it failed at.
+    // Runs a failed job again, from the step it failed at. Refused for a domain that
+    // a newer job has added or removed since: that one goes on from where it is now.
     void Retry(Transaction& transaction, int64_t jobId, std::string_view by);
-    // Stops a job that isn't running. What it made stays.
+    // Stops a job that isn't running. What it made stays, and a domain a newer job is
+    // about isn't touched.
     void Cancel(Transaction& transaction, int64_t jobId, std::string_view by);
     // A person has checked the DNS records copied into a new zone against the
     // domain's old DNS. `added` are ones the copy missed: they go into the zone too,
@@ -47,6 +49,10 @@ private:
     int64_t Add(Transaction& transaction, std::string_view kind, const std::string& siteKey,
         const Json::Value& request, std::string_view by);
     TableHelpers::SiteJobRow JobOrThrow(Transaction& transaction, int64_t jobId);
+    // The domains of `job` that a newer job is about too. One that was cancelled
+    // before it did anything doesn't count.
+    std::vector<std::string> AskedForSince(
+        Transaction& transaction, const TableHelpers::SiteJobRow& job);
 
     DatabaseHelper controlDatabaseHelper_;
     std::string platformDomain_;

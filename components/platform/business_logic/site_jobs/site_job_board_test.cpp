@@ -188,6 +188,50 @@ TEST(SiteJobBoardTest, OnlyAFailedJobIsTriedAgain) {
     });
 }
 
+TEST(SiteJobBoardTest, AFailedJobLeavesWhatWasAskedForSinceAlone) {
+    WithBoard([](Board& board) {
+        const auto retry = [&](int64_t id) { board.board.Retry(board.transaction, id, "Pat"); };
+        const auto fail = [&](int64_t id) {
+            board.Change(id, [](auto& job) {
+                job.status = "failed";
+                job.step = std::string(kStepWaitDns);
+            });
+        };
+        const int64_t old = board.AddDomain("acme.example");
+        fail(old);
+        for (const char* name : {"acme.example", "www.acme.example"}) {
+            board.AddDomainRow(board.acme, name, "external", "pending_dns");
+        }
+        const int64_t newer = board.AddDomain("acme.example");
+        EXPECT_THROW(retry(old), std::runtime_error) << "two open jobs for one domain";
+        EXPECT_EQ(board.Job(old).status, "failed");
+        board.board.Cancel(board.transaction, old, "Pat");
+        EXPECT_EQ(board.Job(old).status, "cancelled");
+        EXPECT_EQ(board.DomainStatus("acme.example"), "pending_dns") << "the newer job's";
+        EXPECT_EQ(board.DomainStatus("www.acme.example"), "pending_dns");
+
+        // A removal that was cancelled before it did anything changes nothing.
+        fail(newer);
+        const int64_t removal =
+            board.board.RemoveDomain(board.transaction, "acme", "acme.example", "Pat");
+        EXPECT_THROW(retry(newer), std::runtime_error);
+        board.board.Cancel(board.transaction, removal, "Pat");
+        EXPECT_NO_THROW(retry(newer));
+
+        // One that was done does, whichever of the two names it took.
+        fail(newer);
+        const int64_t removed =
+            board.board.RemoveDomain(board.transaction, "acme", "www.acme.example", "Pat");
+        board.Change(removed, [](auto& job) { job.status = "done"; });
+        EXPECT_THROW(retry(newer), std::runtime_error);
+
+        const int64_t other = board.AddDomain("birch.example");
+        board.AddDomain("cedar.example");
+        fail(other);
+        EXPECT_NO_THROW(retry(other)) << "a job for another domain is nothing to it";
+    });
+}
+
 TEST(SiteJobBoardTest, CancelsAJobThatIsNotRunning) {
     WithBoard([](Board& board) {
         const int64_t id = board.AddDomain("acme.example");

@@ -266,12 +266,14 @@ std::vector<std::string> StepsOf(const SiteJobRow& job) {
 }
 
 void SetUnfinishedDomains(Transaction& transaction, DatabaseHelper controlDatabaseHelper,
-    const SiteJobRow& job, std::string_view status, std::string_view detail) {
+    const SiteJobRow& job, std::string_view status, std::string_view detail,
+    const std::vector<std::string>& except) {
     if (job.kind != DbSchema::kSiteJobAddDomain) {
         return;
     }
     TenantDomains domains(controlDatabaseHelper);
     for (const std::string& name : AddDomainFromJson(job.request).Names()) {
+        if (Contains(except, name)) continue;
         const std::optional<TenantDomainRow> row = domains.LookupByDomain(transaction, name);
         if (row && job.tenantId == row->tenantId &&
             row->status != DbSchema::kDomainStatusActive) {

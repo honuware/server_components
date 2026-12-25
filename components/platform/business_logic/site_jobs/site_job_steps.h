@@ -47,9 +47,10 @@ inline constexpr std::string_view kStepSwitchAddress = "switch_address";
 std::vector<std::string> StepsOf(const TableHelpers::SiteJobRow& job);
 
 // Sets the status of the domains an add_domain job is about, but never of one that
-// is active already.
+// is active already, nor of the ones in `except`.
 void SetUnfinishedDomains(Transaction& transaction, DatabaseHelper controlDatabaseHelper,
-    const TableHelpers::SiteJobRow& job, std::string_view status, std::string_view detail);
+    const TableHelpers::SiteJobRow& job, std::string_view status, std::string_view detail,
+    const std::vector<std::string>& except = {});
 
 // Thrown by a step that can't succeed however often it's run: the job fails at once.
 class CannotSucceed : public std::runtime_error {
