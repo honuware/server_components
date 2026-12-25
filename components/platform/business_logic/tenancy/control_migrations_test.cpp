@@ -22,6 +22,9 @@ TEST(ControlDatabaseMigrationsTest, IdsAreTheControlDatabasesOwnAndDistinct) {
     }
     EXPECT_TRUE(ids.count("control/0001_tenant_domains"));
     EXPECT_TRUE(ids.count("control/0002_tenants_status_before_setup"));
+    EXPECT_TRUE(ids.count("control/0003_operator_codes"));
+    EXPECT_TRUE(ids.count("control/0004_support_access"));
+    EXPECT_TRUE(ids.count("control/0005_site_daily_totals"));
 }
 
 TEST(ControlDatabaseMigrationsTest, AddsTheDomainsTableOnceAndRunsAgain) {
@@ -37,6 +40,8 @@ TEST(ControlDatabaseMigrationsTest, AddsTheDomainsTableOnceAndRunsAgain) {
         EXPECT_EQ(transaction.RunSqlStatementReturningOneValue(
             "SELECT COUNT(*) FROM pg_indexes WHERE indexname = $1",
             DbSchema::kTenantDomainsOnePrimaryIndex), "1");
+        EXPECT_EQ(transaction.RunSqlStatementReturningOneValue(
+            "SELECT COUNT(*) FROM pg_trigger WHERE tgname = 'support_events_append_only'"), "1");
     });
 }
 
