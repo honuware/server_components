@@ -194,6 +194,10 @@ or its bytes (`"\xE2\x80\x99"`). `U"\u2019"` is fine.
 
 ## Common C++ API pitfalls
 
+- Don't loop over a part of a temporary:
+  `for (... : Parse(response)["items"].GetArray())`. In C++20 the value `Parse`
+  returned is gone before the first turn. It may work on Linux and find nothing on
+  Windows. Keep the value in a variable and loop over that.
 - `Json::Value` (`util/json_value.h`) wraps crow::json with a custom API. Get
   values with `value.Get<int64_t>()` / `Get<std::string>()` / `Get<bool>()`,
   arrays with `value.GetArray()` / `.GetArray().size()`. There is no

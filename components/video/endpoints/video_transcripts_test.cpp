@@ -61,7 +61,8 @@ Json::Value Example(const std::string& name) {
 std::vector<std::string> TitlesFound(const crow::response& response) {
     EXPECT_EQ(response.code, 200) << response.body;
     std::vector<std::string> titles;
-    for (const Json::Value& item : Parse(response)["items"].GetArray()) {
+    const Json::Value body = Parse(response);  // the loop's array is a part of it
+    for (const Json::Value& item : body["items"].GetArray()) {
         titles.push_back(item["video"]["title"].Get<std::string>());
     }
     std::sort(titles.begin(), titles.end());
