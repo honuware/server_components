@@ -759,6 +759,153 @@ TEST(PayPalClientTest, ABadRequestIsNotRetried) {
     EXPECT_EQ(f.apiRequests.size(), 1u);
 }
 
+// ---- A try nobody answered, then one refused for another reason ------------
+
+constexpr const char* kPayPalDown = R"({"name": "INTERNAL_SERVER_ERROR", "message": "oops"})";
+constexpr const char* kPayPalRateLimited =
+    R"({"name": "RATE_LIMIT_REACHED", "message": "Too many requests."})";
+constexpr const char* kPayPalTokenRefused =
+    R"({"name": "AUTHENTICATION_FAILURE", "message": "Authentication failed."})";
+
+// A renewal: one POST that charges a saved card.
+Payments::PaymentResult ChargeSavedCard(Fixture& f, int maxRetries) {
+    return f.client->CreatePayment(
+        "PAYTOKEN1", 2500, "USD", "k", "", "CUSTID9", FastRetries(maxRetries), true);
+}
+
+TEST(PayPalClientTest, ALostConnectionThenRateLimitedIsStillUnanswered) {
+    Fixture f;
+    f.AnswerConnectionLost();
+    f.Answer(429, kPayPalRateLimited);
+    f.Answer(429, kPayPalRateLimited);
+    try {
+        ChargeSavedCard(f, 2);
+        FAIL() << "expected the lost connection";
+    } catch (const Payments::NetworkException& e) {
+        EXPECT_TRUE(Contains(e.what(), "connection reset")) << e.what();
+    }
+    EXPECT_EQ(f.apiRequests.size(), 3u);
+}
+
+TEST(PayPalClientTest, ACaptureWithAServerErrorThenRateLimitedIsStillUnanswered) {
+    Fixture f;
+    f.Answer(200, kApprovedOrder);
+    f.Answer(500, kPayPalDown);
+    f.Answer(429, kPayPalRateLimited);
+    EXPECT_THROW(
+        f.client->CreatePayment(
+            "ORDER17CHARS000001", 2500, "USD", "k", "", "", FastRetries(1), false),
+        Payments::ServerException);
+    EXPECT_EQ(f.apiRequests.size(), 3u);
+}
+
+TEST(PayPalClientTest, ALookupThatIsRateLimitedAtLastIsARateLimit) {
+    // Reading the order charges nothing, so there is no charge to wonder about.
+    Fixture f;
+    f.Answer(500, kPayPalDown);
+    f.Answer(429, kPayPalRateLimited);
+    EXPECT_THROW(
+        f.client->CreatePayment(
+            "ORDER17CHARS000001", 2500, "USD", "k", "", "", FastRetries(1), false),
+        Payments::RateLimitException);
+    EXPECT_EQ(f.apiRequests.size(), 2u);
+}
+
+TEST(PayPalClientTest, AServerErrorThenARefusedRequestIsStillUnanswered) {
+    Fixture f;
+    f.Answer(500, kPayPalDown);
+    f.Answer(422, R"({"name": "UNPROCESSABLE_ENTITY", "details": [{"issue": "ORDER_ALREADY_CAPTURED"}]})");
+    EXPECT_THROW(ChargeSavedCard(f, 3), Payments::ServerException);
+    EXPECT_EQ(f.apiRequests.size(), 2u);
+}
+
+TEST(PayPalClientTest, AnUnansweredTryIsRememberedAcrossANewToken) {
+    Fixture f;
+    f.Answer(200, kApprovedOrder);
+    f.extras->CreateOrder(100, "USD", "a", "");  // so the token is a cached one
+
+    f.Answer(500, kPayPalDown);
+    f.Answer(401, kPayPalTokenRefused);
+    f.Answer(429, kPayPalRateLimited);
+    f.Answer(429, kPayPalRateLimited);
+    EXPECT_THROW(ChargeSavedCard(f, 1), Payments::ServerException);
+    EXPECT_EQ(f.tokenRequests, 2);
+    EXPECT_EQ(f.apiRequests.size(), 5u);
+}
+
+TEST(PayPalClientTest, AnUnansweredTryIsRememberedWhenNoNewTokenIsGiven) {
+    Fixture f;
+    f.Answer(200, kApprovedOrder);
+    f.extras->CreateOrder(100, "USD", "a", "");  // so the token is a cached one
+
+    f.Answer(500, kPayPalDown);
+    f.Answer(401, kPayPalTokenRefused);
+    f.tokenStatus = 401;
+    EXPECT_THROW(ChargeSavedCard(f, 1), Payments::ServerException);
+    EXPECT_EQ(f.tokenRequests, 2);
+}
+
+TEST(PayPalClientTest, AnUnansweredTryIsRememberedWhenANewTokenIsRefusedToo) {
+    Fixture f;
+    f.Answer(500, kPayPalDown);
+    f.Answer(401, kPayPalTokenRefused);
+    EXPECT_THROW(ChargeSavedCard(f, 1), Payments::ServerException);
+    EXPECT_EQ(f.tokenRequests, 1);
+}
+
+TEST(PayPalClientTest, ADeclineOrSuccessSettlesATryNobodyAnswered) {
+    Fixture declined;
+    declined.Answer(500, kPayPalDown);
+    declined.Answer(422, kDeclinedBody);
+    EXPECT_THROW(ChargeSavedCard(declined, 3), Payments::PaymentDeclinedException);
+
+    Fixture paid;
+    paid.AnswerConnectionLost();
+    paid.Answer(201, kCapturedOrder);
+    EXPECT_EQ(ChargeSavedCard(paid, 3).paymentId, "CAPTURE9");
+}
+
+TEST(PayPalClientTest, AChargeWhoseAnswerCannotBeReadIsUnanswered) {
+    // A page from something in between, a success cut short, and no body at all.
+    for (const char* body : {"<html>oops", R"({"id": "ORDER17CHARS0)", "", "null"}) {
+        Fixture once;
+        once.Answer(200, body);
+        EXPECT_THROW(ChargeSavedCard(once, 0), Payments::ServerException) << body;
+
+        Fixture lostFirst;
+        lostFirst.AnswerConnectionLost();
+        lostFirst.Answer(200, body);
+        EXPECT_THROW(ChargeSavedCard(lostFirst, 1), Payments::ServerException) << body;
+
+        Fixture rateLimitedAfter;
+        rateLimitedAfter.Answer(200, body);
+        rateLimitedAfter.Answer(429, kPayPalRateLimited);
+        EXPECT_THROW(ChargeSavedCard(rateLimitedAfter, 1), Payments::ServerException) << body;
+    }
+}
+
+TEST(PayPalClientTest, ACaptureWhoseAnswerCannotBeReadIsTriedAgainWithTheSameKey) {
+    Fixture f;
+    f.Answer(200, kApprovedOrder);
+    f.Answer(200, "<html>oops");
+    f.Answer(201, kCapturedOrder);
+    Payments::PaymentResult result = f.client->CreatePayment(
+        "ORDER17CHARS000001", 2500, "USD", "k", "", "", FastRetries(1), false);
+    EXPECT_EQ(result.paymentId, "CAPTURE9");
+    ASSERT_EQ(f.apiRequests.size(), 3u);
+    EXPECT_EQ(f.apiRequests[1].headers.at("PayPal-Request-Id"), "k");
+    EXPECT_EQ(f.apiRequests[2].headers.at("PayPal-Request-Id"), "k");
+}
+
+TEST(PayPalClientTest, ARefundNobodyAnsweredThenRateLimitedIsStillUnanswered) {
+    Fixture f;
+    f.Answer(500, kPayPalDown);
+    f.Answer(429, kPayPalRateLimited);
+    EXPECT_THROW(
+        f.client->RefundPayment("CAPTURE9", 500, "USD", "k", "", FastRetries(1)),
+        Payments::ServerException);
+}
+
 // ---- Test connection -------------------------------------------------------
 
 TEST(PayPalClientTest, TestConnectionPassesWhenPayPalGivesAToken) {
@@ -830,6 +977,24 @@ TEST(PayPalClientTest, AnEventPayPalDoesNotVouchForIsNotVerified) {
     Fixture f;
     f.Answer(200, R"({"verification_status": "FAILURE"})");
     EXPECT_FALSE(f.extras->VerifyWebhook(SomeHeaders(), R"({"id":"WH-1"})", "WEBHOOKID1"));
+}
+
+TEST(PayPalClientTest, AWebhookCheckSaysWhatItsLastTrySaidAfterOneNobodyAnswered) {
+    // Checking an event changes nothing at PayPal, so PayPal's answer about it
+    // is what counts, however the first try went.
+    Fixture malformed;
+    malformed.Answer(503, kPayPalDown);
+    malformed.Answer(400, R"({"name": "VALIDATION_ERROR", "message": "Invalid data."})");
+    EXPECT_THROW(
+        malformed.extras->VerifyWebhook(SomeHeaders(), R"({"id":"WH-1"})", "WEBHOOKID1"),
+        Payments::InvalidRequestException);
+
+    Fixture refusedKeys;
+    refusedKeys.AnswerConnectionLost();
+    refusedKeys.Answer(403, R"({"name": "NOT_AUTHORIZED", "message": "Not allowed."})");
+    EXPECT_THROW(
+        refusedKeys.extras->VerifyWebhook(SomeHeaders(), R"({"id":"WH-1"})", "WEBHOOKID1"),
+        Payments::AuthenticationException);
 }
 
 TEST(PayPalClientTest, AnEventWithAHeaderMissingIsNotEvenSent) {

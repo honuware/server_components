@@ -222,6 +222,108 @@ TEST(StripeClientTest, ALostConnectionIsANetworkErrorAfterTheRetries) {
     EXPECT_EQ(f.http->GetRequestCount(), 2u);
 }
 
+// ---- A try nobody answered, then one refused for another reason ------------
+
+constexpr const char* kStripeDown = R"({"error":{"type":"api_error","message":"Down for a moment"}})";
+constexpr const char* kStripeRateLimited =
+    R"({"error":{"type":"rate_limit_error","message":"Slow down"}})";
+
+TEST(StripeClientTest, ALostConnectionThenRateLimitedIsStillUnanswered) {
+    Fixture f;
+    f.http->QueueError("connection reset");
+    f.http->QueueResponse(429, kStripeRateLimited);
+    f.http->QueueResponse(429, kStripeRateLimited);
+    try {
+        f.client->CreatePayment("pm", 1, "USD", "k", "", "", FastRetries(2), false);
+        FAIL() << "expected the lost connection";
+    } catch (const Payments::NetworkException& e) {
+        EXPECT_TRUE(Contains(e.what(), "connection reset")) << e.what();
+    }
+    EXPECT_EQ(f.http->GetRequestCount(), 3u);
+}
+
+TEST(StripeClientTest, AServerErrorThenRateLimitedIsStillUnanswered) {
+    Fixture f;
+    f.http->QueueResponse(503, kStripeDown);
+    f.http->QueueResponse(429, kStripeRateLimited);
+    try {
+        f.client->CreatePayment("pm", 1, "USD", "k", "", "", FastRetries(1), false);
+        FAIL() << "expected the server error";
+    } catch (const Payments::ServerException& e) {
+        EXPECT_EQ(e.GetDetail(), "Down for a moment");
+    }
+    EXPECT_EQ(f.http->GetRequestCount(), 2u);
+}
+
+TEST(StripeClientTest, ALostConnectionThenRefusedKeysOrRequestIsStillUnanswered) {
+    // 409: the first try is still running at Stripe under the same key.
+    for (int statusCode : {401, 409}) {
+        Fixture f;
+        f.http->QueueError("connection reset");
+        f.http->QueueResponse(statusCode,
+            R"({"error":{"type":"invalid_request_error","message":"no"}})");
+        EXPECT_THROW(
+            f.client->CreatePayment("pm", 1, "USD", "k", "", "", FastRetries(3), false),
+            Payments::NetworkException) << statusCode;
+        EXPECT_EQ(f.http->GetRequestCount(), 2u) << statusCode;
+    }
+}
+
+TEST(StripeClientTest, ADeclineOrSuccessSettlesATryNobodyAnswered) {
+    Fixture declined;
+    declined.http->QueueResponse(503, kStripeDown);
+    declined.http->QueueResponse(402, kDeclinedBody);
+    EXPECT_THROW(
+        declined.client->CreatePayment("pm", 1, "USD", "k", "", "", FastRetries(3), false),
+        Payments::PaymentDeclinedException);
+
+    Fixture paid;
+    paid.http->QueueError("connection reset");
+    paid.http->QueueResponse(200, kSucceededIntent);
+    EXPECT_EQ(
+        paid.client->CreatePayment("pm", 2500, "USD", "k", "", "", FastRetries(3), false).paymentId,
+        "pi_123");
+}
+
+TEST(StripeClientTest, AChargeWhoseAnswerCannotBeReadIsUnanswered) {
+    const auto charge = [](Fixture& f, int maxRetries) {
+        return f.client->CreatePayment(
+            "pm", 2500, "USD", "k", "", "", FastRetries(maxRetries), false);
+    };
+    // A page from something in between, a success cut short, and no body at all.
+    for (const char* body : {"<html>oops", R"({"id": "pi_1)", "", "null"}) {
+        Fixture once;
+        once.http->QueueResponse(200, body);
+        EXPECT_THROW(charge(once, 0), Payments::ServerException) << body;
+
+        Fixture lostFirst;
+        lostFirst.http->QueueError("connection reset");
+        lostFirst.http->QueueResponse(200, body);
+        EXPECT_THROW(charge(lostFirst, 1), Payments::ServerException) << body;
+
+        Fixture rateLimitedAfter;
+        rateLimitedAfter.http->QueueResponse(200, body);
+        rateLimitedAfter.http->QueueResponse(429, kStripeRateLimited);
+        EXPECT_THROW(charge(rateLimitedAfter, 1), Payments::ServerException) << body;
+
+        Fixture paidAfter;
+        paidAfter.http->QueueResponse(200, body);
+        paidAfter.http->QueueResponse(200, kSucceededIntent);
+        EXPECT_EQ(charge(paidAfter, 1).paymentId, "pi_123") << body;
+        ASSERT_EQ(paidAfter.http->GetRequestCount(), 2u) << body;
+        EXPECT_EQ(paidAfter.http->GetRequests()[1].headers.at("Idempotency-Key"), "k") << body;
+    }
+}
+
+TEST(StripeClientTest, ARefundNobodyAnsweredThenRateLimitedIsStillUnanswered) {
+    Fixture f;
+    f.http->QueueResponse(503, kStripeDown);
+    f.http->QueueResponse(429, kStripeRateLimited);
+    EXPECT_THROW(
+        f.client->RefundPayment("pi_1", 100, "USD", "k", "", FastRetries(1)),
+        Payments::ServerException);
+}
+
 // ---- Customers -----------------------------------------------------------
 
 TEST(StripeClientTest, CreateCustomerSendsEmailAndFullName) {

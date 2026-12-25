@@ -55,12 +55,20 @@ std::string IdOf(const Json::Value& json, std::string_view key) {
     return child->ToSimpleString();
 }
 
-Json::Value ParseBody(const std::string& body) {
+// What Stripe answered. An answer that isn't a JSON object reads as an empty one,
+// except a success to a request that changes something: whether it was done is
+// then unknown, so it counts as a try nobody answered.
+Json::Value ParseAnswer(const Http::HttpResponse& response, bool changesSomething) {
     try {
-        return Json::Value::FromText(body);
+        Json::Value body = Json::Value::FromText(response.body);
+        if (body.HasChildren()) return body;
     } catch (const std::exception&) {
-        return Json::Value(Json::JsonObject{});
+        // Not JSON: handled below, like JSON that isn't an object.
     }
+    if (changesSomething && response.statusCode < 400) {
+        throw Payments::ServerException("invalid_response", "Stripe's answer could not be read.");
+    }
+    return Json::Value(Json::JsonObject{});
 }
 
 std::string Upper(std::string text) {
@@ -443,12 +451,15 @@ private:
         return request;
     }
 
-    // One request, retried on a rate limit, a Stripe 5xx or a lost connection
-    // as the policy allows. The same Idempotency-Key goes with every attempt,
-    // so a request Stripe did receive is never run twice.
+    // One request, retried on a rate limit, a Stripe 5xx, a lost connection or
+    // an unreadable answer (ParseAnswer) as the policy allows. The same
+    // Idempotency-Key goes with every attempt, so a request Stripe did receive is
+    // never run twice. An attempt nobody answered is what the caller hears of,
+    // unless a later one settles it.
     Json::Value Send(
         const std::string& method, const std::string& path, const FormBody& form,
         const std::string& idempotencyKey, const Payments::RetryPolicy& retryPolicy) {
+        Payments::UnansweredAttempt unanswered(/*changesSomething=*/method != "GET");
         int attempt = 0;
         while (true) {
             try {
@@ -458,17 +469,23 @@ private:
                 } catch (const std::exception& e) {
                     throw Payments::NetworkException(e.what());
                 }
-                Json::Value body = ParseBody(response.body);
+                Json::Value body = ParseAnswer(response, unanswered.ChangesSomething());
                 if (response.statusCode >= 400) {
                     ThrowStripeError(response.statusCode, body);
                 }
                 return body;
             } catch (const Payments::NetworkException&) {
-                if (attempt >= retryPolicy.maxRetries) throw;
-            } catch (const Payments::RateLimitException&) {
+                unanswered.Remember();
                 if (attempt >= retryPolicy.maxRetries) throw;
             } catch (const Payments::ServerException&) {
+                unanswered.Remember();
                 if (attempt >= retryPolicy.maxRetries) throw;
+            } catch (const Payments::RateLimitException&) {
+                if (attempt >= retryPolicy.maxRetries) unanswered.Throw();
+            } catch (const Payments::InvalidRequestException&) {
+                unanswered.Throw();
+            } catch (const Payments::AuthenticationException&) {
+                unanswered.Throw();
             }
             std::this_thread::sleep_for(Payments::BackoffDelay(attempt, retryPolicy));
             ++attempt;

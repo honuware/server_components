@@ -60,12 +60,21 @@ const Json::Value* First(const Json::Value& json, std::string_view key) {
     return &array->GetArray().front();
 }
 
-Json::Value ParseBody(const std::string& body) {
+// What PayPal answered. An answer that isn't a JSON object reads as an empty one,
+// except a success to a request that changes something: whether it was done is
+// then unknown, so it counts as a try nobody answered. A 204 (a deleted
+// card) has no body to read.
+Json::Value ParseAnswer(const Http::HttpResponse& response, bool changesSomething) {
     try {
-        return Json::Value::FromText(body);
+        Json::Value body = Json::Value::FromText(response.body);
+        if (body.HasChildren()) return body;
     } catch (const std::exception&) {
-        return Json::Value(Json::JsonObject{});
+        // Not JSON: handled below, like JSON that isn't an object.
     }
+    if (changesSomething && response.statusCode < 400 && response.statusCode != 204) {
+        throw Payments::ServerException("invalid_response", "PayPal's answer could not be read.");
+    }
+    return Json::Value(Json::JsonObject{});
 }
 
 std::string Upper(std::string text) {
@@ -449,9 +458,11 @@ public:
         if (at == std::string::npos) return false;
         body.replace(at, placeholder.size(), std::string(rawBody));
 
+        // A POST, but it only asks: PayPal's last answer about the event counts,
+        // whatever became of the tries before it.
         Json::Value answer = SendBody(
             "POST", "/v1/notifications/verify-webhook-signature", body, "",
-            Payments::RetryPolicy::Default());
+            Payments::RetryPolicy::Default(), /*changesSomething=*/false);
         return StringOf(answer, "verification_status") == "SUCCESS";
     }
 
@@ -600,13 +611,15 @@ private:
     Json::Value Post(
         const std::string& path, const Json::Value& body, const std::string& idempotencyKey,
         const Payments::RetryPolicy& retryPolicy) {
-        return SendBody("POST", path, body.ToString(), idempotencyKey, retryPolicy);
+        return SendBody(
+            "POST", path, body.ToString(), idempotencyKey, retryPolicy, /*changesSomething=*/true);
     }
 
     Json::Value Send(
         const std::string& method, const std::string& path, const std::string& body,
         const std::string& idempotencyKey, const Payments::RetryPolicy& retryPolicy) {
-        return SendBody(method, path, body, idempotencyKey, retryPolicy);
+        return SendBody(
+            method, path, body, idempotencyKey, retryPolicy, /*changesSomething=*/method != "GET");
     }
 
     // One OAuth request for a token. Always goes to PayPal.
@@ -622,7 +635,8 @@ private:
             {"Content-Type", "application/x-www-form-urlencoded"},
             {"Accept", "application/json"},
         };
-        return Execute(request, retryPolicy);
+        Payments::UnansweredAttempt unanswered(/*changesSomething=*/false);
+        return Execute(request, retryPolicy, unanswered);
     }
 
     // The cached access token, or a new one when it is missing or about to run
@@ -663,13 +677,24 @@ private:
         if (token_ == refused) token_.clear();
     }
 
+    // `changesSomething`: whether the request can change anything at PayPal, so
+    // that a try nobody answered matters (Payments::UnansweredAttempt).
     Json::Value SendBody(
         const std::string& method, const std::string& path, const std::string& body,
-        const std::string& idempotencyKey, const Payments::RetryPolicy& retryPolicy) {
+        const std::string& idempotencyKey, const Payments::RetryPolicy& retryPolicy,
+        bool changesSomething) {
+        Payments::UnansweredAttempt unanswered(changesSomething);
         bool retriedWithFreshToken = false;
         while (true) {
             bool wasCached = false;
-            const std::string token = AccessToken(&wasCached);
+            std::string token;
+            try {
+                token = AccessToken(&wasCached);
+            } catch (const std::exception&) {
+                // No new token to try again with: an attempt sent with the old
+                // one may still have gone through.
+                unanswered.Throw();
+            }
 
             Http::HttpRequest request;
             request.url = baseUrl_ + path;
@@ -690,21 +715,26 @@ private:
                 }
             }
             try {
-                return Execute(request, retryPolicy);
+                return Execute(request, retryPolicy, unanswered);
             } catch (const Payments::AuthenticationException&) {
                 // A cached token PayPal no longer accepts (revoked, or the
                 // clock drifted): get a new one and try once more.
-                if (!wasCached || retriedWithFreshToken) throw;
+                if (!wasCached || retriedWithFreshToken) unanswered.Throw();
                 retriedWithFreshToken = true;
                 ForgetToken(token);
             }
         }
     }
 
-    // One request, retried on a rate limit, a PayPal 5xx or a lost connection
-    // as the policy allows. The same PayPal-Request-Id goes with every attempt,
-    // so a request PayPal did receive is never run twice.
-    Json::Value Execute(const Http::HttpRequest& request, const Payments::RetryPolicy& retryPolicy) {
+    // One request, retried on a rate limit, a PayPal 5xx, a lost connection or
+    // an unreadable answer (ParseAnswer) as the policy allows. The same
+    // PayPal-Request-Id goes with every attempt, so a request PayPal did receive
+    // is never run twice. An attempt nobody answered is what the caller hears of,
+    // unless a later one settles it. A refused token is left to SendBody, which
+    // may try again with a new one.
+    Json::Value Execute(
+        const Http::HttpRequest& request, const Payments::RetryPolicy& retryPolicy,
+        Payments::UnansweredAttempt& unanswered) {
         int attempt = 0;
         while (true) {
             try {
@@ -714,17 +744,21 @@ private:
                 } catch (const std::exception& e) {
                     throw Payments::NetworkException(e.what());
                 }
-                Json::Value body = ParseBody(response.body);
+                Json::Value body = ParseAnswer(response, unanswered.ChangesSomething());
                 if (response.statusCode >= 400) {
                     ThrowPayPalError(response.statusCode, body);
                 }
                 return body;
             } catch (const Payments::NetworkException&) {
-                if (attempt >= retryPolicy.maxRetries) throw;
-            } catch (const Payments::RateLimitException&) {
+                unanswered.Remember();
                 if (attempt >= retryPolicy.maxRetries) throw;
             } catch (const Payments::ServerException&) {
+                unanswered.Remember();
                 if (attempt >= retryPolicy.maxRetries) throw;
+            } catch (const Payments::RateLimitException&) {
+                if (attempt >= retryPolicy.maxRetries) unanswered.Throw();
+            } catch (const Payments::InvalidRequestException&) {
+                unanswered.Throw();
             }
             std::this_thread::sleep_for(Payments::BackoffDelay(attempt, retryPolicy));
             ++attempt;
