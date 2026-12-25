@@ -117,6 +117,15 @@ std::u32string LowerCase(std::u32string text) {
     return text;
 }
 
+// For looking for a name whatever its case. Greek writes a small sigma another way
+// at the end of a word (U+03C2), and both ways have the one capital, so they count
+// as the same letter.
+std::u32string ForFindingANameIn(std::string_view text) {
+    std::u32string points = LowerCase(CodePoints(text));
+    std::replace(points.begin(), points.end(), char32_t{0x3C2}, char32_t{0x3C3});
+    return points;
+}
+
 // The password as the common list writes it. Everything on the list is ASCII, so
 // a password with anything else in it isn't there: "" then, which isn't either.
 std::string ForTheCommonList(const std::u32string& lowerCasePassword) {
@@ -232,7 +241,7 @@ std::optional<PasswordProblem> PasswordPolicy::Check(
 
 std::optional<PasswordProblem> PasswordPolicy::CheckName(
     std::string_view password, const PersonInfo& person) {
-    const std::u32string lowerCasePassword = LowerCase(CodePoints(password));
+    const std::u32string toSearch = ForFindingANameIn(password);
     // Without the spaces around it, as an account keeps it.
     const std::string email = TableHelpers::NormalizePersonEmail(person.email);
     const std::string firstName = StringTrim(person.firstName);
@@ -242,9 +251,9 @@ std::optional<PasswordProblem> PasswordPolicy::CheckName(
              std::string_view(email).substr(0, email.find('@')),
              std::string_view(firstName),
              std::string_view(lastName) }) {
-        const std::u32string name = LowerCase(CodePoints(part));
+        const std::u32string name = ForFindingANameIn(part);
         if (name.size() >= kShortestNameThatCounts
-            && lowerCasePassword.find(name) != std::u32string::npos) {
+            && toSearch.find(name) != std::u32string::npos) {
             return PasswordProblem{
                 std::string(kPasswordContainsName),
                 "Don't use your name or email address in your password." };

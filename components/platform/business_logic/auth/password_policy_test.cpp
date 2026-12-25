@@ -227,6 +227,20 @@ TEST(PasswordPolicyTest, EveryAlphabetsOwnCapitalsAreCapitals) {
                       { "", Utf8(U"\u0386\u03BD\u03BD\u03B1"), "" }), "contains_name");
 }
 
+// Nikos: in capitals, and in small letters with the sigma that ends a word.
+TEST(PasswordPolicyTest, AGreekNameEndingInSigmaIsFoundInCapitalsAndInSmallLetters) {
+    const std::string capitals = Utf8(U"\u039D\u038A\u039A\u039F\u03A3");
+    const std::string small = Utf8(U"\u03BD\u03AF\u03BA\u03BF\u03C2");
+    EXPECT_EQ(CodeFor(PasswordRules(), "violet " + capitals + " harbour", { "", small, "" }),
+              "contains_name");
+    EXPECT_EQ(CodeFor(PasswordRules(), "violet " + small + " harbour", { "", capitals, "" }),
+              "contains_name");
+    PasswordRules mix;
+    mix.requireMix = true;
+    EXPECT_EQ(CodeFor(mix, small + " harbour 777"), "needs_mix")
+        << "a small sigma is no capital, wherever it is";
+}
+
 TEST(PasswordPolicyTest, AMixIsAskedForOnlyWhenTheStudioWantsOne) {
     PasswordRules rules;
     EXPECT_EQ(CodeFor(rules, "violetharbourkettle"), "");
