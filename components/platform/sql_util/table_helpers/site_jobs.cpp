@@ -117,9 +117,9 @@ std::optional<SiteJobRow> SiteJobs::Claim(
         " AND NOT EXISTS (SELECT 1 FROM site_jobs other"
         "   WHERE other.site_key = job.site_key AND other.id <> job.id"
         "   AND (other.status = 'running'"
-        "     OR (other.id < job.id AND other.status = 'queued')"
-        "     OR (other.id < job.id AND other.status = 'waiting' AND NOT ("
-        "       other.kind = 'add_domain' AND job.kind IN ('suspend_site', 'resume_site')))))"
+        "     OR (other.id < job.id AND other.status IN ('queued', 'waiting') AND NOT ("
+        "       other.kind IN ('add_domain', 'remove_domain')"
+        "       AND job.kind IN ('suspend_site', 'resume_site')))))"
         " ORDER BY job.next_run_us NULLS FIRST, job.id LIMIT 1) RETURNING *",
         StringFromInt(nowUs), StringFromInt(leaseUntilUs));
     return rows.empty() ? std::nullopt : std::optional(RowFromKeyValueTable(rows.front()));

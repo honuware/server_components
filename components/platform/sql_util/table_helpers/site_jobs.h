@@ -65,8 +65,8 @@ public:
     // out is due: its worker is gone.
     //
     // One site's jobs run in the order they were asked for, and never two at once.
-    // One exception: suspending or resuming a site doesn't wait behind a domain
-    // that waits for its DNS, which can take a month.
+    // One exception: suspending or resuming a site doesn't wait behind its domains'
+    // jobs. One can wait a month for DNS, with the others queued behind it.
     std::optional<SiteJobRow> Claim(
         Transaction& transaction, int64_t nowUs, int64_t leaseUntilUs);
 

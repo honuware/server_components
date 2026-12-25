@@ -137,7 +137,6 @@ private:
     std::string RoutingEndpoint();
     // When this step began to wait, noted in job.progress the first time.
     int64_t WaitingSinceUs(Job& job);
-    // For a client's DNS, or a certificate that depends on it.
     // Later, after `firstWaitUs` for the first hour and hourly after it. Throws
     // CannotSucceed once the job has waited as long as config allows.
     StepResult WaitForDns(Job& job, int64_t firstWaitUs, const std::string& detail,

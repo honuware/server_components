@@ -152,17 +152,23 @@ TEST(SiteJobsTableTest, OneSitesJobsRunInOrder) {
         jobs.Finish(first, "waiting", 1000);
         EXPECT_EQ(jobs.Claim(55), 0) << "one domain at a time";
 
-        // Suspending doesn't wait behind a client's DNS, but never runs beside it.
+        // Suspending doesn't wait behind a client's DNS, nor behind what that holds up.
+        const int64_t remove = jobs.Add("remove_domain", "acme", 0);
         const int64_t suspend = jobs.Add("suspend_site", "acme", 0);
-        EXPECT_EQ(jobs.Claim(55), 0) << "the second domain is queued before it";
-        EXPECT_EQ(jobs.Get(second).status, "queued");
-        SiteJobRow cancelled = jobs.Get(second);
-        cancelled.status = "cancelled";
-        jobs.table.Save(jobs.transaction, cancelled);
+        const int64_t resume = jobs.Add("resume_site", "acme", 0);
         EXPECT_EQ(jobs.Claim(55), suspend);
+        EXPECT_EQ(jobs.Get(second).status, "queued");
+        EXPECT_EQ(jobs.Claim(55), 0) << "resuming waits for it, and nothing runs beside it";
         EXPECT_EQ(jobs.Claim(1000), suspend) << "its own lease ran out; the domain still waits";
         jobs.Finish(suspend, "done");
+        EXPECT_EQ(jobs.Claim(1000), resume);
+        jobs.Finish(resume, "done");
         EXPECT_EQ(jobs.Claim(1000), first);
+        jobs.Finish(first, "done");
+        EXPECT_EQ(jobs.Claim(1000), second);
+        EXPECT_EQ(jobs.Claim(1005), 0);
+        jobs.Finish(second, "done");
+        EXPECT_EQ(jobs.Claim(1005), remove);
     });
 }
 
