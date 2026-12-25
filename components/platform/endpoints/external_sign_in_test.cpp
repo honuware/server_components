@@ -483,6 +483,43 @@ TEST(ExternalSignInEndpointTest, StartIsRefusedForAStudioThatIsNotServed) {
     });
 }
 
+// The shared address's own record is kept, but the studio's has to be looked up.
+TEST(ExternalSignInEndpointTest, AStudioThatCannotBeLookedUpRightNowAnswers503) {
+    class Provider : public TransactionProvider {
+    public:
+        explicit Provider(Transaction& transaction) : transaction_(transaction) {}
+        void RunInTransaction(DatabaseFunc databaseFunc) override {
+            if (down) throw std::runtime_error("connection refused");
+            databaseFunc(transaction_);
+        }
+        bool down = false;
+    private:
+        Transaction& transaction_;
+    };
+    WithFixture("ExternalStudioLookupOutage", [](Fixture& f) {
+        f.UseTwoSites();
+        auto control = std::make_shared<Provider>(f.transaction);
+        auto resolver = std::make_shared<Tenancy::ControlDbTenantResolver>(
+            control, f.testDb.GetDatabaseHelper());
+        f.helper.GetWebApp().SetTenantResolver(resolver, Tenancy::TenancyMode::Control);
+        const std::string start = "?provider=google&site=" + std::string(kStudioSite) +
+            "&binding=" + f.Bind(kStudioSite);
+        const auto send = [&](const std::string& route, const std::string& query) {
+            return f.Send(crow::HTTPMethod::Get, "/api/external_sign_in/" + route, query, "",
+                kPlatformSite);
+        };
+        ASSERT_EQ(send("start", start).code, 302);  // which leaves a state cookie
+
+        resolver->Invalidate(kStudioSite);
+        control->down = true;
+        for (const crow::response& resp :
+                {send("start", start), send("return", "?code=abc&state=def")}) {
+            EXPECT_EQ(resp.code, 503) << resp.body;
+            EXPECT_THAT(resp.body, HasSubstr("temporarily unavailable"));
+        }
+    });
+}
+
 TEST(ExternalSignInEndpointTest, ReturnWithNoStateCookieIsRefusedAndSendsNoOneAnywhere) {
     WithFixture("ExternalReturnNoCookie", [](Fixture& f) {
         crow::response resp = f.Send(crow::HTTPMethod::Get, "/api/external_sign_in/return",

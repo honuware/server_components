@@ -143,6 +143,11 @@ std::string ProviderDetail(const std::string& provider) {
 
 // ---- routes ---------------------------------------------------------------
 
+crow::response TemporarilyUnavailable(const std::exception& e) {
+    return ErrorResponse::ServiceUnavailable(
+        "Sign-in is temporarily unavailable. Please try again in a minute.", e.what());
+}
+
 template <typename Handler>
 void RunHandler(WebApp* webApp, const crow::request& req, crow::response& resp, Handler handler) {
     try {
@@ -151,8 +156,10 @@ void RunHandler(WebApp* webApp, const crow::request& req, crow::response& resp, 
         handler(endpointAuthHelper);
     }
     catch (const pqxx::failure& e) {
-        resp = ErrorResponse::ServiceUnavailable(
-            "Sign-in is temporarily unavailable. Please try again in a minute.", e.what());
+        resp = TemporarilyUnavailable(e);
+    }
+    catch (const Tenancy::TenantLookupUnavailable& e) {
+        resp = TemporarilyUnavailable(e);
     }
     catch (const std::exception& e) {
         resp = ErrorResponse::InternalError(e.what());
