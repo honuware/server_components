@@ -30,16 +30,25 @@ const RouteCensus::PublicRouteRegistrar g_videoPublicRoutes({
     { "GET", "/api/video_library_suggestions", "Choices for a filter, from what a visitor may watch." },
     { "GET", "/api/video_library_continue", "What the caller started: nothing for a visitor." },
     { "GET", "/api/video_library_next", "The next video under a tag: 404 unless the caller may watch." },
+    { "GET", "/api/video_transcript", "What a video says: 404 unless the caller may watch it." },
+    { "GET", "/api/video_transcript_search", "Finds what is said, in the videos a visitor may watch." },
 });
 
 // A private video of the owner's. Written without the video tests' helpers,
 // which need a TestDatabaseUtil the census doesn't hand out.
-RouteCensus::OwnedRequest PrivateVideo(RouteCensus::OwnedRowContext& context) {
-    const std::string id = context.transaction.RunSqlStatementReturningOneValue(
+std::string AddPrivateVideo(RouteCensus::OwnedRowContext& context) {
+    return context.transaction.RunSqlStatementReturningOneValue(
         "INSERT INTO videos (title, owner_person_id, status, visibility) "
         "VALUES ('Census video', $1::bigint, 'ready', 'private') RETURNING id",
         std::to_string(context.ownerPersonId));
-    return { "/api/video/" + id };
+}
+
+RouteCensus::OwnedRequest PrivateVideo(RouteCensus::OwnedRowContext& context) {
+    return { "/api/video/" + AddPrivateVideo(context) };
+}
+
+RouteCensus::OwnedRequest PrivateVideosTranscript(RouteCensus::OwnedRowContext& context) {
+    return { "/api/video_transcript?video_id=" + AddPrivateVideo(context) };
 }
 
 const char* const kManagers =
@@ -93,6 +102,11 @@ const RouteCensus::MatrixRowRegistrar g_videoMatrixRows({
     Row("GET", "/api/video_instructor_choices", kAdminAccess, kManagers),
     Row("GET", "/api/video_tag_videos/<int>", kAdminAccess, kManagersAndInstructors),
     Row("POST", "/api/video_tag_order_save", kAdminAccess, kManagersAndInstructors),
+    Row("POST", "/api/video_transcript_save", kAdminAccess, kManagersAndInstructors),
+    OwnedRow("GET", "/api/video_transcript", kPublicAccess, Answer::NotFound,
+        &PrivateVideosTranscript),
+    Row("GET", "/api/video_transcript_search", kPublicAccess, kWhatTheyMayWatch),
+    Row("GET", "/api/video_search_totals", kAdminAccess, kManagers),
     Row("POST", "/api/video_poster/<int>/<string>", kAdminAccess, kManagersAndInstructors),
 });
 
@@ -118,7 +132,7 @@ TEST(VideoRouteCensusRowsTest, EveryRowIsARegisteredRoute) {
                 EXPECT_EQ(served.count(row.method + " " + row.rule), 1u) << row.method << " " << row.rule;
             }
         }
-        EXPECT_EQ(rows, 41);
+        EXPECT_EQ(rows, 45);
     });
     Auth::ServerConfig::Shutdown();
 }

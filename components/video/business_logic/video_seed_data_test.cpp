@@ -160,6 +160,21 @@ TEST(VideoSeedDataTest, ShareLinksAreKeptOutOfTheAdminTables) {
     });
 }
 
+// The words of a video only some may watch, and what people searched for: neither
+// may be read through the generic CRUD endpoints, which don't ask who may watch.
+TEST(VideoSeedDataTest, TranscriptsAndSearchTotalsAreKeptOutOfTheAdminTables) {
+    TestDatabaseUtil testDb;
+    testDb.RunInTransaction("VideoTranscriptsHidden", [&](Transaction& transaction) {
+        PopulateVideoSeedData(transaction);
+        PopulateVideoAdminMetadata(transaction);
+        for (const char* list : { "admin_top_level_tables", "admin_nested_tables", "allowed_tables" }) {
+            EXPECT_EQ(transaction.RunSqlStatementReturningOneValue(
+                std::string("SELECT count(*) FROM ") + list + " WHERE name IN "
+                "('video_transcript_lines', 'video_search_totals')"), "0") << list;
+        }
+    });
+}
+
 // An app that uses honuware without video gets none of these rows.
 TEST(VideoSeedDataTest, TheFrameworksSeedHasNoVideo) {
     TestDatabaseUtil testDb;

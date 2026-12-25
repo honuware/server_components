@@ -13,6 +13,7 @@
 #include "db_schema/video_share_links.h"
 #include "db_schema/video_sources.h"
 #include "db_schema/video_templates.h"
+#include "db_schema/video_transcripts.h"
 #include "sql_util/database_access/database_metadata.h"
 #include "sql_util/database_access/db_and_table_operations.h"
 #include "sql_util/schema/database_info.h"
@@ -108,6 +109,15 @@ std::vector<Migration> BuildVideoMigrations() {
                         "WHERE added_at IS NULL AND status = 'ready'");
                 }
                 DbSchema::CreateVideoLibraryIndexes(transaction);
+            },
+        },
+        // What is said in each video, and the searches of it that found nothing.
+        Migration{
+            NamespacedMigrationId(kVideoMigrationNamespace, "0005_video_transcripts"),
+            [](Transaction& transaction) {
+                CreateMissingTables(transaction, {
+                    DbSchema::kVideoTranscriptLinesTable, DbSchema::kVideoSearchTotalsTable });
+                DbSchema::CreateVideoTranscriptIndexes(transaction);
             },
         },
     };

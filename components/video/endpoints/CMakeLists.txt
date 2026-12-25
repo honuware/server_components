@@ -18,6 +18,8 @@ target_sources(honuware_video
     video_saved.cpp
     video_templates.h
     video_templates.cpp
+    video_transcripts.h
+    video_transcripts.cpp
     watch_videos.h
     watch_videos.cpp
 )
@@ -34,6 +36,7 @@ target_sources(${HONUWARE_VIDEO_TESTS_TARGET}
     video_saved_test.cpp
     video_tag_test.cpp
     video_templates_test.cpp
+    video_transcripts_test.cpp
     video_route_census_rows_test.cpp
     watch_videos_test.cpp
     video_endpoint_test_support.h

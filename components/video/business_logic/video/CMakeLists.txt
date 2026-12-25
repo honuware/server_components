@@ -16,6 +16,10 @@ target_sources(honuware_video
     template_design.cpp
     text_rules.h
     text_rules.cpp
+    transcript_search.h
+    transcript_search.cpp
+    transcript_service.h
+    transcript_service.cpp
     video_access_policy.h
     video_access_policy.cpp
     video_details.h
@@ -47,6 +51,8 @@ target_sources(${HONUWARE_VIDEO_TESTS_TARGET}
     share_link_service_test.cpp
     template_design_test.cpp
     text_rules_test.cpp
+    transcript_search_test.cpp
+    transcript_service_test.cpp
     video_access_policy_test.cpp
     video_details_test.cpp
     video_key_value_table_test.cpp

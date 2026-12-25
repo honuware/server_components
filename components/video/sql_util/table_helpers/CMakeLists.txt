@@ -10,6 +10,8 @@ target_sources(honuware_video
     video_instructors.cpp
     video_saves.h
     video_saves.cpp
+    video_search_totals.h
+    video_search_totals.cpp
     video_share_links.h
     video_share_links.cpp
     video_sources.h
@@ -18,6 +20,8 @@ target_sources(honuware_video
     video_tags.cpp
     video_templates.h
     video_templates.cpp
+    video_transcripts.h
+    video_transcripts.cpp
     video_watches.h
     video_watches.cpp
     videos.h
@@ -31,10 +35,12 @@ target_sources(${HONUWARE_VIDEO_TESTS_TARGET}
     video_chapters_test.cpp
     video_instructors_test.cpp
     video_saves_test.cpp
+    video_search_totals_test.cpp
     video_share_links_test.cpp
     video_sources_test.cpp
     video_tags_test.cpp
     video_templates_test.cpp
+    video_transcripts_test.cpp
     video_watches_test.cpp
     videos_test.cpp
     video_table_test_support.h

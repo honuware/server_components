@@ -1,0 +1,41 @@
+{
+    "items": [
+        {
+            "video": {
+                "id": 7,
+                "title": "Handstand basics",
+                "description": "",
+                "duration_ms": null,
+                "poster_photo_id": null,
+                "visibility": "public",
+                "instructors": [],
+                "category": null,
+                "tags": [],
+                "added_at": 1798106400000000
+            },
+            "language": "en",
+            "start_ms": 5200,
+            "end_ms": 9100,
+            "text": "Today is all about the hollow body."
+        },
+        {
+            "video": {
+                "id": 7,
+                "title": "Handstand basics",
+                "description": "",
+                "duration_ms": null,
+                "poster_photo_id": null,
+                "visibility": "public",
+                "instructors": [],
+                "category": null,
+                "tags": [],
+                "added_at": 1798106400000000
+            },
+            "language": "en",
+            "start_ms": 65000,
+            "end_ms": 68250,
+            "text": "Squeeze, and keep that body hollow: Adho Mukha Vṛkṣāsana."
+        }
+    ],
+    "total": 2
+}

@@ -564,9 +564,8 @@ consumers built so far). Each step names the seam it plugs into:
 ## Video
 
 `honuware_video` is a video catalog: YouTube links and video files, who can watch
-each one, links that share one, chapters, and the templates a site's videos are
-edited with. It sits one layer above `honuware_platform`
-and is **opt-in**: the framework never mentions it, and an app gets each part only
+each one, links that share one, chapters, transcripts, and the templates a site's
+videos are edited with. It sits one layer above `honuware_platform` and is **opt-in**: the framework never mentions it, and an app gets each part only
 by asking for it. To use it:
 
 1. **Link** `honuware_video`, and `honuware_video_tests` into your test program.
@@ -586,7 +585,9 @@ by asking for it. To use it:
    and `endpoints/video_templates.h`; those for finding videos (the filter stack,
    categories and tags, and what each person watched and saved) in
    `endpoints/video_library.h`, `endpoints/manage_video_library.h` and
-   `endpoints/video_saved.h`.
+   `endpoints/video_saved.h`; and those for what is said in the videos, a
+   transcript for each and a search across them, in `endpoints/video_transcripts.h`,
+   with an example of each shape in `endpoints/example_files/`.
 6. **Permissions, if roles aren't the whole story.** A video can be open to the
    holders of a permission. By default those are the permissions of the person's
    roles. An app that grants some another way, a paid membership for example,
@@ -597,7 +598,8 @@ by asking for it. To use it:
 8. **Closing the watch routes, if the site can hide its videos.** Hiding a page
    doesn't stop a direct request. Register a `Video::WatchRoutesGate`
    (`business_logic/video/watch_routes_gate.h`) with `SetService`. While it says
-   closed, `/api/videos`, `/api/video/<id>` and `/api/video_by_share` answer 404 to
+   closed, `/api/videos`, `/api/video/<id>`, `/api/video_by_share`,
+   `/api/video_transcript` and `/api/video_transcript_search` answer 404 to
    everyone, and managing videos still works. It doesn't cover posters (step 7's
    rule does) or live sessions.
 9. **Instructors, if videos have them.** Who can be named as a video's
@@ -609,7 +611,8 @@ by asking for it. To use it:
 10. **The studio's time zone and how long a video is new.** Date groups and
    **New Videos** ask a `Video::VideoLibrarySettingsSource`
    (`business_logic/video/video_library_settings.h`). Without one it's UTC and
-   five days.
+   five days. The limits of a transcript search are its as well: 20 lines, 100
+   characters, and searches that found nothing counted for 90 days.
 
 Things to know:
 
@@ -622,6 +625,12 @@ Things to know:
 - What someone watched and saved is theirs alone: no route takes a person's ID,
   and `video_watches`, `video_saves` and `video_saved_views` aren't registered
   for the admin tables. Keep it so.
+- A transcript holds the words of videos not everyone may watch, so
+  `video_transcript_lines` isn't registered for the admin tables either. Read it
+  through `GET /api/video_transcript`, or join it to `videos` under
+  `TableHelpers::VideoViewerCondition` as `Video::TranscriptSearch` does.
+- `video_search_totals` counts the searches that found nothing by their words and
+  the day. Never add who searched.
 - Every list, group, count and suggestion goes through
   `TableHelpers::VideoViewerCondition`, so nothing tells a caller about a video
   they may not watch. A new query over videos uses it too.

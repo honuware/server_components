@@ -18,6 +18,7 @@
 #include "db_schema/video_share_links.h"
 #include "db_schema/video_sources.h"
 #include "db_schema/video_templates.h"
+#include "db_schema/video_transcripts.h"
 #include "db_schema/videos.h"
 #include "sql_util/database_access/db_and_table_operations.h"
 
@@ -74,6 +75,8 @@ const std::vector<std::string_view>& VideoTableCreationOrder() {
         DbSchema::kVideoWatchesTable,
         DbSchema::kVideoSavesTable,
         DbSchema::kVideoSavedViewsTable,
+        DbSchema::kVideoTranscriptLinesTable,
+        DbSchema::kVideoSearchTotalsTable,
     };
     return tables;
 }
@@ -86,6 +89,7 @@ void CreateVideoTables(Transaction& transaction, DbSchema::DatabaseInfo database
     DbSchema::CreateVideoShareLinksIndexes(transaction);
     DbSchema::CreateVideoTemplatesIndexes(transaction);
     DbSchema::CreateVideoLibraryIndexes(transaction);
+    DbSchema::CreateVideoTranscriptIndexes(transaction);
 }
 
 void PopulateVideoSeedData(Transaction& transaction) {
