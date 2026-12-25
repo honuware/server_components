@@ -452,13 +452,20 @@ TEST(AddItemTest, SupportGivesNobodyARoleOrAnAccount) {
 
 TEST(AddItemTest, NobodyAddsAPersonWithSupportsAddress) {
     WithConsole("add_itemSupportAddress", [](ConsoleDeployment& server) {
-        server.SignInAdmin("one", "owner@example.com");
-        for (const char* route : {"add_item", "add_item_fetch_primary_key"}) {
-            const auto reply = server.Post("one", route,
-                R"({"table_name":"people","primary_key_column_name":"id","value":{"email":")" +
-                std::string(TableHelpers::kSupportPersonEmail) +
-                R"(","first_name":"N","last_name":"N","password_hash":"h"}})");
-            EXPECT_EQ(reply.code, 403) << route << " " << reply.body;
+        // Their permission grants them the table, so anyone else is theirs to add.
+        server.SignIn("one", "desk@example.com");
+        server.helper.GrantPermissionToPerson(server.clientTxn, server.person, "author_things");
+        server.helper.AddAdminTablePermission(server.clientTxn, DbSchema::kPeopleTable,
+            std::stoll(TableHelpers::Permissions(server.clientDatabase)
+                           .GetPermission(server.clientTxn, "author_things").at("id")));
+        for (const std::string route : {"add_item", "add_item_fetch_primary_key"}) {
+            const auto add = [&](const std::string& email) {
+                return server.Post("one", route,
+                    R"({"table_name":"people","primary_key_column_name":"id","value":{"email":")" +
+                    email + R"(","first_name":"N","last_name":"N","password_hash":"h"}})").code;
+            };
+            EXPECT_EQ(add(route + "@example.com"), 200) << route;
+            EXPECT_EQ(add(std::string(TableHelpers::kSupportPersonEmail)), 403) << route;
         }
         EXPECT_EQ(server.clientTxn.RunSqlStatementReturningOneValue(
             "SELECT COUNT(*) FROM people WHERE email LIKE 'platform-support@%'"), "0");
