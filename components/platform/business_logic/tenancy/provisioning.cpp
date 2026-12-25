@@ -156,6 +156,17 @@ void CheckDomainIsFree(Transaction& transaction, DatabaseHelper controlDatabaseH
     }
 }
 
+std::optional<std::string> PrimaryDomainOf(
+    Transaction& transaction, DatabaseHelper controlDatabaseHelper, int64_t tenantId) {
+    for (const TableHelpers::TenantDomainRow& row :
+         TableHelpers::TenantDomains(controlDatabaseHelper).ListByTenant(transaction, tenantId)) {
+        if (row.isPrimary) {
+            return row.domain;
+        }
+    }
+    return std::nullopt;
+}
+
 TableHelpers::TenantRow RowFromSpec(const TenantSpec& spec, std::string_view status) {
     TableHelpers::TenantRow row;
     row.siteKey = spec.siteKey;
@@ -217,16 +228,6 @@ ProvisionTenantResult ProvisionTenant(
         throw std::invalid_argument(
             "ProvisionTenant: '" + spec.databaseName + "' is the control database");
     }
-    Settings settings;
-    if (spec.firstDomain && spec.firstDomain->isPrimary) {
-        settings = AddressSettings(spec.firstDomain->domain);
-    }
-    settings.insert(settings.end(), spec.settings.begin(), spec.settings.end());
-    if (!settings.empty() && !spec.secretsAtRest) {
-        throw std::invalid_argument(
-            "ProvisionTenant: a site's settings can't be written without the at-rest key");
-    }
-
     std::optional<TableHelpers::TenantRow> own;
     controlProvider->RunInTransaction([&](Transaction& transaction) {
         own = FindOwnRow(transaction, controlDatabaseHelper, spec, force);
@@ -239,6 +240,23 @@ ProvisionTenantResult ProvisionTenant(
     });
     const bool unfinished = own && own->status == DbSchema::kTenantStatusProvisioning;
     const bool finished = own && !unfinished;
+    std::optional<std::string> primary;
+    if (spec.firstDomain && spec.firstDomain->isPrimary) {
+        primary = spec.firstDomain->domain;
+    } else if (finished) {
+        controlProvider->RunInTransaction([&](Transaction& transaction) {
+            primary = PrimaryDomainOf(transaction, controlDatabaseHelper, own->id);
+        });
+    }
+    Settings settings;
+    if (primary) {
+        settings = AddressSettings(*primary);
+    }
+    settings.insert(settings.end(), spec.settings.begin(), spec.settings.end());
+    if (!settings.empty() && !spec.secretsAtRest) {
+        throw std::invalid_argument(
+            "ProvisionTenant: a site's settings can't be written without the at-rest key");
+    }
     const bool databaseExists = DatabaseExists(noDatabaseHelper, spec.databaseName);
     if (databaseExists && !unfinished) {
         if (!force) {

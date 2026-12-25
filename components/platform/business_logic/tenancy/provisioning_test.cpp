@@ -380,6 +380,39 @@ TEST(ProvisioningTest, AForcedSetupThatCouldNotStartLeavesTheSitesDomainsAsTheyW
     EXPECT_EQ(deployment.Setting("website_address"), "www.acme.example");
 }
 
+// Visitors are sent to the primary it kept, so its cookies must be for that one.
+TEST(ProvisioningTest, ForceGivesTheNewDatabaseTheAddressOfThePrimaryTheSiteKept) {
+    Deployment deployment;
+    deployment.spec.firstDomain = ActivePrimaryDomain("acme.example");
+    deployment.Provision();
+    ScopedEnvironment::Set("HONUWARE_ALLOW_DESTRUCTIVE", "1");
+    const auto expectAddress = [&](const std::string& domain) {
+        EXPECT_EQ(deployment.Setting("website_address"), domain);
+        EXPECT_EQ(deployment.Setting("website_address_login"), "https://" + domain + "/");
+    };
+
+    deployment.spec.firstDomain.reset();
+    deployment.Provision(/*force=*/true);
+    expectAddress("acme.example");
+
+    deployment.spec.firstDomain = FirstDomain{};
+    deployment.spec.firstDomain->domain = "soon.acme.example";
+    deployment.Provision(/*force=*/true);
+    expectAddress("acme.example");
+
+    deployment.spec.firstDomain = ActivePrimaryDomain("new.acme.example");
+    deployment.Provision(/*force=*/true);
+    expectAddress("new.acme.example");
+
+    // Without the key it couldn't be written, so nothing is started.
+    deployment.spec.firstDomain.reset();
+    deployment.spec.secretsAtRest = nullptr;
+    const int seeded = deployment.seeded;
+    EXPECT_THROW(deployment.Provision(/*force=*/true), std::invalid_argument);
+    EXPECT_EQ(deployment.seeded, seeded);
+    EXPECT_EQ(deployment.Row()->status, "active");
+}
+
 TEST(ProvisioningTest, RefusesASetupThatIsRunningElsewhere) {
     Deployment deployment;
     DatabaseHelper other = MakeNoDatabaseHelper();

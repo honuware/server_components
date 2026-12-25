@@ -36,9 +36,11 @@ struct TenantSpec {
     std::optional<FirstDomain> firstDomain;
     // ProvisionTenant only: written into the new site's config_secrets after its
     // seed, over whatever the seed put there, in the order given. A primary first
-    // domain's address settings (as SetPrimaryDomain writes them) come before these.
+    // domain's address settings (as SetPrimaryDomain writes them) come before these,
+    // or those of the primary that a site remade with `force` already has.
     std::vector<std::pair<std::string, std::string>> settings;
-    // The at-rest key the settings are encrypted with. Needed with any of them.
+    // The at-rest key the settings are encrypted with. Needed with any of them,
+    // address settings included.
     Secrets::SecretsAtRestPtr secretsAtRest;
 };
 
