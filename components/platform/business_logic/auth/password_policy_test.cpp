@@ -241,6 +241,52 @@ TEST(PasswordPolicyTest, AGreekNameEndingInSigmaIsFoundInCapitalsAndInSmallLette
         << "a small sigma is no capital, wherever it is";
 }
 
+// The Turkish dotless i has the plain I for its capital, as the dotted one has
+// everywhere else.
+TEST(PasswordPolicyTest, ANameWithADotlessIIsFoundInCapitalsAndInSmallLetters) {
+    struct Name {
+        std::u32string_view typed;
+        std::u32string_view capitals;
+        std::u32string_view small;
+    };
+    for (const auto& [typed, capitals, small] : std::initializer_list<Name>{
+        { U"Y\u0131ld\u0131z", U"YILDIZ", U"y\u0131ld\u0131z" },
+        { U"Ayd\u0131n", U"AYDIN", U"ayd\u0131n" },
+        { U"I\u015F\u0131k", U"I\u015EIK", U"\u0131\u015F\u0131k" },
+    }) {
+        SCOPED_TRACE(Utf8(typed));
+        for (const std::u32string_view name : { typed, capitals, small }) {
+            for (const std::u32string_view inPassword : { typed, capitals, small }) {
+                EXPECT_EQ(CodeFor(PasswordRules(), Utf8(inPassword) + " harbour kettle",
+                                  { "", "", Utf8(name) }), "contains_name")
+                    << Utf8(name) << " in " << Utf8(inPassword);
+            }
+        }
+    }
+    PasswordRules mix;
+    mix.requireMix = true;
+    EXPECT_EQ(CodeFor(mix, Utf8(U"\u0131") + "nna harbour 777"), "needs_mix")
+        << "it is no capital";
+}
+
+// The other small letters that share a capital with a more usual one.
+TEST(PasswordPolicyTest, SmallLettersWithTheOneCapitalAreTheSameInAName) {
+    const std::u32string_view capitals =
+        U"\u039CSI\u03A3\u0392\u0398\u03A6\u03A0\u039A\u03A1\u0395\u1E60\u0399";
+    const std::u32string_view small =
+        U"\u00B5\u017F\u0131\u03C2\u03D0\u03D1\u03D5\u03D6\u03F0\u03F1\u03F5\u1E9B\u1FBE";
+    ASSERT_EQ(capitals.size(), small.size());
+    for (std::size_t i = 0; i < capitals.size(); ++i) {
+        SCOPED_TRACE("letter " + std::to_string(i));
+        const std::string capital = Utf8(capitals.substr(i, 1)) + "nna";
+        const std::string smallOne = Utf8(small.substr(i, 1)) + "nna";
+        EXPECT_EQ(CodeFor(PasswordRules(), "violet " + capital + " harbour",
+                          { "", smallOne, "" }), "contains_name");
+        EXPECT_EQ(CodeFor(PasswordRules(), "violet " + smallOne + " harbour",
+                          { "", capital, "" }), "contains_name");
+    }
+}
+
 TEST(PasswordPolicyTest, AMixIsAskedForOnlyWhenTheStudioWantsOne) {
     PasswordRules rules;
     EXPECT_EQ(CodeFor(rules, "violetharbourkettle"), "");

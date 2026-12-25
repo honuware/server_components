@@ -117,12 +117,32 @@ std::u32string LowerCase(std::u32string text) {
     return text;
 }
 
-// For looking for a name whatever its case. Greek writes a small sigma another way
-// at the end of a word (U+03C2), and both ways have the one capital, so they count
-// as the same letter.
+// A small letter whose capital is also another small letter's, and that other one,
+// which LowerCase gives for the capital.
+struct SharedCapital {
+    char32_t small;
+    char32_t usualSmall;
+};
+
+// Every one that Unicode 15.0 has in the blocks of kCapitals: the Turkish dotless i,
+// whose capital is the plain I, the Greek sigma that ends a word, and old or
+// mathematical ways to write a letter.
+constexpr SharedCapital kSharedCapitals[] = {
+    { 0xB5, 0x3BC }, { 0x131, U'i' }, { 0x17F, U's' }, { 0x3C2, 0x3C3 },
+    { 0x3D0, 0x3B2 }, { 0x3D1, 0x3B8 }, { 0x3D5, 0x3C6 }, { 0x3D6, 0x3C0 },
+    { 0x3F0, 0x3BA }, { 0x3F1, 0x3C1 }, { 0x3F5, 0x3B5 }, { 0x1E9B, 0x1E61 },
+    { 0x1FBE, 0x3B9 },
+};
+
+// For looking for a name whatever its case: small letters that have the one capital
+// count as the same letter.
 std::u32string ForFindingANameIn(std::string_view text) {
     std::u32string points = LowerCase(CodePoints(text));
-    std::replace(points.begin(), points.end(), char32_t{0x3C2}, char32_t{0x3C3});
+    for (char32_t& c : points) {
+        for (const SharedCapital& shared : kSharedCapitals) {
+            if (c == shared.small) c = shared.usualSmall;
+        }
+    }
     return points;
 }
 
