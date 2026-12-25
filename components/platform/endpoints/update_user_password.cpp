@@ -103,6 +103,12 @@ void UpdateUserPassword(
             return false;
         }
 
+        // Before the password is looked at, so support is never counted as
+        // guessing one.
+        if (!endpointAuthHelper.RequireNotSupport(transaction, resp)) {
+            return false;
+        }
+
         // Lookup email from person record (like UpdateUserInfo flows).
         Auth::PersonHelper personHelper(endpointAuthHelper.GetDatabaseHelper());
         if (!personHelper.LookupPerson(transaction, personId, info)) {

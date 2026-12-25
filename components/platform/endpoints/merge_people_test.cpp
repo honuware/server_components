@@ -24,6 +24,7 @@
 #include "util/secrets/secret_keys.h"
 #include "util/secrets/secrets_helper_test_util.h"
 #include "util/thread_pool.h"
+#include "endpoints/console_test_helper.h"
 
 namespace Endpoints {
 namespace {
@@ -467,6 +468,18 @@ TEST(MergePeopleTest, AnApplicationsAfterMergeStepRunsOnMergeOnly) {
         EXPECT_EQ(calls, 0);
         EXPECT_EQ(Post(endpointHelper, kMerge, Ids(scene.kept, scene.duplicate)).code, 200);
         EXPECT_EQ(calls, 1);
+    });
+}
+
+// Multi-tenant Phase 12: what the platform's support may not do on a client's site.
+TEST(MergePeopleTest, SupportMergesNobody) {
+    WithConsole("merge_peopleSupport", [](ConsoleDeployment& server) {
+        const int64_t a = (server.SignIn("one", "a@example.com"), server.person);
+        const int64_t b = (server.SignIn("one", "b@example.com"), server.person);
+        server.OpenAsSupport("one");
+        const auto reply = server.Post("one", "manage/merge_people", Ids(a, b));
+        EXPECT_EQ(reply.code, 403) << reply.body;
+        EXPECT_EQ(reply.Problem(), "support_cannot_change");
     });
 }
 

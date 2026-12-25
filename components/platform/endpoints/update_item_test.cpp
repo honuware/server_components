@@ -28,6 +28,7 @@
 #include "util/json_value.h"
 #include "util/secrets/secret_keys.h"
 #include "util/secrets/secrets_helper_test_util.h"
+#include "endpoints/console_test_helper.h"
 
 namespace Endpoints {
     namespace
@@ -567,6 +568,40 @@ namespace Endpoints {
                 });
             Auth::ServerConfig::Shutdown();
         }
+
+// Multi-tenant Phase 12: what the platform's support may not do on a client's site.
+TEST(UpdateItemTest, SupportChangesNamesAndNoPasswordOrKeyAndNobodyChangesSupport) {
+    WithConsole("update_itemSupport", [](ConsoleDeployment& server) {
+        const std::string owner = server.SignInAdmin("one", "owner@example.com");
+        const std::string ownerId = std::to_string(server.person);
+        const auto update = [&](const std::string& table, const std::string& id,
+                                const std::string& value) {
+            return server.Post("one", "update_item", R"({"table_name":")" + table +
+                R"(","column_name":"id","column_value":")" + id + R"(","value":)" + value + "}");
+        };
+        const std::string hash = server.clientTxn.RunSqlStatementReturningOneValue(
+            "SELECT password_hash FROM people WHERE id = $1::bigint", ownerId);
+        server.OpenAsSupport("one");
+        for (const char* value : {R"({"password_hash":"x"})", R"({"email":"mine@example.com"})",
+                 R"({"first_name":"A","password_hash":"x"})"}) {
+            EXPECT_EQ(update("people", ownerId, value).Problem(), "support_cannot_change") << value;
+        }
+        EXPECT_EQ(update("config_secrets", "1", R"({"value":"x"})").Problem(),
+            "support_cannot_change");
+        EXPECT_NE(update("people", ownerId, R"({"first_name":"Renamed"})").Problem(),
+            "support_cannot_change");
+        EXPECT_EQ(server.clientTxn.RunSqlStatementReturningOneValue(
+            "SELECT password_hash FROM people WHERE id = $1::bigint", ownerId), hash);
+
+        // With an address of their own the owner could sign in as support.
+        const std::string supportId = server.clientTxn.RunSqlStatementReturningOneValue(
+            "SELECT id FROM people WHERE email LIKE 'platform-support@%'");
+        server.As(owner);
+        EXPECT_EQ(update("people", supportId, R"({"email":"mine@example.com"})").code, 403);
+        EXPECT_EQ(server.clientTxn.RunSqlStatementReturningOneValue(
+            "SELECT COUNT(*) FROM people WHERE email LIKE 'platform-support@%'"), "1");
+    });
+}
 
     } // namespace
 }  // namespace Endpoints

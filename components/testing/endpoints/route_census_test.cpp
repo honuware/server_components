@@ -68,6 +68,7 @@ const RouteCensus::PublicRouteRegistrar g_frameworkPublicRoutes({
     { "POST", "/api/visitor_assistant/messages", "The visitors' helpdesk: the signed cookie is the credential, for that visitor's conversation only." },
     { "POST", "/api/visitor_assistant/feedback", "The visitors' helpdesk: the signed cookie is the credential, for a reply to that visitor only." },
     { "POST", "/api/visitor_assistant/end", "The visitors' helpdesk: ends that browser's own conversations." },
+    { "POST", "/api/support/sign_in", "Swapping a support link's one-time token for a session: the token is the credential." },
     { "GET", "/api/get_table_rows/<string>", "The generic read: signed out, only the public tables." },
     { "GET", "/api/account_activation/<string>/<string>", "The emailed activation link: the token in the address is the credential." },
     { "GET", "/api/test_tenant_echo", "Test-only: registered by honuware's tenancy tests, never by an app." },
@@ -100,6 +101,8 @@ constexpr RouteCensus::Access kAssistantOff{
 // The visitors' helpdesk, off for the same reason: refused whoever asks.
 constexpr RouteCensus::Access kVisitorAssistantOff{
     Answer::Forbidden, Answer::Forbidden, Answer::Forbidden, Answer::Forbidden };
+constexpr RouteCensus::Access kPlatformSiteOnly{
+    Answer::SignIn, Answer::Forbidden, Answer::Forbidden, Answer::Forbidden };
 constexpr RouteCensus::Access kDeveloperAccess{
     Answer::SignIn, Answer::Forbidden, Answer::Forbidden, Answer::Forbidden };
 
@@ -190,6 +193,15 @@ const RouteCensus::MatrixRowRegistrar g_frameworkMatrixRows({
     Row("POST", "/api/platform/requests/<int>/reply", kAdminAccess, "The platform's own site only."),
     Row("POST", "/api/platform/requests/<int>/approve", kAdminAccess, "The platform's own site only."),
     Row("POST", "/api/platform/requests/<int>/decline", kAdminAccess, "The platform's own site only."),
+    // The console: refused to everyone here, as the census runs on no platform site.
+    // console_operator_test.cpp is every route there, as each caller.
+    Row("GET", "/api/platform/console", kPlatformSiteOnly),
+    Row("POST", "/api/platform/console/start", kPlatformSiteOnly),
+    Row("POST", "/api/platform/console/confirm", kPlatformSiteOnly),
+    Row("POST", "/api/platform/console/check", kPlatformSiteOnly),
+    Row("POST", "/api/platform/console/recovery_codes", kPlatformSiteOnly),
+    Row("POST", "/api/platform/support_sign_ins", kPlatformSiteOnly),
+    Row("POST", "/api/support/sign_in", kPublicAccess, "Empty body: no such link."),
 
     // The visitors' helpdesk: for nobody signed in, whatever they hold.
     Row("GET", "/api/visitor_assistant/status", kPublicAccess, "Says whether it's available."),

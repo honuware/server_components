@@ -75,6 +75,26 @@ void Session::InitializeFromLogin(
     }
 }
 
+void Session::InitializeFromSupport(
+    Transaction& transaction,
+    Secrets::SecretsHelperPtr secrets,
+    std::string_view sessionToken,
+    CookieManagerPtr cookieManager,
+    int64_t lifetimeMicros) {
+    if (!secrets || !cookieManager) {
+        throw std::runtime_error("Session::InitializeFromSupport - secrets or cookies null");
+    }
+    int64_t personId = -1;
+    if (!Auth::PersonHelper(databaseHelper_).LookupPersonIdBySessionToken(
+            transaction, sessionToken, personId)) {
+        throw std::runtime_error("Session::InitializeFromSupport - invalid session token");
+    }
+    personId_ = personId;
+    SetCookieHelper(
+        transaction, secrets, "session_token", sessionToken, lifetimeMicros, cookieManager);
+    SetCsrfTokenCookie(transaction, secrets, lifetimeMicros, cookieManager);
+}
+
 bool Session::InitializeFromFromCookie(
     Transaction& transaction,
     CookieManagerPtr cookieManager) {

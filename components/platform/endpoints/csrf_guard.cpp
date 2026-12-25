@@ -56,7 +56,11 @@ constexpr std::string_view kCsrfHeaderName = "X-CSRF-Token";
 // is an HttpOnly, SameSite=Lax cookie, which another site's POST goes without,
 // and the routes take only an application/json body, which another site's form
 // can't send. They have no ids in their addresses, so that each is listed whole.
-constexpr std::array<std::string_view, 18> kBootstrapPaths = {
+//
+// Multi-tenant Phase 12: /api/support/sign_in swaps a one-time token for a session,
+// so there is no session or csrft cookie yet. The token is the credential: 32
+// random bytes that work once, for a minute, on one site, given only to an operator.
+constexpr std::array<std::string_view, 19> kBootstrapPaths = {
     "/api/login",
     "/api/register",
     "/api/remember",
@@ -75,6 +79,7 @@ constexpr std::array<std::string_view, 18> kBootstrapPaths = {
     "/api/visitor_assistant/messages",
     "/api/visitor_assistant/feedback",
     "/api/visitor_assistant/end",
+    "/api/support/sign_in",
 };
 
 constexpr std::chrono::minutes kRejectLogThrottle{1};

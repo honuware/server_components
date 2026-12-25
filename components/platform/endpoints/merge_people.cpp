@@ -132,6 +132,11 @@ Json::Value Run(
             resp = ErrorResponse::NotAuthorized("Admin required");
             return;
         }
+        // A merge moves one person's roles, and their ways of signing in, to
+        // another.
+        if (!endpointAuthHelper.RequireNotSupport(transaction, resp)) {
+            return;
+        }
 
         // An empty or unreadable body is the caller's mistake, not a server error.
         Json::Value body;

@@ -95,6 +95,11 @@ namespace Endpoints {
                     valueValue, endpointAuthHelper.Response())) {
                 return;
             }
+            if (!endpointAuthHelper.RequireSupportRule(transaction, tableName,
+                    EndpointAuthHelper::TableWrite::Add, "", "", valueValue,
+                    endpointAuthHelper.Response())) {
+                return;
+            }
             // Then the table must be one the caller can reach at all, so an
             // admin still can't write to a table that is on no list.
             if (!endpointAuthHelper.IsTableAllowed(transaction, tableName)) {

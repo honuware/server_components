@@ -170,6 +170,15 @@ target_sources(honuware_platform
     assistant_studio_guard.cpp
     platform_requests.h
     platform_requests.cpp
+    # Multi-tenant Phase 12: the console's gate and code, support, the nightly totals.
+    console_code.h
+    console_code.cpp
+    console_operator.h
+    console_operator.cpp
+    console_route.h
+    console_route.cpp
+    support_sign_in.h
+    support_sign_in.cpp
     platform_request_tool.h
     platform_request_tool.cpp
     # Helpdesk Phase 12: the assistant for signed-out visitors.
@@ -275,6 +284,10 @@ target_sources(${HONUWARE_TESTS_TARGET}
     assistant_reports_test.cpp
     assistant_studio_guard_test.cpp
     platform_requests_test.cpp
+    console_code_test.cpp
+    console_operator_test.cpp
+    console_route_test.cpp
+    support_sign_in_test.cpp
     platform_request_tool_test.cpp
     visitor_assistant_test.cpp
     admin_cleanup_idempotency_keys_test.cpp

@@ -51,6 +51,16 @@ public:
         std::string_view email,
         bool remember);
 
+    // Signs this browser in with a support session made already
+    // (Console::OpenSupportSession): its cookies last as long as the session does,
+    // whatever the site's own settings say.
+    void InitializeFromSupport(
+        Transaction& transaction,
+        Secrets::SecretsHelperPtr secrets,
+        std::string_view sessionToken,
+        CookieManagerPtr cookieManager,
+        int64_t lifetimeMicros);
+
     bool InitializeFromFromCookie(
         Transaction& transaction,
         CookieManagerPtr cookieManager);

@@ -903,5 +903,38 @@ TEST(SessionTest, InitializeFromDeviceTokenSetsCsrfTokenCookie) {
     ServerConfig::Shutdown();
 }
 
+TEST(SessionTest, ASupportSessionsCookiesLastAsLongAsItDoes) {
+    ServerConfig::Shutdown();
+    ServerConfig::InitializeTestMode();
+    TestDatabaseUtil testDb;
+    testDb.RunInTransaction("SupportSessionCookies", [&](Transaction& transaction) {
+        const DatabaseHelper db = testDb.GetDatabaseHelper();
+        const auto secrets = Secrets::Test::MakeTestSecretsHelper();
+        const int64_t person = TableHelpers::People(db).EnsureSupportPerson(transaction);
+        const std::string token = "11111111-2222-4333-8444-555555555555";
+        const int64_t lasts = 10LL * 60 * 1000000;
+        const auto cookies = Auth::Test::MakeCookieManagerTest();
+
+        Session session(db);
+        EXPECT_THROW(session.InitializeFromSupport(transaction, secrets, token, cookies, lasts),
+            std::runtime_error) << "no such session yet";
+        EXPECT_FALSE(session.IsLoggedIn());
+        EXPECT_TRUE(cookies->GetCookies().empty());
+
+        transaction.RunSqlStatement("INSERT INTO sessions (person_id, uuid, expires_at) "
+            "VALUES ($1::bigint, $2::uuid, now_us() + $3::bigint)",
+            std::to_string(person), token, std::to_string(lasts));
+        session.InitializeFromSupport(transaction, secrets, token, cookies, lasts);
+        EXPECT_TRUE(session.IsLoggedIn());
+        EXPECT_EQ(session.GetPersonId(), person);
+        EXPECT_EQ(cookies->GetCookies().at("session_token"), token);
+        for (const char* name : {"session_token", "csrft"}) {
+            EXPECT_EQ(cookies->GetCookieProperties().at(name).maxAgeInMicros, lasts) << name;
+        }
+        EXPECT_FALSE(cookies->GetCookies().contains("device_token"));
+    });
+    ServerConfig::Shutdown();
+}
+
 } // namespace
 } // namespace Auth

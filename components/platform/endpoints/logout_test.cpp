@@ -19,6 +19,7 @@
 #include "test/src/util/database_test_helper.h"
 #include "business_logic/auth/cookie_manager_test_util.h"
 #include "util/secrets/secrets_helper_test_util.h"
+#include "endpoints/console_test_helper.h"
 
 namespace Endpoints {
 namespace {
@@ -323,6 +324,25 @@ TEST(LogoutTest, LogoutAnonymousDoesNotRecordAuthEvent) {
         EXPECT_EQ(count, "0");
     });
     Auth::ServerConfig::Shutdown();
+}
+
+// Multi-tenant Phase 12: what the platform's support may not do on a client's site.
+TEST(LogoutTest, SupportSigningOutEndsThatVisitAlone) {
+    WithConsole("logoutSupport", [](ConsoleDeployment& server) {
+        const std::string support = server.OpenAsSupport("one");
+        const std::string other = "11111111-2222-4333-8444-555555555555";
+        server.clientTxn.RunSqlStatement("INSERT INTO sessions (person_id, uuid, expires_at) "
+            "SELECT person_id, $1::uuid, expires_at FROM sessions WHERE uuid = $2::uuid",
+            other, support);
+        EXPECT_EQ(server.Post("one", "logout").code, 200);
+        EXPECT_EQ(server.clientTxn.RunSqlStatementReturningOneValue(
+            "SELECT COUNT(*) FROM sessions WHERE uuid = $1::uuid", support), "0");
+        EXPECT_EQ(server.clientTxn.RunSqlStatementReturningOneValue(
+            "SELECT COUNT(*) FROM sessions WHERE uuid = $1::uuid", other), "1");
+        EXPECT_EQ(server.Control("SELECT COUNT(*) FROM support_events WHERE kind = 'ended'"), "1");
+        EXPECT_EQ(server.clientTxn.RunSqlStatementReturningOneValue(
+            "SELECT COUNT(*) FROM auth_events WHERE kind = 'support_session_ended'"), "1");
+    });
 }
 
 } // namespace

@@ -75,6 +75,17 @@ Layer intent:
   `HONUWARE_DB_NAME` send it elsewhere, and is for the deployment's primary one.
   The control database's tables change through `Tenancy::BuildControlMigrations`,
   never through the framework's migrations.
+- **The platform's console** (`business_logic/console/`, `endpoints/console_operator.h`)
+  runs every client's site from the platform's own. Every route of it calls
+  `Endpoints::RequireConsoleOperator` before anything else, with no transaction open,
+  and is added to `console_operator_test.cpp`'s list. Never use
+  `Tenancy::IsPlatformSite` for it: unset, that is every site. An app registers a
+  `Tenancy::ControlAccess` service at start-up, or the console answers 503.
+- **Platform support on a client's site** is one `people` row with administrator
+  rights. A route that changes a password, a role or a payment key calls
+  `EndpointAuthHelper::RequireNotSupport` after its own checks. Anything that lists,
+  counts, reports on or mails people leaves that row out
+  (`TableHelpers::NotSupportPersonSql`).
 - **video** — `components/video`, one layer above `platform`: the video catalog's
   tables, access rules, share links and `/api/video*` routes. **Opt-in**: nothing
   below it may name it, and its tests go to `${HONUWARE_VIDEO_TESTS_TARGET}`, never

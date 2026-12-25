@@ -29,6 +29,7 @@
 #include "util/json_value.h"
 #include "util/secrets/secret_keys.h"
 #include "util/secrets/secrets_helper_test_util.h"
+#include "endpoints/console_test_helper.h"
 
 namespace Endpoints {
     namespace
@@ -425,6 +426,29 @@ namespace Endpoints {
                 });
             Auth::ServerConfig::Shutdown();
         }
+
+// Multi-tenant Phase 12: what the platform's support may not do on a client's site.
+TEST(AddItemTest, SupportGivesNobodyARoleOrAnAccount) {
+    WithConsole("add_itemSupport", [](ConsoleDeployment& server) {
+        const std::string role = server.OpenAsSupport("one").empty() ? "" :
+            server.clientTxn.RunSqlStatementReturningOneValue(
+                "SELECT id FROM roles WHERE name = 'admin'");
+        const auto refused = [&](const std::string& table, const std::string& value) {
+            const auto reply = server.Post("one", "add_item",
+                R"({"table_name":")" + table + R"(","value":)" + value + "}");
+            EXPECT_EQ(reply.code, 403) << table << " " << reply.body;
+            EXPECT_EQ(reply.Problem(), "support_cannot_change") << table;
+        };
+        refused("role_assignments", R"({"person_id":"1","role_id":")" + role + "\"}");
+        refused("config_secrets", R"({"name":"stripe_secret_key","value":"x"})");
+        refused("people", R"({"email":"new@example.com","first_name":"N","last_name":"N"})");
+        // Anything else is an administrator's to add: this gets as far as the
+        // table's own rules.
+        EXPECT_NE(server.Post("one", "add_item",
+            R"({"table_name":"no_such_table","value":{"a":"b"}})").Problem(),
+            "support_cannot_change");
+    });
+}
 
     } // namespace
 }  // namespace Endpoints
