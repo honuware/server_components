@@ -16,6 +16,8 @@ target_sources(honuware_foundation
     date_time_util.cpp
     destructive_guard.h
     destructive_guard.cpp
+    dns_record.h
+    dns_record.cpp
     env.h
     env.cpp
     domain_name.h
@@ -38,6 +40,8 @@ target_sources(honuware_foundation
     log_throttle.cpp
     logging.h
     logging.cpp
+    public_dns.h
+    public_dns.cpp
     types.h
     types.cpp
     thread_pool.h
@@ -65,6 +69,7 @@ target_sources(${HONUWARE_TESTS_TARGET}
     date_time_util_test.cpp
     date_time_util_property_test.cpp
     destructive_guard_test.cpp
+    dns_record_test.cpp
     domain_name_test.cpp
     env_test.cpp
     error_response_test.cpp
@@ -77,6 +82,7 @@ target_sources(${HONUWARE_TESTS_TARGET}
     json_value_property_test.cpp
     log_throttle_test.cpp
     logging_test.cpp
+    public_dns_test.cpp
     types_test.cpp
     types_property_test.cpp
     thread_pool_test.cpp

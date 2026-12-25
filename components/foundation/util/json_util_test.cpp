@@ -460,4 +460,20 @@ namespace
         EXPECT_EQ(value, expected);
     }
 
+TEST(JsonUtilTest, MembersAreReadWithoutThrowing) {
+    const Json::Value value = Json::Value::FromText(
+        R"({"text":"a","number":7,"flag":true,"list":["x",1,"y"]})");
+    EXPECT_EQ(Json::TextMember(value, "text"), "a");
+    EXPECT_EQ(Json::TextMember(value, "number", "none"), "none");
+    EXPECT_EQ(Json::TextMember(value, "missing"), "");
+    EXPECT_EQ(Json::IntMember(value, "number"), 7);
+    EXPECT_EQ(Json::IntMember(value, "text", -1), -1);
+    EXPECT_TRUE(Json::BoolMember(value, "flag"));
+    EXPECT_TRUE(Json::BoolMember(value, "missing", true));
+    EXPECT_EQ(Json::ArrayMember(value, "list").size(), 3u);
+    EXPECT_TRUE(Json::ArrayMember(value, "flag").empty());
+    EXPECT_EQ(Json::TextArrayMember(value, "list"), (StringArray{"x", "y"}));
+    EXPECT_EQ(Json::TextMember(Json::Value("not an object"), "text", "none"), "none");
+}
+
 } // namespace {

@@ -205,4 +205,47 @@ Value JsonFromDataResultsWithCount(
     return jsonValue;
 }
 
+namespace {
+
+template <class Type>
+const Type* Member(const Value& value, std::string_view key) {
+    const Value* found = nullptr;
+    if (!value.Is<JsonObject>() || !value.HasChild(key, &found)) {
+        return nullptr;
+    }
+    return found->TryGet<Type>();
+}
+
+}  // namespace
+
+std::string TextMember(const Value& value, std::string_view key, std::string_view fallback) {
+    const std::string* text = Member<std::string>(value, key);
+    return text ? *text : std::string(fallback);
+}
+
+int64_t IntMember(const Value& value, std::string_view key, int64_t fallback) {
+    const int64_t* number = Member<int64_t>(value, key);
+    return number ? *number : fallback;
+}
+
+bool BoolMember(const Value& value, std::string_view key, bool fallback) {
+    const bool* flag = Member<bool>(value, key);
+    return flag ? *flag : fallback;
+}
+
+JsonArray ArrayMember(const Value& value, std::string_view key) {
+    const JsonArray* array = Member<JsonArray>(value, key);
+    return array ? *array : JsonArray{};
+}
+
+StringArray TextArrayMember(const Value& value, std::string_view key) {
+    StringArray result;
+    for (const Value& item : ArrayMember(value, key)) {
+        if (const std::string* text = item.TryGet<std::string>()) {
+            result.push_back(*text);
+        }
+    }
+    return result;
+}
+
 }  // namespace Json {

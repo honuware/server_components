@@ -59,6 +59,17 @@ Value JsonFromStringArray(
 Value JsonFromArrayOfJson(
     const std::vector<Value>& jsonArray);
 
+// One member of an object, read without throwing: the fallback when `value` isn't
+// an object, has no such member, or holds another type there.
+std::string TextMember(
+    const Value& value, std::string_view key, std::string_view fallback = {});
+int64_t IntMember(const Value& value, std::string_view key, int64_t fallback = 0);
+bool BoolMember(const Value& value, std::string_view key, bool fallback = false);
+// Empty when there's no array there.
+JsonArray ArrayMember(const Value& value, std::string_view key);
+// The strings of an array member; anything else in it is left out.
+StringArray TextArrayMember(const Value& value, std::string_view key);
+
 Value JsonFromDataResults(
     const DataResults& dataResults);
 
