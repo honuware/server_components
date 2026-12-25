@@ -756,16 +756,40 @@ StepResult SiteJobSteps::RequestCertificate(Job& job) {
     // a second run can tell that it's been asked for.
     const Json::Value* before = nullptr;
     if (!job.progress.HasChild("certificate_before", &before)) {
-        bool isOurs = certificate && certificate->status == Aws::kCertificatePending;
+        const bool isPending =
+            certificate && certificate->status == Aws::kCertificatePending;
+        bool isOurs = isPending;
         for (const std::string& name : names) {
-            isOurs = isOurs && std::any_of(certificate->tokens.begin(), certificate->tokens.end(),
+            isOurs = isOurs && tenant.HasDomain(name) && std::any_of(certificate->tokens.begin(), certificate->tokens.end(),
                 [&](const Aws::ValidationToken& token) { return token.domain == name; });
+        }
+        if (isPending && !isOurs) {
+            // CloudFront allows one at a time, and nothing takes a request back.
+            return WaitForDns(job, 5 * kMinuteUs, "CloudFront is still busy with a certificate "
+                "that was asked for before, for other names, and makes one at a time for a site. "
+                "If nobody proves those names, it gives up after about 3 days, and then this goes "
+                "on by itself.");
         }
         // One a cancelled job left pending for the same names will do.
         job.progress["certificate_before"] = isOurs ? std::string("none") : arn;
         return {StepResult::Next::Again, "", 0};
     }
     if (arn.empty() || arn == TextMember(job.progress, "certificate_before")) {
+        // The certificate has to cover every name the site has in CloudFront. One that
+        // a cancelled or failed job left there may never be proved, and would hold
+        // this one up. That job puts it back if it's tried again.
+        std::vector<std::string> givenUp;
+        InControl([&](Transaction& transaction) {
+            for (const TenantDomainRow& row : TenantDomains(setup_.controlDatabaseHelper)
+                     .ListByTenant(transaction, job.tenantId.value_or(0))) {
+                if (row.status == DbSchema::kDomainStatusFailed && !Contains(names, row.domain)) {
+                    givenUp.push_back(row.domain);
+                }
+            }
+        });
+        tenant.domains.erase(std::remove_if(tenant.domains.begin(), tenant.domains.end(),
+            [&](const Aws::TenantDomain& item) { return Contains(givenUp, item.domain); }),
+            tenant.domains.end());
         for (const std::string& name : names) {
             if (!tenant.HasDomain(name)) tenant.domains.push_back({name, "", ""});
         }
@@ -825,6 +849,14 @@ StepResult SiteJobSteps::AttachCertificate(Job& job) {
     const std::vector<std::string> covered = TextArrayMember(job.progress, "certificate_names");
     Aws::CloudFrontClient& cloudFront = *setup_.services.cloudFront;
     Aws::DistributionTenant tenant = TenantOrThrow(cloudFront, job);
+    for (const std::string& name : names) {
+        if (!tenant.HasDomain(name)) {
+            job.progress.Get<JsonObject>().erase("certificate_before");
+            throw CannotSucceed(name + " was taken off the site in CloudFront after its "
+                "certificate was asked for. Try again to ask for a new one",
+                kStepRequestCertificate);
+        }
+    }
     if (tenant.certificateArn != arn) {
         // A site has one certificate of its own, and the new one takes the old one's
         // place. A domain it doesn't cover would stop working.

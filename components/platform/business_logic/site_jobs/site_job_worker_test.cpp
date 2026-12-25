@@ -150,6 +150,11 @@ struct Platform {
             board.ConfirmRecords(transaction, id, "Robin", added);
         });
     }
+    void Cancel(int64_t id) {
+        Board([&](Transaction& transaction, JobBoard& board) {
+            board.Cancel(transaction, id, "Robin");
+        });
+    }
     void Retry(int64_t id) {
         Board([&](Transaction& transaction, JobBoard& board) {
             board.Retry(transaction, id, "Robin");
@@ -847,6 +852,75 @@ TEST(SiteJobWorkerTest, ACertificateThatWasRefusedCanBeAskedForAgain) {
     EXPECT_EQ(job.status, "done") << job.detail;
     EXPECT_EQ(platform.aws->GetDistributionTenant("site-acme")->certificateArn,
         TextMember(job.progress, "certificate_arn"));
+}
+
+// CloudFront allows one pending request per site, and a cancelled job's goes on.
+TEST(SiteJobWorkerTest, ADomainWaitsForTheCertificateACancelledJobAskedFor) {
+    Platform platform;
+    platform.MakeSite();
+    const auto worker = platform.MakeWorker();
+    platform.aws->SetControl("certificate", "pending-validation");
+    const int64_t typo = platform.AskForDomain("amce.example", "external", /*hasWebsite=*/true);
+    worker->RunDue();
+    ASSERT_EQ(platform.Job(typo).step, kStepWaitCertificate);
+    platform.Cancel(typo);
+
+    const int64_t id = platform.AskForDomain("acme.example", "external");
+    worker->RunDue();
+    SiteJobRow job = platform.Job(id);
+    EXPECT_EQ(job.status, "waiting") << job.detail;
+    EXPECT_EQ(job.step, kStepRequestCertificate);
+    EXPECT_TRUE(Has(job.detail, "one at a time")) << job.detail;
+    EXPECT_EQ(platform.aws->CountCalls("UpdateDistributionTenant"), 1) << "nothing refused";
+
+    platform.aws->SetControl("certificate", "validation-timed-out");
+    platform.aws->GetManagedCertificateDetails("site-acme");  // so the old one ended that way
+    platform.aws->SetControl("certificate", "issued");
+    platform.nowUs += 300 * kSecondUs;
+    worker->RunDue();
+    job = platform.Job(id);
+    EXPECT_EQ(job.status, "done") << job.detail;
+    EXPECT_EQ(TextArrayMember(job.progress, "certificate_names"),
+        (std::vector<std::string>{"www.acme.example", "acme.example"}))
+        << "the typo can't hold the new certificate up";
+    const auto tenant = platform.aws->GetDistributionTenant("site-acme");
+    EXPECT_FALSE(tenant->HasDomain("amce.example"));
+    EXPECT_FALSE(tenant->HasDomain("www.amce.example"));
+    EXPECT_TRUE(tenant->HasDomain("acme.clients.example"));
+}
+
+// Another domain's job takes a failed one's names off CloudFront.
+TEST(SiteJobWorkerTest, ANameThatLeftCloudFrontIsNotCalledActive) {
+    Platform platform;
+    platform.MakeSite();
+    const auto worker = platform.MakeWorker();
+    const int64_t id = platform.AskForDomain("birch.example", "external");
+    // Its certificate is asked for, and attaching it is refused.
+    bool refuses = true;
+    const auto refusing = platform.MakeWorker([&](const std::string& step, Worker::Moment) {
+        if (step == kStepWaitCertificate && refuses) {
+            refuses = false;
+            platform.aws->FailNext("UpdateDistributionTenant", 403, "AccessDenied", "No");
+        }
+    });
+    refusing->RunDue();
+    ASSERT_EQ(platform.Job(id).status, "failed") << platform.Job(id).detail;
+    ASSERT_EQ(platform.Job(id).step, kStepAttachCertificate);
+    const int64_t other = platform.AskForDomain("cedar.example", "external");
+    worker->RunDue();
+    ASSERT_EQ(platform.Job(other).status, "done") << platform.Job(other).detail;
+
+    platform.Retry(id);
+    worker->RunDue();
+    EXPECT_EQ(platform.Job(id).status, "failed");
+    EXPECT_TRUE(Has(platform.Domains(), "www.birch.example failed")) << platform.Domains();
+    platform.Retry(id);
+    worker->RunDue();
+    EXPECT_EQ(platform.Job(id).status, "done") << platform.Job(id).detail;
+    const auto tenant = platform.aws->GetDistributionTenant("site-acme");
+    for (const char* name : {"www.birch.example", "www.cedar.example"}) {
+        EXPECT_TRUE(tenant->HasDomain(name)) << name;
+    }
 }
 
 // --- What's kept.
