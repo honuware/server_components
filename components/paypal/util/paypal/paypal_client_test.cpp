@@ -979,6 +979,24 @@ TEST(PayPalClientTest, ABrokenSignatureHeaderCannotInjectIntoTheRequest) {
 
 TEST(PayPalClientTest, AsPayPalExtrasIsNullForAnotherProcessorsClient) {
     EXPECT_EQ(AsPayPalExtras(nullptr), nullptr);
+TEST(PayPalClientTest, AWebhookCheckSaysWhatItsLastTrySaidAfterOneNobodyAnswered) {
+    // Checking an event changes nothing at PayPal, so PayPal's answer about it
+    // is what counts, however the first try went.
+    Fixture malformed;
+    malformed.Answer(503, kPayPalDown);
+    malformed.Answer(400, R"({"name": "VALIDATION_ERROR", "message": "Invalid data."})");
+    EXPECT_THROW(
+        malformed.extras->VerifyWebhook(SomeHeaders(), R"({"id":"WH-1"})", "WEBHOOKID1"),
+        Payments::InvalidRequestException);
+
+    Fixture refusedKeys;
+    refusedKeys.AnswerConnectionLost();
+    refusedKeys.Answer(403, R"({"name": "NOT_AUTHORIZED", "message": "Not allowed."})");
+    EXPECT_THROW(
+        refusedKeys.extras->VerifyWebhook(SomeHeaders(), R"({"id":"WH-1"})", "WEBHOOKID1"),
+        Payments::AuthenticationException);
+}
+
     EXPECT_EQ(AsPayPalExtras(Payments::Test::MakeTestProcessorClient(Payments::Processor::Stripe)), nullptr);
 }
 

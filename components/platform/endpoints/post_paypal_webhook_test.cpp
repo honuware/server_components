@@ -547,5 +547,54 @@ TEST(PostPayPalWebhookTest, AnEventPayPalRejectsAsMalformedIsCounted) {
     });
 }
 
+// The same when PayPal's first try at the check failed: only its answer counts.
+TEST(PostPayPalWebhookTest, AnEventPayPalRejectsAsMalformedAfterAnOutageIsCounted) {
+    WithWebhook("PayPalWebhookMalformedAfter503", [](Transaction& transaction, TestDatabaseUtil& testDb,
+                                                     EndpointTestHelper& endpointHelper,
+                                                     RecordingHandler& handler, FakePayPal& paypal) {
+        SavePayPalKeys(transaction, testDb, Payments::Mode::Test, "TEST");
+        Secrets::MakeSecretsHelper(testDb.GetDatabaseHelper())
+            ->AddSecret(transaction, Secrets::kPayPalWebhookMaxFailuresPerIpPerWindow, "1");
+        int checks = 0;
+        paypal.outage = [&checks](const Http::HttpRequest& request) -> std::optional<Http::HttpResponse> {
+            if (!Contains(request.url, "verify-webhook-signature")) return std::nullopt;
+            return ++checks == 1
+                ? Answer(503, R"({"name":"SERVICE_UNAVAILABLE","message":"Try later."})")
+                : Answer(400, R"({"name":"VALIDATION_ERROR","message":"Invalid data."})");
+        };
+
+        EXPECT_NE(PostWebhook(endpointHelper, kBody, Headers{}, "10.0.0.1").code, 200);
+        EXPECT_EQ(checks, 2);
+        EXPECT_EQ(PostWebhook(endpointHelper, kBody, Headers{}, "10.0.0.1").code, 429);
+        EXPECT_EQ(checks, 2);
+        EXPECT_TRUE(handler.events.empty());
+    });
+}
+
+TEST(PostPayPalWebhookTest, TheTestAppIsTriedWhenTheLiveOneIsRefusedAfterAnOutage) {
+    WithWebhook("PayPalWebhookLive403After503", [](Transaction& transaction, TestDatabaseUtil& testDb,
+                                                   EndpointTestHelper& endpointHelper,
+                                                   RecordingHandler& handler, FakePayPal& paypal) {
+        SavePayPalKeys(transaction, testDb, Payments::Mode::Live, "LIVE");
+        SavePayPalKeys(transaction, testDb, Payments::Mode::Test, "TEST");
+        paypal.genuine = {"WEBHOOKIDTEST"};
+        int liveChecks = 0;
+        paypal.outage = [&liveChecks](const Http::HttpRequest& request) -> std::optional<Http::HttpResponse> {
+            if (!Contains(request.url, "api-m.paypal.com") ||
+                !Contains(request.url, "verify-webhook-signature")) {
+                return std::nullopt;
+            }
+            return ++liveChecks == 1
+                ? Answer(503, R"({"name":"SERVICE_UNAVAILABLE","message":"Try later."})")
+                : Answer(403, R"({"name":"NOT_AUTHORIZED","message":"Not allowed."})");
+        };
+
+        crow::response resp = PostWebhook(endpointHelper, kBody, Headers{});
+        EXPECT_EQ(resp.code, 200) << resp.body;
+        EXPECT_EQ(liveChecks, 2);
+        EXPECT_EQ(handler.events.size(), 1u);
+    });
+}
+
 }  // namespace
 }  // namespace Endpoints

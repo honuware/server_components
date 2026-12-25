@@ -449,9 +449,11 @@ public:
         if (at == std::string::npos) return false;
         body.replace(at, placeholder.size(), std::string(rawBody));
 
+        // A POST, but it only asks: PayPal's last answer about the event counts,
+        // whatever became of the tries before it.
         Json::Value answer = SendBody(
             "POST", "/v1/notifications/verify-webhook-signature", body, "",
-            Payments::RetryPolicy::Default());
+            Payments::RetryPolicy::Default(), /*changesSomething=*/false);
         return StringOf(answer, "verification_status") == "SUCCESS";
     }
 
@@ -600,13 +602,15 @@ private:
     Json::Value Post(
         const std::string& path, const Json::Value& body, const std::string& idempotencyKey,
         const Payments::RetryPolicy& retryPolicy) {
-        return SendBody("POST", path, body.ToString(), idempotencyKey, retryPolicy);
+        return SendBody(
+            "POST", path, body.ToString(), idempotencyKey, retryPolicy, /*changesSomething=*/true);
     }
 
     Json::Value Send(
         const std::string& method, const std::string& path, const std::string& body,
         const std::string& idempotencyKey, const Payments::RetryPolicy& retryPolicy) {
-        return SendBody(method, path, body, idempotencyKey, retryPolicy);
+        return SendBody(
+            method, path, body, idempotencyKey, retryPolicy, /*changesSomething=*/method != "GET");
     }
 
     // One OAuth request for a token. Always goes to PayPal.
@@ -664,10 +668,13 @@ private:
         if (token_ == refused) token_.clear();
     }
 
+    // `changesSomething`: whether the request can change anything at PayPal, so
+    // that a try nobody answered matters (Payments::UnansweredAttempt).
     Json::Value SendBody(
         const std::string& method, const std::string& path, const std::string& body,
-        const std::string& idempotencyKey, const Payments::RetryPolicy& retryPolicy) {
-        Payments::UnansweredAttempt unanswered(/*changesSomething=*/method != "GET");
+        const std::string& idempotencyKey, const Payments::RetryPolicy& retryPolicy,
+        bool changesSomething) {
+        Payments::UnansweredAttempt unanswered(changesSomething);
         bool retriedWithFreshToken = false;
         while (true) {
             bool wasCached = false;
