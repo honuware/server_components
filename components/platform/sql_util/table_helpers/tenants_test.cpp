@@ -124,6 +124,38 @@ TEST(TenantsTest, SetStatusTransitions) {
         });
 }
 
+TEST(TenantsTest, ASetupRemembersTheStatusASiteHadUntilItEnds) {
+    TestDatabaseUtil testDb;
+    testDb.RunInTransaction("TenantsTest.Setup", [&](Transaction& transaction) {
+        Tenants tenants(testDb.GetDatabaseHelper());
+        tenants.Insert(transaction, MakeRow("t", "honuware_t", "T"));
+        tenants.Insert(transaction, MakeRow("other", "honuware_other", "Other"));
+        tenants.SetStatus(transaction, "t", DbSchema::kTenantStatusSuspended);
+        EXPECT_EQ(tenants.LookupBySiteKey(transaction, "t")->statusBeforeSetup, "");
+        for (int i = 0; i < 2; ++i) {
+            tenants.BeginSetup(transaction, "t");
+            EXPECT_EQ(tenants.LookupBySiteKey(transaction, "t")->status, "provisioning");
+            EXPECT_EQ(tenants.LookupBySiteKey(transaction, "t")->statusBeforeSetup, "suspended");
+        }
+        tenants.FinishSetup(transaction, "t", DbSchema::kTenantStatusSuspended);
+        EXPECT_EQ(tenants.LookupBySiteKey(transaction, "t")->status, "suspended");
+        EXPECT_EQ(tenants.LookupBySiteKey(transaction, "t")->statusBeforeSetup, "");
+        EXPECT_EQ(tenants.LookupBySiteKey(transaction, "other")->status, "active");
+    });
+}
+
+// A server may be updated before its control database is.
+TEST(TenantsTest, ReadsATableWithoutTheStatusBeforeSetup) {
+    TestDatabaseUtil testDb;
+    testDb.RunInTransaction("TenantsTest.OldTable", [&](Transaction& transaction) {
+        Tenants tenants(testDb.GetDatabaseHelper());
+        tenants.Insert(transaction, MakeRow("old", "honuware_old", "Old"));
+        transaction.RunSqlStatement("ALTER TABLE tenants DROP COLUMN status_before_setup");
+        ASSERT_TRUE(tenants.LookupBySiteKey(transaction, "old").has_value());
+        EXPECT_EQ(tenants.LookupBySiteKey(transaction, "old")->statusBeforeSetup, "");
+    });
+}
+
 TEST(TenantsTest, ListAllHasEveryStatusAndListActiveOnlyTheActive) {
     TestDatabaseUtil testDb;
     testDb.RunInTransaction("TenantsTest.ListAll", [&](Transaction& transaction) {

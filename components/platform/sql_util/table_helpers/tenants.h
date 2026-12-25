@@ -19,6 +19,8 @@ struct TenantRow {
     std::string displayName;
     std::string status;          // 'active' / 'suspended' / 'provisioning'
     int64_t maxConnections = 1;
+    // Set only while a finished site is being remade: the status it goes back to.
+    std::string statusBeforeSetup;
 };
 
 // CRUD over the `tenants` control table. Constructed with the CONTROL database's
@@ -59,6 +61,13 @@ public:
 
     // Sets a tenant's status by site key (also bumps updated_us).
     void SetStatus(
+        Transaction& transaction, std::string_view siteKey, std::string_view status);
+
+    // Makes a tenant 'provisioning', keeping the status it had in statusBeforeSetup.
+    // One that is 'provisioning' already stays as it is.
+    void BeginSetup(Transaction& transaction, std::string_view siteKey);
+    // Sets the status a setup ends with, and clears statusBeforeSetup.
+    void FinishSetup(
         Transaction& transaction, std::string_view siteKey, std::string_view status);
 
     // Set a tenant's display name, or its connection bound, by site key (each also

@@ -50,7 +50,7 @@ bool IsAllowedSiteKey(std::string_view siteKey);
 
 // Result of provisioning: the control-row id + whether this made a site that
 // wasn't there before (false when --force re-provisioned a finished tenant,
-// keeping its row).
+// keeping its row, even if that took more than one try).
 struct ProvisionTenantResult {
     int64_t tenantId = 0;
     bool created = false;
@@ -78,7 +78,8 @@ using CreatePopulateFn =
 // removed (it's in use), the site is left as it was.
 //
 // If 3 fails, the row stays 'provisioning'; running it again with the same site
-// key and database name drops the unfinished database and starts it over.
+// key and database name drops the unfinished database and starts it over. A site
+// that was being remade is still remade then, not set up as a new one.
 //
 // THE ONLY DATABASES THIS DROPS are one a 'provisioning' row names, and, with
 // `force` and HONUWARE_ALLOW_DESTRUCTIVE, one that is this site's own or no

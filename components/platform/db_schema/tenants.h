@@ -18,6 +18,8 @@ inline constexpr std::string_view kTenantsDatabaseName = "database_name";
 inline constexpr std::string_view kTenantsDisplayName = "display_name";
 inline constexpr std::string_view kTenantsStatus = "status";
 inline constexpr std::string_view kTenantsMaxConnections = "max_connections";
+// While a finished site is being remade, the status it goes back to. Otherwise ''.
+inline constexpr std::string_view kTenantsStatusBeforeSetup = "status_before_setup";
 inline constexpr std::string_view kTenantsCreatedUs = "created_us";
 inline constexpr std::string_view kTenantsUpdatedUs = "updated_us";
 

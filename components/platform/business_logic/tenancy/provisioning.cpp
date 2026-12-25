@@ -239,11 +239,15 @@ ProvisionTenantResult ProvisionTenant(
         own = FindOwnRow(transaction, controlDatabaseHelper, spec, force);
     });
     const bool unfinished = own && own->status == DbSchema::kTenantStatusProvisioning;
-    const bool finished = own && !unfinished;
+    // A site that was finished once stays the site it was, however many tries it
+    // takes: it keeps its row and its domains, and ends with the status it had.
+    const bool remade = own && (!unfinished || !own->statusBeforeSetup.empty());
+    const std::string finalStatus = !remade ? std::string(DbSchema::kTenantStatusActive)
+        : unfinished ? own->statusBeforeSetup : own->status;
     std::optional<std::string> primary;
     if (spec.firstDomain && spec.firstDomain->isPrimary) {
         primary = spec.firstDomain->domain;
-    } else if (finished) {
+    } else if (remade) {
         controlProvider->RunInTransaction([&](Transaction& transaction) {
             primary = PrimaryDomainOf(transaction, controlDatabaseHelper, own->id);
         });
@@ -277,9 +281,9 @@ ProvisionTenantResult ProvisionTenant(
                 transaction, RowFromSpec(spec, DbSchema::kTenantStatusProvisioning));
         } else {
             result.tenantId = own->id;
-            tenants.SetStatus(transaction, spec.siteKey, DbSchema::kTenantStatusProvisioning);
+            tenants.BeginSetup(transaction, spec.siteKey);
         }
-        if (unfinished) {
+        if (own && !remade) {
             // It starts over, with what's asked for this time.
             tenants.SetDisplayName(transaction, spec.siteKey, spec.displayName);
             tenants.SetMaxConnections(transaction, spec.siteKey,
@@ -287,9 +291,9 @@ ProvisionTenantResult ProvisionTenant(
             TableHelpers::TenantDomains(controlDatabaseHelper)
                 .DeleteForProvisioningTenant(transaction, result.tenantId);
         }
-        // A finished site keeps the domains it has until step 4: its database may
+        // One being remade keeps the domains it has until step 4: its database may
         // yet turn out to be in use, and then it goes on as it was.
-        if (spec.firstDomain && !finished) {
+        if (spec.firstDomain && !remade) {
             SaveFirstDomain(
                 transaction, controlDatabaseHelper, result.tenantId, *spec.firstDomain);
         }
@@ -309,10 +313,10 @@ ProvisionTenantResult ProvisionTenant(
         // We made no database, so no row may go on calling one unfinished: running
         // this again would drop it. It may be one somebody else just made, or a
         // forced site's own, still there because it's in use.
-        if (finished) {
+        if (own && !unfinished) {
             controlProvider->RunInTransaction([&](Transaction& transaction) {
                 TableHelpers::Tenants(controlDatabaseHelper)
-                    .SetStatus(transaction, spec.siteKey, own->status);
+                    .FinishSetup(transaction, spec.siteKey, finalStatus);
             });
         } else if (!own) {
             controlProvider->RunInTransaction([&](Transaction& transaction) {
@@ -332,18 +336,18 @@ ProvisionTenantResult ProvisionTenant(
         }
     }
 
-    // 4. Finished. A forced one goes back to the status it had: remaking a
+    // 4. Finished. A remade one goes back to the status it had: remaking a
     //    suspended site doesn't open it.
-    result.created = !finished;
+    result.created = !remade;
     controlProvider->RunInTransaction([&](Transaction& transaction) {
-        if (spec.firstDomain && finished) {
+        if (spec.firstDomain && remade) {
             // Another site may have taken it since step 1.
             CheckDomainIsFree(transaction, controlDatabaseHelper, spec.firstDomain, own->id);
             SaveFirstDomain(
                 transaction, controlDatabaseHelper, result.tenantId, *spec.firstDomain);
         }
-        TableHelpers::Tenants(controlDatabaseHelper).SetStatus(transaction, spec.siteKey,
-            result.created ? DbSchema::kTenantStatusActive : std::string_view(own->status));
+        TableHelpers::Tenants(controlDatabaseHelper)
+            .FinishSetup(transaction, spec.siteKey, finalStatus);
     });
 
     LogInfo() << "[provision_tenant] event=done site=" << spec.siteKey

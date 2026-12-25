@@ -59,6 +59,8 @@ TEST(MakeControlDatabaseInfoTest, TenantsTableColumnsUniquesAndDefaults) {
     std::string defaultValue;
     ASSERT_TRUE(table.GetColumn(kTenantsStatus).IsDefault(defaultValue));
     EXPECT_EQ(defaultValue, "'active'");
+    ASSERT_TRUE(table.GetColumn(kTenantsStatusBeforeSetup).IsDefault(defaultValue));
+    EXPECT_EQ(defaultValue, "''");
     ASSERT_TRUE(table.GetColumn(kTenantsMaxConnections).IsDefault(defaultValue));
     EXPECT_EQ(defaultValue, "1");
     ASSERT_TRUE(table.GetColumn(kTenantsCreatedUs).IsDefault(defaultValue));

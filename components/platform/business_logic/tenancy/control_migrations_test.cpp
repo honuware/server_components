@@ -21,6 +21,7 @@ TEST(ControlDatabaseMigrationsTest, IdsAreTheControlDatabasesOwnAndDistinct) {
         EXPECT_TRUE(ids.insert(migration.id).second) << migration.id;
     }
     EXPECT_TRUE(ids.count("control/0001_tenant_domains"));
+    EXPECT_TRUE(ids.count("control/0002_tenants_status_before_setup"));
 }
 
 TEST(ControlDatabaseMigrationsTest, AddsTheDomainsTableOnceAndRunsAgain) {

@@ -31,6 +31,13 @@ std::vector<Migration::Migration> BuildControlMigrations() {
              CreateControlTableIfMissing(transaction, DbSchema::kTenantDomainsTable);
              transaction.RunSqlStatement(DbSchema::TenantDomainsOnePrimaryIndexSql());
          }},
+        {Migration::NamespacedMigrationId(
+             kControlMigrationNamespace, "0002_tenants_status_before_setup"),
+         [](Transaction& transaction) {
+             transaction.RunSqlStatement(
+                 "ALTER TABLE tenants ADD COLUMN IF NOT EXISTS status_before_setup "
+                 "VARCHAR NOT NULL DEFAULT ''");
+         }},
     };
 }
 

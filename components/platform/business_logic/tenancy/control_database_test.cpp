@@ -119,6 +119,7 @@ TEST(ControlDatabaseTest, OneMadeBeforeTheDomainsTableGainsItAndKeepsItsRows) {
         const auto info = DbSchema::MakeControlDatabaseInfo(scratch.Name());
         DbOps::CreateTable(transaction, info, DbSchema::kTenantsTable);
         DbOps::CreateTable(transaction, info, DbSchema::kSchemaMigrationsTable);
+        transaction.RunSqlStatement("ALTER TABLE tenants DROP COLUMN status_before_setup");
         transaction.RunSqlStatement("INSERT INTO tenants (site_key, database_name, display_name) "
             "VALUES ('kept', 'kept_db', 'Kept Studio')");
     });
@@ -130,6 +131,7 @@ TEST(ControlDatabaseTest, OneMadeBeforeTheDomainsTableGainsItAndKeepsItsRows) {
     EXPECT_EQ(OneValue(control, "SELECT current_database()"), scratch.Name())
         << "HONUWARE_DB_NAME must not move the control database";
     EXPECT_EQ(OneValue(control, "SELECT display_name FROM tenants"), "Kept Studio");
+    EXPECT_EQ(OneValue(control, "SELECT status_before_setup FROM tenants"), "");
     EXPECT_EQ(OneValue(control, "SELECT COUNT(*) FROM tenant_domains"), "0");
     EXPECT_EQ(OneValue(control, "SELECT COUNT(*) FROM schema_migrations "
         "WHERE id = 'control/0001_tenant_domains'"), "1");
@@ -144,7 +146,7 @@ TEST(ControlDatabaseTest, ANewOneHasEveryTable) {
     DatabaseHelper control = MakeControlDatabaseHelper();
     EXPECT_EQ(OneValue(control, "SELECT COUNT(*) FROM tenants"), "0");
     EXPECT_EQ(OneValue(control, "SELECT COUNT(*) FROM tenant_domains"), "0");
-    EXPECT_EQ(OneValue(control, "SELECT COUNT(*) FROM schema_migrations"), "1");
+    EXPECT_EQ(OneValue(control, "SELECT COUNT(*) FROM schema_migrations"), "2");
 }
 
 }  // namespace

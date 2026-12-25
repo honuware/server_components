@@ -19,6 +19,12 @@ TenantRow RowFromKeyValueTable(const KeyValueTable& row) {
     result.status = row.at(std::string(DbSchema::kTenantsStatus));
     result.maxConnections =
         std::stoll(row.at(std::string(DbSchema::kTenantsMaxConnections)));
+    // A running server must find its sites in a control database that hasn't been
+    // brought up to date yet, and so has no such column.
+    const auto before = row.find(std::string(DbSchema::kTenantsStatusBeforeSetup));
+    if (before != row.end()) {
+        result.statusBeforeSetup = before->second;
+    }
     return result;
 }
 
@@ -121,6 +127,20 @@ void Tenants::SetColumn(Transaction& transaction, std::string_view siteKey,
 void Tenants::SetStatus(
     Transaction& transaction, std::string_view siteKey, std::string_view status) {
     SetColumn(transaction, siteKey, DbSchema::kTenantsStatus, status);
+}
+
+void Tenants::BeginSetup(Transaction& transaction, std::string_view siteKey) {
+    transaction.RunSqlStatement(
+        "UPDATE tenants SET status_before_setup = status, status = $1, updated_us = now_us() "
+        "WHERE site_key = $2 AND status <> $3",
+        DbSchema::kTenantStatusProvisioning, siteKey, DbSchema::kTenantStatusProvisioning);
+}
+
+void Tenants::FinishSetup(
+    Transaction& transaction, std::string_view siteKey, std::string_view status) {
+    transaction.RunSqlStatement(
+        "UPDATE tenants SET status = $1, status_before_setup = '', updated_us = now_us() "
+        "WHERE site_key = $2", status, siteKey);
 }
 
 void Tenants::SetDisplayName(

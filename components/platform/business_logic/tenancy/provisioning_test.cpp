@@ -165,6 +165,16 @@ struct Deployment {
             tenants.SetStatus(transaction, "acme", status);
         });
     }
+    void AddDomain(const std::string& domain, bool primary) {
+        InControl([&](Transaction& transaction, auto& tenants, auto& domains) {
+            TableHelpers::TenantDomainRow row;
+            row.tenantId = tenants.LookupBySiteKey(transaction, "acme")->id;
+            row.domain = domain;
+            row.isPrimary = primary;
+            row.status = std::string(DbSchema::kDomainStatusActive);
+            domains.Insert(transaction, row);
+        });
+    }
     // Each domain with its status, the primary's marked.
     std::vector<std::string> DomainStates() {
         std::vector<std::string> states;
@@ -378,6 +388,35 @@ TEST(ProvisioningTest, AForcedSetupThatCouldNotStartLeavesTheSitesDomainsAsTheyW
     EXPECT_ANY_THROW(deployment.Provision(/*force=*/true));
     EXPECT_EQ(deployment.DomainStates(), before) << "the one it has, as pending_dns";
     EXPECT_EQ(deployment.Setting("website_address"), "www.acme.example");
+}
+
+// The site is still the one it was: its domains and status aren't the spec's.
+TEST(ProvisioningTest, AForcedSetupThatFailedWhileSeedingCanBeRunAgainLikeTheFirstTime) {
+    for (std::string_view status :
+         {DbSchema::kTenantStatusSuspended, DbSchema::kTenantStatusActive}) {
+        Deployment deployment;
+        deployment.spec.firstDomain = ActivePrimaryDomain("acme.example");
+        const int64_t id = deployment.Provision().tenantId;
+        deployment.AddDomain("www.acme.example", /*primary=*/false);
+        deployment.SetStatus(status);
+        const std::vector<std::string> before = deployment.DomainStates();
+        ScopedEnvironment::Set("HONUWARE_ALLOW_DESTRUCTIVE", "1");
+
+        deployment.spec.displayName = "Not Acme";
+        deployment.failSeed = true;
+        for (int i = 0; i < 2; ++i) {
+            EXPECT_THROW(deployment.Provision(/*force=*/true), std::runtime_error);
+            EXPECT_EQ(deployment.Row()->status, "provisioning") << "nobody is served from it";
+        }
+        deployment.failSeed = false;
+        const ProvisionTenantResult result = deployment.Provision(/*force=*/true);
+        EXPECT_FALSE(result.created);
+        EXPECT_EQ(result.tenantId, id);
+        EXPECT_EQ(deployment.Row()->status, status);
+        EXPECT_EQ(deployment.Row()->displayName, "Acme");
+        EXPECT_EQ(deployment.DomainStates(), before);
+        EXPECT_EQ(deployment.Setting("website_address"), "acme.example");
+    }
 }
 
 // Visitors are sent to the primary it kept, so its cookies must be for that one.
