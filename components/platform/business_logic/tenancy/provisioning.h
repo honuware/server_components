@@ -71,6 +71,10 @@ using CreatePopulateFn =
 //      to install schema + seed data, and write spec.settings.
 //   4. Make the row 'active'.
 //
+// `force` on a finished site keeps its row and domains, and it ends with the status
+// it had. Its first domain is only written in step 4, so when its database can't be
+// removed (it's in use), the site is left as it was.
+//
 // If 3 fails, the row stays 'provisioning'; running it again with the same site
 // key and database name drops the unfinished database and starts it over.
 //

@@ -238,6 +238,7 @@ ProvisionTenantResult ProvisionTenant(
         own = FindOwnRow(transaction, controlDatabaseHelper, spec, force);
     });
     const bool unfinished = own && own->status == DbSchema::kTenantStatusProvisioning;
+    const bool finished = own && !unfinished;
     const bool databaseExists = DatabaseExists(noDatabaseHelper, spec.databaseName);
     if (databaseExists && !unfinished) {
         if (!force) {
@@ -268,7 +269,9 @@ ProvisionTenantResult ProvisionTenant(
             TableHelpers::TenantDomains(controlDatabaseHelper)
                 .DeleteForProvisioningTenant(transaction, result.tenantId);
         }
-        if (spec.firstDomain) {
+        // A finished site keeps the domains it has until step 4: its database may
+        // yet turn out to be in use, and then it goes on as it was.
+        if (spec.firstDomain && !finished) {
             SaveFirstDomain(
                 transaction, controlDatabaseHelper, result.tenantId, *spec.firstDomain);
         }
@@ -288,7 +291,7 @@ ProvisionTenantResult ProvisionTenant(
         // We made no database, so no row may go on calling one unfinished: running
         // this again would drop it. It may be one somebody else just made, or a
         // forced site's own, still there because it's in use.
-        if (own && !unfinished) {
+        if (finished) {
             controlProvider->RunInTransaction([&](Transaction& transaction) {
                 TableHelpers::Tenants(controlDatabaseHelper)
                     .SetStatus(transaction, spec.siteKey, own->status);
@@ -313,8 +316,14 @@ ProvisionTenantResult ProvisionTenant(
 
     // 4. Finished. A forced one goes back to the status it had: remaking a
     //    suspended site doesn't open it.
-    result.created = !own || unfinished;
+    result.created = !finished;
     controlProvider->RunInTransaction([&](Transaction& transaction) {
+        if (spec.firstDomain && finished) {
+            // Another site may have taken it since step 1.
+            CheckDomainIsFree(transaction, controlDatabaseHelper, spec.firstDomain, own->id);
+            SaveFirstDomain(
+                transaction, controlDatabaseHelper, result.tenantId, *spec.firstDomain);
+        }
         TableHelpers::Tenants(controlDatabaseHelper).SetStatus(transaction, spec.siteKey,
             result.created ? DbSchema::kTenantStatusActive : std::string_view(own->status));
     });

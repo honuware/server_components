@@ -165,6 +165,14 @@ struct Deployment {
             tenants.SetStatus(transaction, "acme", status);
         });
     }
+    // Each domain with its status, the primary's marked.
+    std::vector<std::string> DomainStates() {
+        std::vector<std::string> states;
+        for (const TableHelpers::TenantDomainRow& row : Domains()) {
+            states.push_back(row.domain + " " + row.status + (row.isPrimary ? " primary" : ""));
+        }
+        return states;
+    }
     std::vector<TableHelpers::TenantDomainRow> Domains() {
         std::vector<TableHelpers::TenantDomainRow> rows;
         InControl([&](Transaction& transaction, auto& tenants, auto& domains) {
@@ -351,6 +359,25 @@ TEST(ProvisioningTest, AForcedSetupThatCouldNotStartLeavesTheSiteAsItWas) {
     EXPECT_ANY_THROW(deployment.Provision(/*force=*/true));
     EXPECT_EQ(deployment.Row()->status, "active");
     EXPECT_EQ(deployment.Setting("kept"), "from the seed");
+}
+
+TEST(ProvisioningTest, AForcedSetupThatCouldNotStartLeavesTheSitesDomainsAsTheyWere) {
+    Deployment deployment;
+    deployment.spec.firstDomain = ActivePrimaryDomain("www.acme.example");
+    deployment.Provision();
+    const std::vector<std::string> before = deployment.DomainStates();
+    ScopedEnvironment::Set("HONUWARE_ALLOW_DESTRUCTIVE", "1");
+    DatabaseHelper inUse = MakeNamedDatabaseHelper(deployment.siteScratch.Name());
+
+    deployment.spec.firstDomain = ActivePrimaryDomain("acme.platform.example");
+    EXPECT_ANY_THROW(deployment.Provision(/*force=*/true));
+    EXPECT_EQ(deployment.DomainStates(), before) << "a new primary";
+
+    deployment.spec.firstDomain = FirstDomain{};
+    deployment.spec.firstDomain->domain = "www.acme.example";
+    EXPECT_ANY_THROW(deployment.Provision(/*force=*/true));
+    EXPECT_EQ(deployment.DomainStates(), before) << "the one it has, as pending_dns";
+    EXPECT_EQ(deployment.Setting("website_address"), "www.acme.example");
 }
 
 TEST(ProvisioningTest, RefusesASetupThatIsRunningElsewhere) {
