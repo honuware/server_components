@@ -1,7 +1,10 @@
 #include "password_policy.h"
 
+#include <cstddef>
+#include <initializer_list>
 #include <memory>
 #include <string>
+#include <string_view>
 
 #include <gmock/gmock.h>
 #include <gtest/gtest.h>
@@ -45,6 +48,24 @@ std::string Repeat(const std::string& text, int times) {
     std::string repeated;
     for (int i = 0; i < times; ++i) repeated += text;
     return repeated;
+}
+
+// `points` in UTF-8, for letters that are clearer by their numbers.
+std::string Utf8(std::u32string_view points) {
+    std::string text;
+    for (const char32_t c : points) {
+        if (c < 0x80) {
+            text += static_cast<char>(c);
+        } else if (c < 0x800) {
+            text += static_cast<char>(0xC0 | (c >> 6));
+            text += static_cast<char>(0x80 | (c & 0x3F));
+        } else {
+            text += static_cast<char>(0xE0 | (c >> 12));
+            text += static_cast<char>(0x80 | ((c >> 6) & 0x3F));
+            text += static_cast<char>(0x80 | (c & 0x3F));
+        }
+    }
+    return text;
 }
 
 TEST(PasswordPolicyTest, FifteenCharactersAreEnoughAndFourteenAreNot) {
@@ -146,6 +167,64 @@ TEST(PasswordPolicyTest, ANameIsFoundWhateverItsAlphabetsCaseAndTheSpacesAroundI
     EXPECT_EQ(code("ask melody anything", "  Melody "), "contains_name");
     EXPECT_FALSE(PasswordPolicy::CheckName(
         std::string(kGood), { "river@example.com", "Melody", "Pond" }));
+}
+
+// Capitals that aren't the usual distance from their small letters, or are in a
+// block of their own.
+TEST(PasswordPolicyTest, EveryAlphabetsOwnCapitalsAreCapitals) {
+    PasswordRules mix;
+    mix.requireMix = true;
+    struct Letters {
+        std::string_view of;
+        std::u32string_view capitals;
+        std::u32string_view small;
+    };
+    for (const auto& [of, capitals, small] : std::initializer_list<Letters>{
+        { "Romanian", U"\u0102\u00C2\u00CE\u0218\u021A\u015E\u0162",
+          U"\u0103\u00E2\u00EE\u0219\u021B\u015F\u0163" },
+        { "Vietnamese", U"\u0102\u00C2\u0110\u00CA\u00D4\u01A0\u01AF\u1EA0\u1EBE\u1EDC\u1EEE\u1EF2\u1EF8",
+          U"\u0103\u00E2\u0111\u00EA\u00F4\u01A1\u01B0\u1EA1\u1EBF\u1EDD\u1EEF\u1EF3\u1EF9" },
+        { "Ukrainian", U"\u0490\u0404\u0406\u0407\u0416\u0429\u042C\u042E\u042F",
+          U"\u0491\u0454\u0456\u0457\u0436\u0449\u044C\u044E\u044F" },
+        { "Serbian and Macedonian", U"\u0402\u0408\u0409\u040A\u040B\u040F\u0403\u040C\u0405\u0400\u040D",
+          U"\u0452\u0458\u0459\u045A\u045B\u045F\u0453\u045C\u0455\u0450\u045D" },
+        { "Kazakh and Tatar", U"\u04D8\u0492\u049A\u04A2\u04E8\u04B0\u04AE\u04BA\u04C0\u04C1",
+          U"\u04D9\u0493\u049B\u04A3\u04E9\u04B1\u04AF\u04BB\u04CF\u04C2" },
+        { "Greek", U"\u0386\u0388\u0389\u038A\u038C\u038E\u038F\u03AA\u03AB\u0391\u03A9",
+          U"\u03AC\u03AD\u03AE\u03AF\u03CC\u03CD\u03CE\u03CA\u03CB\u03B1\u03C9" },
+        { "Greek with older accents", U"\u1F08\u1F19\u1F28\u1F38\u1F48\u1F59\u1F68\u1FBA\u1FC8\u1FCC\u1FD8\u1FEC\u038F",
+          U"\u1F00\u1F11\u1F20\u1F30\u1F40\u1F51\u1F60\u1F70\u1F72\u1FC3\u1FD0\u1FE5\u03CE" },
+        { "Croatian digraphs", U"\u01C4\u01C5\u01C7\u01C8\u01CA\u01CB",
+          U"\u01C6\u01C6\u01C9\u01C9\u01CC\u01CC" },
+        { "Azerbaijani and Hausa", U"\u018F\u0181\u018A\u0198\u01B3",
+          U"\u0259\u0253\u0257\u0199\u01B4" },
+        { "Polish, Czech and Turkish", U"\u0141\u017B\u0179\u0158\u010E\u0164\u016E\u011E\u015E\u00C7",
+          U"\u0142\u017C\u017A\u0159\u010F\u0165\u016F\u011F\u015F\u00E7" },
+        { "Welsh, Icelandic and German", U"\u0174\u0176\u0178\u00DE\u00D0\u1E9E",
+          U"\u0175\u0177\u00FF\u00FE\u00F0\u00DF" },
+        { "Pinyin and Livonian", U"\u01CD\u01CF\u01D1\u01D3\u01D9\u022A\u0230",
+          U"\u01CE\u01D0\u01D2\u01D4\u01DA\u022B\u0231" },
+    }) {
+        ASSERT_EQ(capitals.size(), small.size()) << of;
+        for (std::size_t i = 0; i < capitals.size(); ++i) {
+            SCOPED_TRACE(std::string(of) + ", letter " + std::to_string(i));
+            const std::string capital = Utf8(capitals.substr(i, 1));
+            const std::string smallOne = Utf8(small.substr(i, 1));
+            EXPECT_EQ(CodeFor(PasswordRules(), "violet " + smallOne + "nna harbour",
+                              { "", capital + "nna", "" }), "contains_name");
+            EXPECT_EQ(CodeFor(PasswordRules(), "violet " + capital + "nna harbour",
+                              { "", "", smallOne + "nna" }), "contains_name");
+            EXPECT_EQ(CodeFor(mix, capital + "nna harbour 777"), "");
+            EXPECT_EQ(CodeFor(mix, smallOne + "nna harbour 777"), "needs_mix");
+        }
+    }
+    // Stefan with its Romanian comma, and the Greek Anna, inside whole phrases.
+    EXPECT_EQ(CodeFor(PasswordRules(), Utf8(U"parola lui \u0219tefan"),
+                      { "", Utf8(U"\u0218tefan"), "" }), "contains_name");
+    EXPECT_EQ(CodeFor(PasswordRules(),
+                      Utf8(U"\u03BA\u03B1\u03BB\u03B7\u03BC\u03AD\u03C1\u03B1 "
+                           U"\u03AC\u03BD\u03BD\u03B1 \u03BC\u03BF\u03C5"),
+                      { "", Utf8(U"\u0386\u03BD\u03BD\u03B1"), "" }), "contains_name");
 }
 
 TEST(PasswordPolicyTest, AMixIsAskedForOnlyWhenTheStudioWantsOne) {
