@@ -43,7 +43,7 @@ TEST(DnsRecordTest, KnowsHowEachTypesValueIsWritten) {
         {"MX", "10 mail.host.example."}, {"MX", "0 ."}, {"SRV", "0 5 5060 sip.host.example."},
         {"CAA", "0 issue \"amazon.com\""}, {"CAA", "0 issue \";\""},
         {"TXT", "\"v=spf1 -all\""}, {"TXT", "\"a\" \"b\""}, {"TXT", "\"a\\\"b\""},
-        {"TXT", "\"\\303\\251\""}, {"TXT", QuotedTxtValue(std::string(300, '"'))}};
+        {"TXT", "\"\\303\\251\""}, {"TXT", QuotedTxtValue("x" + std::string(300, '"'))}};
     for (const auto& [type, value] : right) {
         EXPECT_TRUE(IsDnsValue(type, value)) << type << " " << value;
     }
