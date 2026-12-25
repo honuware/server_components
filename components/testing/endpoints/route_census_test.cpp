@@ -203,6 +203,7 @@ const RouteCensus::MatrixRowRegistrar g_frameworkMatrixRows({
     Row("POST", "/api/platform/support_sign_ins", kPlatformSiteOnly),
     Row("POST", "/api/admin/site_daily_totals", kPlatformSiteOnly, "The scheduler's, there."),
     Row("POST", "/api/support/sign_in", kPublicAccess, "Empty body: no such link."),
+    Row("GET", "/api/support/visits", kAdminAccess, "The site's own record of support."),
 
     // The visitors' helpdesk: for nobody signed in, whatever they hold.
     Row("GET", "/api/visitor_assistant/status", kPublicAccess, "Says whether it's available."),

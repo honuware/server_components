@@ -1,8 +1,12 @@
 #include "endpoints/support_sign_in.h"
 
 #include <algorithm>
+#include <charconv>
 #include <optional>
 #include <string>
+#include <string_view>
+#include <system_error>
+#include <utility>
 
 #include "business_logic/auth/proxy_trust.h"
 #include "business_logic/auth/server_config.h"
@@ -10,13 +14,35 @@
 #include "business_logic/console/support_sign_in.h"
 #include "business_logic/tenancy/control_database.h"
 #include "business_logic/tenancy/platform_site.h"
+#include "db_schema/auth_events.h"
 #include "endpoints/console_operator.h"
 #include "endpoints/console_route.h"
 #include "endpoints/endpoint_auth_helper.h"
+#include "sql_util/table_helpers/auth_events.h"
+#include "util/error_response.h"
+#include "util/json_value.h"
 #include "util/logging.h"
 
 namespace Endpoints {
 namespace {
+
+constexpr int64_t kSupportEventsPerPage = 100;
+
+Json::JsonObject SupportEventJson(const KeyValueTable& row) {
+    const bool started = row.at(std::string(DbSchema::kAuthEventsKind)) ==
+        DbSchema::kAuthEventsKindSupportSessionStarted;
+    Json::JsonObject event{
+        {"id", std::stoll(row.at(std::string(DbSchema::kAuthEventsId)))},
+        {"kind", started ? "started" : "ended"},
+        {"when_us", std::stoll(row.at(std::string(DbSchema::kAuthEventsWhenUs)))},
+    };
+    if (started) {
+        const Json::Value detail =
+            Json::Value::FromText(row.at(std::string(DbSchema::kAuthEventsDetailJson)));
+        for (const char* name : {"operator", "reason", "until_us"}) event[name] = detail[name];
+    }
+    return event;
+}
 
 // The port the operator's own address has, when this isn't production: there, every
 // site is http://<site>.localhost on one port.
@@ -42,6 +68,11 @@ public:
             .methods(crow::HTTPMethod::Post)(
                 [=](const crow::request& req, crow::response& resp) {
                     HandleConsoleRoute(webApp, req, resp, &PostSupportSignIn);
+                });
+        CROW_ROUTE(webApp->GetApp(), "/api/support/visits")
+            .methods(crow::HTTPMethod::Get)(
+                [=](const crow::request& req, crow::response& resp) {
+                    HandleConsoleRoute(webApp, req, resp, &GetSupportVisits);
                 });
     }
 } g_setupRouting;
@@ -125,6 +156,39 @@ void PostSupportSignIn(
         throw;
     }
     resp = ConsoleJson({{"until_us", visit.untilUs}});
+}
+
+void GetSupportVisits(
+    EndpointAuthHelper& helper, const crow::request& req, crow::response& resp) {
+    helper.GetTransactionProvider()->RunInTransaction([&](Transaction& transaction) {
+        if (!helper.GetSession().IsLoggedIn()) {
+            resp = ErrorResponse::NotAuthenticated("Login required");
+            return;
+        }
+        if (!helper.GetSession().IsAdmin(transaction)) {
+            resp = ErrorResponse::NotAuthorized("Admin required");
+            return;
+        }
+        int64_t before = 0;
+        if (const char* value = req.url_params.get("before")) {
+            const std::string_view text(value);
+            const auto [end, error] =
+                std::from_chars(text.data(), text.data() + text.size(), before);
+            if (error != std::errc() || end != text.data() + text.size() || before <= 0) {
+                resp = ErrorResponse::ValidationError("It must be an event's id.", "before");
+                return;
+            }
+        }
+        const KeyValueTableArray rows = TableHelpers::AuthEvents(helper.GetDatabaseHelper())
+            .SupportVisits(transaction, before, kSupportEventsPerPage + 1);
+        Json::JsonArray events;
+        for (const KeyValueTable& row : rows) {
+            if (static_cast<int64_t>(events.size()) == kSupportEventsPerPage) break;
+            events.push_back(Json::Value(SupportEventJson(row)));
+        }
+        const bool more = rows.size() > events.size();
+        resp = ConsoleJson({{"events", Json::Value(std::move(events))}, {"more", more}});
+    });
 }
 
 }  // namespace Endpoints

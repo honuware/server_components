@@ -74,4 +74,15 @@ KeyValueTableArray AuthEvents::RecentByPersonAndKind(
         std::to_string(windowMicros));
 }
 
+KeyValueTableArray AuthEvents::SupportVisits(
+    Transaction& transaction, int64_t beforeId, int64_t limit) {
+    return transaction.RunSqlStatementReturningKeyValueTableArray(
+        "SELECT id, kind, when_us, detail_json FROM auth_events "
+        "WHERE kind IN ($1, $2) AND ($3::bigint = 0 OR id < $3::bigint) "
+        "ORDER BY id DESC LIMIT $4::bigint",
+        DbSchema::kAuthEventsKindSupportSessionStarted,
+        DbSchema::kAuthEventsKindSupportSessionEnded,
+        std::to_string(beforeId), std::to_string(limit));
+}
+
 }  // namespace TableHelpers

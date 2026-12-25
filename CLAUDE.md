@@ -85,7 +85,8 @@ Layer intent:
   rights. A route that changes a password, a role or a payment key calls
   `EndpointAuthHelper::RequireNotSupport` after its own checks. Anything that lists,
   counts, reports on or mails people leaves that row out
-  (`TableHelpers::NotSupportPersonSql`).
+  (`TableHelpers::NotSupportPersonSql`). The site's administrators read when support
+  came, who and why at `GET /api/support/visits`.
 - **video** — `components/video`, one layer above `platform`: the video catalog's
   tables, access rules, share links and `/api/video*` routes. **Opt-in**: nothing
   below it may name it, and its tests go to `${HONUWARE_VIDEO_TESTS_TARGET}`, never

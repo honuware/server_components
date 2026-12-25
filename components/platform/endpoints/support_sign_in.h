@@ -27,4 +27,13 @@ void PostPlatformSupportSignIn(
 void PostSupportSignIn(
     EndpointAuthHelper& helper, const crow::request& req, crow::response& resp);
 
+// GET /api/support/visits, for the site's own administrators: when the platform's
+// support opened the site and signed out, from its auth_events, newest first.
+//   {"events": [{"id", "kind": "started", "when_us", "operator", "reason", "until_us"},
+//               {"id", "kind": "ended", "when_us"}], "more"}
+// A hundred at a time; "?before=<id>" gives the ones before that. A visit nobody
+// signed out of has no "ended": it ended at "until_us".
+void GetSupportVisits(
+    EndpointAuthHelper& helper, const crow::request& req, crow::response& resp);
+
 }  // namespace Endpoints

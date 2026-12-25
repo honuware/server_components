@@ -14,7 +14,8 @@ namespace TableHelpers {
 //
 // All writes go through RecordEvent. Reads are intended for
 // incident-investigation workflows or admin reports — there's no
-// generic CRUD path to this table.
+// generic CRUD path to this table. A site's administrators see
+// only SupportVisits (GET /api/support/visits).
 class AuthEvents {
 public:
     AuthEvents(DatabaseHelper databaseHelper);
@@ -51,6 +52,11 @@ public:
         int64_t personId,
         std::string_view kind,
         int64_t windowMicros);
+
+    // When the platform's support opened the site and signed out (Multi-tenant
+    // Phase 12), newest first: id, kind, when_us and detail_json, never the
+    // address or browser. `beforeId` of 0 starts from the newest.
+    KeyValueTableArray SupportVisits(Transaction& transaction, int64_t beforeId, int64_t limit);
 
 private:
     DatabaseHelper databaseHelper_;

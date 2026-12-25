@@ -15,7 +15,8 @@ namespace DbSchema {
 	// Privacy note: this table holds PII (IP, user agent, sometimes
 	// email indirectly via person_id). It is intentionally NOT
 	// exposed via the generic CRUD endpoints — same pattern as
-	// `login_attempts` and `sessions`.
+	// `login_attempts` and `sessions`. The one part a site's administrators
+	// can read is the support visits, by GET /api/support/visits.
 	inline constexpr std::string_view kAuthEventsTable = "auth_events";
 	inline constexpr std::string_view kAuthEventsId = "id";
 	// One of the kind constants below. Kept as TEXT (not an enum
