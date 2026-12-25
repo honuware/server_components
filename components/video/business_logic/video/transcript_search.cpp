@@ -12,8 +12,9 @@ namespace Video {
 
 namespace {
 
-// The words, apart by white space or a slash as DbSchema::SearchableWords has them, that hold something to look for. A character
-// outside ASCII counts: it may be a letter of another alphabet.
+// The words that hold something to look for, parted by white space or by a slash,
+// as DbSchema::SearchableWords parts a line's. A character outside ASCII counts:
+// it may be a letter of another alphabet.
 std::vector<std::string> WordsOf(std::string_view text) {
     std::vector<std::string> words;
     std::string word;
@@ -49,6 +50,60 @@ std::string BeginningOf(std::string_view word) {
         quoted += c;
     }
     return quoted + "':*";
+}
+
+// The parts of a word that have an apostrophe between letters, "don't" of
+// "(don't)", each as a regular expression that finds it where a word begins. The
+// apostrophe may be straight or curly, in the line and in what was typed.
+//
+// Postgres splits a word at its apostrophe, so its own search would take "done,
+// take" for "don't".
+std::vector<std::string> ApostropheWordsOf(std::string_view word) {
+    constexpr std::string_view kCurly = "\xE2\x80\x99";
+    std::vector<std::string> patterns;
+    std::string letters;         // only letters and digits: nothing to escape
+    bool hasApostrophe = false;  // one with a letter on each side
+    bool afterApostrophe = false;
+    const auto finish = [&] {
+        if (hasApostrophe) {
+            patterns.push_back("(^|[^[:alnum:]])" + letters);
+        }
+        letters.clear();
+        hasApostrophe = false;
+        afterApostrophe = false;
+    };
+    for (size_t i = 0; i < word.size();) {
+        const auto c = static_cast<unsigned char>(word[i]);
+        const bool curly = word.substr(i, kCurly.size()) == kCurly;
+        if (c == '\'' || curly) {
+            if (afterApostrophe) {
+                finish();
+            }
+            afterApostrophe = !letters.empty();
+            i += curly ? kCurly.size() : 1;
+            continue;
+        }
+        const size_t length = c < 0x80 ? 1 : c < 0xE0 ? 2 : c < 0xF0 ? 3 : 4;
+        // Outside ASCII, U+0080 to U+00BF and U+2000 to U+207F are punctuation: the
+        // other quotes, dashes and dots.
+        const bool punctuation = c == 0xC2 || word.substr(i, 2) == "\xE2\x80"
+            || word.substr(i, 2) == "\xE2\x81";
+        const bool letter = (c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z')
+            || (c >= '0' && c <= '9') || (c >= 0x80 && !punctuation);
+        if (!letter) {
+            finish();
+        } else {
+            if (afterApostrophe) {
+                letters += "['\xE2\x80\x99]";
+                hasApostrophe = true;
+                afterApostrophe = false;
+            }
+            letters += word.substr(i, length);
+        }
+        i += length;
+    }
+    finish();
+    return patterns;
 }
 
 }  // namespace
@@ -89,11 +144,20 @@ TranscriptMatches TranscriptSearch::Find(
 
     ExecParamsHelper params;
     std::string query;
+    std::string asSaid;
     for (const std::string& word : words) {
         query += (query.empty() ? "(to_tsquery('simple'::regconfig, "
                                 : " && (to_tsquery('simple'::regconfig, ")
-            + params.AddParam(BeginningOf(word))
-            + ") || plainto_tsquery('english'::regconfig, " + params.AddParam(word) + "))";
+            + params.AddParam(BeginningOf(word)) + ")";
+        const std::vector<std::string> patterns = ApostropheWordsOf(word);
+        for (const std::string& pattern : patterns) {
+            asSaid += " AND l.words ~* " + params.AddParam(pattern);
+        }
+        // The stem of "we're" is "re", which "you're" has as well.
+        if (patterns.empty()) {
+            query += " || plainto_tsquery('english'::regconfig, " + params.AddParam(word) + ")";
+        }
+        query += ")";
     }
     const std::string access = TableHelpers::VideoViewerCondition(viewer, params);
     const std::string limit =
@@ -104,7 +168,8 @@ TranscriptMatches TranscriptSearch::Find(
         "l.language, l.start_ms, l.end_ms, l.words, "
         "row_number() OVER (PARTITION BY l.video_id ORDER BY l.start_ms, l.id) AS place "
         "FROM video_transcript_lines l JOIN videos v ON v.id = l.video_id WHERE "
-            + DbSchema::SearchableWords("l.words") + " @@ (" + query + ") AND " + access + ") "
+            + DbSchema::SearchableWords("l.words") + " @@ (" + query + ")" + asSaid
+            + " AND " + access + ") "
         "SELECT *, count(*) OVER () AS total FROM found "
         "ORDER BY place, COALESCE(added_at, created_at) DESC, id DESC LIMIT " + limit + "::bigint",
         params);

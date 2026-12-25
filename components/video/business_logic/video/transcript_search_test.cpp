@@ -92,6 +92,31 @@ TEST(VideoTranscriptSearchTest, FindsEveryWordInALineWhateverItsForm) {
     });
 }
 
+// Postgres splits a word at its apostrophe, and a line may have a word that begins
+// with each half.
+TEST(VideoTranscriptSearchTest, AWordWithAnApostropheIsFoundOnlyWhereItWasSaid) {
+    TestDatabaseUtil testDb;
+    testDb.RunInTransaction("TranscriptSearchApostrophe", [&](Transaction& transaction) {
+        Site site{ transaction, testDb };
+        site.Add("Class", { "You're done, take a rest", "Don, take a rest",
+            "Heels down, she'll spot you" });
+        for (const char* typed : { "don't", "don\u2019t", "\"don't\"", "we're", "he'll" }) {
+            EXPECT_THAT(site.Places(typed), IsEmpty()) << typed;
+            EXPECT_EQ(site.Find(typed).total, 0) << typed;
+        }
+        EXPECT_THAT(site.NothingFoundFor(), ::testing::Contains("don't:2"));
+
+        site.Add("Other", { "I said \u201cDon\u2019t\u201d.", "(don't) stop", "L'\u00e9quipe" });
+        for (const char* typed : { "don't", "DON'T", "don\u2019t", "\u201cdon\u2019t\u201d", "don't," }) {
+            EXPECT_THAT(site.Places(typed), ElementsAre("Other@0", "Other@1000")) << typed;
+        }
+        EXPECT_THAT(site.Places("don't stop"), ElementsAre("Other@1000"));
+        EXPECT_THAT(site.Places("l'\u00e9qui"), ElementsAre("Other@2000"));  // its beginning
+        EXPECT_THAT(site.Places("\u00e9quipe"), ElementsAre("Other@2000"));
+        EXPECT_THAT(site.Places("she'll"), ElementsAre("Class@2000"));
+    });
+}
+
 // Postgres reads "hip/shoulder" as the path of a file: one word.
 TEST(VideoTranscriptSearchTest, WordsJoinedByASlashAreFoundOneAtATime) {
     TestDatabaseUtil testDb;

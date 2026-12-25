@@ -50,7 +50,8 @@ public:
 
     // The lines that have every word of `text`, in any order and whatever their
     // capitals. A word is found by its beginning ("hand" finds "handstand") and
-    // by its English stem ("handstands" does too).
+    // by its English stem ("handstands" does too). One with an apostrophe has no
+    // stem: "don't" finds only the words that begin with "don't".
     //
     // Only from the videos the viewer may be shown, by
     // TableHelpers::VideoViewerCondition in the same query: the rule every list of
