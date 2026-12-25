@@ -82,7 +82,7 @@ TEST(VideoMigrationsTest, FindingVideosReachesADatabaseMadeBeforeIt) {
     TestDatabaseUtil testDb;
     testDb.RunInTransaction("VideoMigrationsFinding", [&](Transaction& transaction) {
         const std::vector<Migration> migrations = BuildVideoMigrations();
-        ASSERT_EQ(migrations.size(), 4u);
+        ASSERT_EQ(migrations.size(), 5u);
         EXPECT_EQ(migrations[3].id, "honuware_video/0004_finding_videos");
         // What a new database has, to compare with.
         DbSchema::CreateVideoLibraryIndexes(transaction);
@@ -133,6 +133,61 @@ TEST(VideoMigrationsTest, FindingVideosReachesADatabaseMadeBeforeIt) {
         EXPECT_EQ(LibrarySchema(transaction), asNew);
         EXPECT_EQ(transaction.RunSqlStatementReturningOneValue(
             "SELECT count(*) FROM video_categories"), "1");
+    });
+}
+
+// Every column, index and constraint of the two tables 0005 makes, as text.
+std::string TranscriptSchema(Transaction& transaction) {
+    const std::string tables = "('video_transcript_lines', 'video_search_totals')";
+    return transaction.RunSqlStatementReturningOneValue(
+        "SELECT (SELECT string_agg(table_name || '.' || column_name || ':' || data_type || ':' "
+        "|| is_nullable, ',' ORDER BY table_name, column_name) FROM information_schema.columns "
+        "WHERE table_schema = current_schema() AND table_name IN " + tables + ") || ' ' || "
+        "(SELECT string_agg(indexdef, ',' ORDER BY indexname) FROM pg_indexes "
+        "WHERE schemaname = current_schema() AND tablename IN " + tables + ") || ' ' || "
+        "(SELECT string_agg(conname, ',' ORDER BY conname) FROM pg_constraint c "
+        "JOIN pg_class t ON t.oid = c.conrelid WHERE t.relname IN " + tables + ")");
+}
+
+TEST(VideoMigrationsTest, TranscriptsReachADatabaseMadeBeforeThemAndASecondRunChangesNothing) {
+    TestDatabaseUtil testDb;
+    testDb.RunInTransaction("VideoMigrationsTranscripts", [&](Transaction& transaction) {
+        const std::vector<Migration> migrations = BuildVideoMigrations();
+        ASSERT_EQ(migrations.size(), 5u);
+        EXPECT_EQ(migrations[4].id, "honuware_video/0005_video_transcripts");
+        // What a new database has, to compare with.
+        CreateVideoTables(transaction, ComposedInfo());
+        const std::string asNew = TranscriptSchema(transaction);
+        EXPECT_NE(asNew.find("video_transcript_lines_words_index"), std::string::npos) << asNew;
+
+        DbOps::DropTable(transaction, "video_transcript_lines");
+        DbOps::DropTable(transaction, "video_search_totals");
+        ASSERT_FALSE(DbMeta::FindMissingSchema(transaction, ComposedInfo()).Empty());
+        migrations[4].apply(transaction);
+        const DbMeta::MissingSchema missing =
+            DbMeta::FindMissingSchema(transaction, ComposedInfo());
+        EXPECT_TRUE(missing.Empty()) << DbMeta::DescribeMissingSchema(missing);
+        EXPECT_EQ(TranscriptSchema(transaction), asNew);
+
+        // Twice changes nothing: not the schema, and not a row.
+        const std::string owner = std::to_string(
+            testDb.AddPerson(transaction, "transcript-owner@example.com", "T", "O", "hash"));
+        transaction.RunSqlStatement(
+            "WITH video AS (INSERT INTO videos (title, owner_person_id) VALUES ('Class', $1::bigint) "
+            "RETURNING id) INSERT INTO video_transcript_lines "
+            "(video_id, language, start_ms, end_ms, words) SELECT id, 'en', 10, 20, 'Hollow body' "
+            "FROM video", owner);
+        transaction.RunSqlStatement(
+            "INSERT INTO video_search_totals (day, words, search_count) "
+            "VALUES ('2026-12-24', 'wrists', 7)");
+        const std::string rows =
+            "SELECT (SELECT string_agg(l::text, ';') FROM video_transcript_lines l) "
+            "|| (SELECT string_agg(t::text, ';') FROM video_search_totals t)";
+        const std::string before = transaction.RunSqlStatementReturningOneValue(rows);
+        EXPECT_NE(before.find("Hollow body"), std::string::npos) << before;
+        migrations[4].apply(transaction);
+        EXPECT_EQ(transaction.RunSqlStatementReturningOneValue(rows), before);
+        EXPECT_EQ(TranscriptSchema(transaction), asNew);
     });
 }
 
@@ -213,7 +268,7 @@ TEST(VideoMigrationsTest, TemplatesAndChaptersReachADatabaseThatHasOnlyTheFirst)
     testDb.RunInTransaction("VideoMigrationsLater", [&](Transaction& transaction) {
         DropVideoTables(transaction);
         const std::vector<Migration> migrations = BuildVideoMigrations();
-        ASSERT_EQ(migrations.size(), 4u);
+        ASSERT_EQ(migrations.size(), 5u);
         EXPECT_EQ(migrations[1].id, "honuware_video/0002_video_templates");
         EXPECT_EQ(migrations[2].id, "honuware_video/0003_video_chapters");
         migrations[0].apply(transaction);

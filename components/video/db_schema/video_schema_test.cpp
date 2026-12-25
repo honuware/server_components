@@ -11,6 +11,7 @@
 #include "db_schema/video_access_permissions.h"
 #include "db_schema/video_share_links.h"
 #include "db_schema/video_sources.h"
+#include "db_schema/video_transcripts.h"
 #include "db_schema/videos.h"
 #include "sql_util/database_access/database_metadata.h"
 #include "sql_util/database_access/schema_check.h"
@@ -85,7 +86,7 @@ TEST(VideoSchemaTest, CreationOrderMatchesMakeVideoTables) {
         "videos", "video_sources", "video_access_permissions", "video_share_links",
         "video_templates", "chapter_kinds", "video_chapters", "video_categories",
         "video_instructors", "video_tags", "video_tag_assignments", "video_watches",
-        "video_saves", "video_saved_views" }));
+        "video_saves", "video_saved_views", "video_transcript_lines", "video_search_totals" }));
 }
 
 // An app that calls none of the video functions gets no video table.
@@ -102,7 +103,8 @@ TEST(VideoSchemaTest, EveryChildTableReferencesVideos) {
     testDb.RunInTransaction("VideoSchemaChildren", [&](Transaction& transaction) {
         EXPECT_THAT(DbMeta::ListChildTables(transaction, kVideosTable), UnorderedElementsAre(
             "video_sources", "video_access_permissions", "video_share_links", "video_chapters",
-            "video_instructors", "video_tag_assignments", "video_watches", "video_saves"));
+            "video_instructors", "video_tag_assignments", "video_watches", "video_saves",
+            "video_transcript_lines"));
     });
 }
 
@@ -113,6 +115,35 @@ TEST(VideoSchemaTest, AVideoStartsWithNoCategoryAndNoAddedTime) {
         EXPECT_EQ(transaction.RunSqlStatementReturningOneValue(
             "SELECT count(*) FROM videos WHERE id = $1::bigint AND category_id IS NULL "
             "AND added_at IS NULL", video), "1");
+    });
+}
+
+// Postgres uses an index on an expression only for a query with the very same one.
+TEST(VideoSchemaTest, SearchingTranscriptsUsesItsIndex) {
+    TestDatabaseUtil testDb;
+    testDb.RunInTransaction("VideoSchemaTranscriptIndex", [&](Transaction& transaction) {
+        CreateVideoTranscriptIndexes(transaction);
+        CreateVideoTranscriptIndexes(transaction);
+        transaction.RunSqlStatement("SET LOCAL enable_seqscan = off");
+        std::string plan;
+        for (const KeyValueTable& row : transaction.RunSqlStatementReturningKeyValueTableArray(
+                 "EXPLAIN SELECT l.id FROM video_transcript_lines l WHERE "
+                 + SearchableWords("l.words") + " @@ to_tsquery('simple', $1)", "hollow")) {
+            plan += row.begin()->second + "\n";
+        }
+        EXPECT_NE(plan.find("video_transcript_lines_words_index"), std::string::npos) << plan;
+    });
+}
+
+TEST(VideoSchemaTest, ATranscriptLineEndsNoSoonerThanItStarts) {
+    TestDatabaseUtil testDb;
+    testDb.RunInTransaction("VideoSchemaTranscriptTimes", [&](Transaction& transaction) {
+        const std::string insert = "INSERT INTO video_transcript_lines "
+            "(video_id, language, words, start_ms, end_ms) VALUES ("
+            + AddVideo(transaction, testDb) + ", 'en', 'Hello', ";
+        EXPECT_FALSE(IsRefused(transaction, insert + "5, 5)"));
+        EXPECT_TRUE(IsRefused(transaction, insert + "5, 4)"));
+        EXPECT_TRUE(IsRefused(transaction, insert + "-1, 4)"));
     });
 }
 

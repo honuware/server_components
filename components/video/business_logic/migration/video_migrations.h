@@ -15,7 +15,7 @@ inline constexpr std::string_view kVideoMigrationNamespace = "honuware_video";
 // BuildAllMigrations, after the framework's stream (the tables reference people
 // and permissions) and before its own (whose migrations may reference videos).
 //
-// The next one is "0005_...", built with NamespacedMigrationId. As in the
+// The next one is "0006_...", built with NamespacedMigrationId. As in the
 // framework's stream, each must be safe on a new database, which already has
 // everything and an empty schema_migrations.
 std::vector<Migration> BuildVideoMigrations();

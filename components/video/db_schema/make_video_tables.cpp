@@ -6,6 +6,7 @@
 #include "db_schema/video_share_links.h"
 #include "db_schema/video_sources.h"
 #include "db_schema/video_templates.h"
+#include "db_schema/video_transcripts.h"
 #include "db_schema/videos.h"
 
 namespace DbSchema {
@@ -26,6 +27,8 @@ namespace DbSchema {
 		MakeVideoWatchesTable(databaseInfo);
 		MakeVideoSavesTable(databaseInfo);
 		MakeVideoSavedViewsTable(databaseInfo);
+		MakeVideoTranscriptLinesTable(databaseInfo);
+		MakeVideoSearchTotalsTable(databaseInfo);
 	}
 
 }  // namespace DbSchema

@@ -14,6 +14,8 @@ target_sources(honuware_video
     video_sources.cpp
     video_templates.h
     video_templates.cpp
+    video_transcripts.h
+    video_transcripts.cpp
     videos.h
     videos.cpp
 )
