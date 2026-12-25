@@ -140,7 +140,8 @@ TEST(ControlDatabaseTest, OneMadeBeforeTheDomainsTableGainsItAndKeepsItsRows) {
     // Phase 12's tables came too, and what support did is only ever added to.
     EXPECT_EQ(OneValue(control, "SELECT COUNT(*) FROM operator_codes"), "0");
     EXPECT_EQ(OneValue(control, "SELECT COUNT(*) FROM site_daily_totals"), "0");
-    EXPECT_ANY_THROW(OneValue(control, "DELETE FROM support_events RETURNING id"));
+    EXPECT_EQ(OneValue(control, "SELECT COUNT(*) FROM pg_trigger "
+        "WHERE tgrelid = 'support_events'::regclass AND NOT tgisinternal"), "2");
 }
 
 TEST(ControlDatabaseTest, ANewOneHasEveryTable) {

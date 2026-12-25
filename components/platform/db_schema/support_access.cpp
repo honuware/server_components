@@ -48,8 +48,13 @@ std::vector<std::string> SupportEventsAppendOnlySql() {
         "RAISE EXCEPTION 'support_events rows are never changed or removed'; "
         "END; $$",
         "DROP TRIGGER IF EXISTS support_events_append_only ON support_events",
+        // By row: removing a site whose setup failed cascades to here, and has to
+        // work when support never opened it.
         "CREATE TRIGGER support_events_append_only "
-        "BEFORE UPDATE OR DELETE OR TRUNCATE ON support_events "
+        "BEFORE UPDATE OR DELETE ON support_events "
+        "FOR EACH ROW EXECUTE FUNCTION refuse_support_events_change()",
+        "DROP TRIGGER IF EXISTS support_events_no_truncate ON support_events",
+        "CREATE TRIGGER support_events_no_truncate BEFORE TRUNCATE ON support_events "
         "FOR EACH STATEMENT EXECUTE FUNCTION refuse_support_events_change()",
     };
 }

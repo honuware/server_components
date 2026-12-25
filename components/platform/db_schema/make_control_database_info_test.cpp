@@ -119,7 +119,7 @@ TEST(MakeControlDatabaseInfoTest, TheConsolesTablesHaveTheirRules) {
     EXPECT_NE(events.find("kind IN ('started', 'ended')"), std::string::npos) << events;
     const std::string totals = DbOps::GenerateCreateTableSql(info, kSiteDailyTotalsTable);
     EXPECT_NE(totals.find("UNIQUE (tenant_id, day, metric)"), std::string::npos) << totals;
-    EXPECT_EQ(SupportEventsAppendOnlySql().size(), 3u);
+    EXPECT_EQ(SupportEventsAppendOnlySql().size(), 5u);
 }
 
 }  // namespace
