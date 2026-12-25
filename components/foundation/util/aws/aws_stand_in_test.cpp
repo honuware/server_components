@@ -167,6 +167,15 @@ TEST(AwsStandInTest, KeepsItsStateInAFileOthersCanChange) {
         ASSERT_TRUE(worker.Lookup("acme.example", "MX").has_value());
         EXPECT_EQ(worker.Lookup("acme.example", "MX")->values.at(0), "10 mx.example.");
         EXPECT_FALSE(worker.Lookup("acme.example", "TXT").has_value());
+        StandInAws(path).SetControl("public_dns", Json::JsonArray{
+            Json::JsonObject{{"name", "*.acme.example"}, {"type", "A"},
+                {"values", Json::JsonArray{std::string("192.0.2.10")}}},
+            Json::JsonObject{{"name", "mail.acme.example"}, {"type", "TXT"},
+                {"values", Json::JsonArray{std::string("\"x\"")}}}});
+        EXPECT_EQ(worker.Lookup("a.b.acme.example", "A")->name, "a.b.acme.example");
+        EXPECT_FALSE(worker.Lookup("mail.acme.example", "A").has_value())
+            << "a wildcard says nothing for a name that has a record";
+        EXPECT_FALSE(worker.Lookup("acme.example", "A").has_value());
     }
     EXPECT_TRUE(StandInAws(path).GetDistributionTenant("site-acme").has_value());
     std::filesystem::remove(path);

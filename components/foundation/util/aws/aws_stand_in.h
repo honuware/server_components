@@ -40,7 +40,8 @@ void RefuseStandInInProduction(bool productionMode, const Util::EnvironmentReade
 //   "change_live"   whether a change to a zone is everywhere (default true)
 //   "certificate"   the status of a certificate asked for (default "issued")
 //   "site_healthy"  what a new site's health check finds (default true)
-//   "public_dns"    what a domain has in public now: [{"name", "type", "values"}]
+//   "public_dns"    what a domain has in public now: [{"name", "type", "values"}].
+//                   A "*." name answers for the names under it that have nothing
 //   "fail"          {"<operation>": {"code", "message", "status", "times",
 //                   "after"}}: that many calls fail (default 1). With "after", the
 //                   call does its work first and only its answer is lost.

@@ -124,7 +124,7 @@ public:
 
     std::vector<DnsRecordSet> ReadAll() {
         // A wildcard answers for every name nobody made, so it's copied once and
-        // then not mistaken for a record of each name asked about.
+        // then not mistaken for the records of each name asked about.
         for (const DnsRecordSet& record :
              Read(std::string(kWildcardProbe), {"CNAME", "A", "AAAA", "TXT", "MX"})) {
             wildcard_[record.type] = record.values;
@@ -166,12 +166,26 @@ private:
     }
 
     void Add(const std::string& label, const std::vector<std::string>& types) {
-        for (const DnsRecordSet& record : Read(label, types)) {
-            const auto wild = wildcard_.find(record.type);
-            if (label.empty() || wild == wildcard_.end() || wild->second != record.values) {
-                found_.push_back(record);
+        const std::vector<DnsRecordSet> records = Read(label, types);
+        if (label.empty() || !IsWildcards(records, types)) {
+            found_.insert(found_.end(), records.begin(), records.end());
+        }
+    }
+
+    // Whether all that was read of a name is the wildcard's answer. A name with one
+    // record of its own gets nothing from the wildcard, so then every record is its
+    // own, even one that's the same as the wildcard's.
+    bool IsWildcards(const std::vector<DnsRecordSet>& records,
+        const std::vector<std::string>& types) const {
+        std::map<std::string, std::vector<std::string>> read;
+        for (const DnsRecordSet& record : records) read[record.type] = record.values;
+        std::map<std::string, std::vector<std::string>> wildcards;
+        for (const auto& [type, values] : wildcard_) {
+            if (std::find(types.begin(), types.end(), type) != types.end()) {
+                wildcards[type] = values;
             }
         }
+        return read == wildcards;
     }
 
     Util::PublicDns& dns_;

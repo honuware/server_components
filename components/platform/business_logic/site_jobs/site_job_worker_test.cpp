@@ -452,6 +452,29 @@ TEST(SiteJobWorkerTest, CopiesMailRecordsAndShowsNameServersOnlyOnceAPersonConfi
     EXPECT_EQ(job.confirmedBy, "Robin");
 }
 
+// A wildcard answers only for names with no record of their own.
+TEST(SiteJobWorkerTest, CopiesAHostsAddressThatIsTheSameAsTheWildcards) {
+    Platform platform;
+    platform.MakeSite();
+    platform.aws->SetControl("public_dns", JsonArray{
+        Platform::Record("*.birch.example", "A", "192.0.2.10"),
+        Platform::Record("mail.birch.example", "A", "192.0.2.10"),
+        Platform::Record("mail.birch.example", "TXT", "\"v=spf1 a -all\""),
+        Platform::Record("birch.example", "MX", "10 mail.birch.example.")});
+    const int64_t id = platform.AskForDomain("birch.example", "route53");
+    platform.MakeWorker()->RunDue();
+    const std::vector<std::string> zone = platform.Zone(id);
+    for (const std::string& record : std::vector<std::string>{
+             "A *.birch.example -> 192.0.2.10", "A mail.birch.example -> 192.0.2.10",
+             "TXT mail.birch.example -> \"v=spf1 a -all\"",
+             "MX birch.example -> 10 mail.birch.example."}) {
+        EXPECT_EQ(std::count(zone.begin(), zone.end(), record), 1) << record;
+    }
+    EXPECT_EQ(zone.size(), 5u) << "its name servers, and nothing for names only the wildcard has";
+    EXPECT_TRUE(Has(platform.Job(id).detail, "A  mail.birch.example  192.0.2.10"))
+        << platform.Job(id).detail;
+}
+
 // Even a job that was put past the confirmation.
 TEST(SiteJobWorkerTest, NoStepAfterTheConfirmationRunsWithoutIt) {
     Platform platform;

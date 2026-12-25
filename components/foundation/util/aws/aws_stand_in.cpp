@@ -218,6 +218,27 @@ void ApplyChange(JsonArray& records, const RecordChange& change) {
     }
 }
 
+// The name whose records public DNS answers with for `name`: itself, or the wildcard
+// that covers it. A name that has any record, or a name below it, has no wildcard.
+std::string NameThatAnswers(const JsonArray& records, const std::string& name) {
+    const auto exists = [&](const std::string& wanted) {
+        const std::string below = "." + wanted;
+        return std::any_of(records.begin(), records.end(), [&](const Json::Value& item) {
+            const std::string has = TextMember(item, "name");
+            return has == wanted || (has.size() > below.size() &&
+                has.compare(has.size() - below.size(), below.size(), below) == 0);
+        });
+    };
+    std::string at = name;
+    while (!exists(at)) {
+        const size_t dot = at.find('.');
+        if (dot == std::string::npos) return name;
+        at = at.substr(dot + 1);
+        if (exists("*." + at)) return "*." + at;
+    }
+    return name;
+}
+
 }  // namespace
 
 bool StandInRequested(const Util::EnvironmentReader& environment) {
@@ -524,9 +545,11 @@ std::optional<Util::DnsRecordSet> StandInAws::Lookup(
     Run("Lookup", std::string(name) + " " + std::string(type), [&](Json::Value& state) {
         const Json::Value records = Control(state, "public_dns");
         if (const JsonArray* list = records.TryGet<JsonArray>()) {
+            const std::string answers = NameThatAnswers(*list, std::string(name));
             for (const Json::Value& item : *list) {
-                if (TextMember(item, "name") == name && TextMember(item, "type") == type) {
+                if (TextMember(item, "name") == answers && TextMember(item, "type") == type) {
                     result = Util::DnsRecordFromJson(item);
+                    result->name = std::string(name);
                 }
             }
         }
