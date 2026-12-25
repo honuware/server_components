@@ -215,6 +215,10 @@ TEST(SiteJobBoardTest, APersonConfirmsTheCopiedRecordsAndAddsWhatIsMissing) {
             job.step = std::string(kStepConfirmRecords);
             job.status = "waiting";
             job.nextRunUs = std::nullopt;
+            job.progress["copied_records"] = Json::JsonArray{
+                Util::JsonFromDnsRecord({"mail.acme.example", "A", 300, {"192.0.2.20"}, "", ""}),
+                Util::JsonFromDnsRecord(
+                    {"blog.acme.example", "CNAME", 300, {"host.example."}, "", ""})};
         });
         EXPECT_THROW(confirm({}, ""), std::invalid_argument) << "somebody has to";
         const std::vector<Util::DnsRecordSet> wrong = {
@@ -224,21 +228,36 @@ TEST(SiteJobBoardTest, APersonConfirmsTheCopiedRecordsAndAddsWhatIsMissing) {
             {"acme.example", "SOA", 300, {"x"}, "", ""},
             {"acme.example", "MX", 300, {}, "", ""},
             {"www.acme.example", "CNAME", 300, {"elsewhere.example"}, "", ""},
-            {"acme.example", "A", 300, {"192.0.2.1"}, "", ""}};
+            {"acme.example", "A", 300, {"192.0.2.1"}, "", ""},
+            // What Route 53 would refuse, once nobody can change it any more.
+            {"mail.acme.example", "CNAME", 300, {"mail.host.example."}, "", ""},
+            {"blog.acme.example", "TXT", 300, {"x"}, "", ""},
+            {"acme.example", "MX", 300, {"mail.host.example."}, "", ""},
+            {"acme.example", "MX", 300, {"10 a.example.", "10 a.example."}, "", ""},
+            {"shop.acme.example", "A", 300, {"shop.example"}, "", ""},
+            {"shop.acme.example", "CNAME", 300, {"a.example", "b.example"}, "", ""},
+            {"shop.acme.example", "A", -1, {"192.0.2.1"}, "", ""},
+            {"*.acme.example", "NS", 300, {"ns1.example"}, "", ""},
+            {"_cf-challenge.www.acme.example", "TXT", 300, {"x"}, "", ""}};
         for (const Util::DnsRecordSet& record : wrong) {
             EXPECT_THROW(confirm({record}, "Pat"), std::invalid_argument)
                 << record.type << " " << record.name;
         }
+        const Util::DnsRecordSet shop{"shop.acme.example", "A", 300, {"192.0.2.1"}, "", ""};
+        const Util::DnsRecordSet shopName{"shop.acme.example", "CNAME", 300, {"a.example"}, "", ""};
+        EXPECT_THROW(confirm({shop, shop}, "Pat"), std::invalid_argument) << "the same one twice";
+        EXPECT_THROW(confirm({shop, shopName}, "Pat"), std::invalid_argument);
         EXPECT_FALSE(board.Job(id).confirmedUs.has_value()) << "a refusal confirms nothing";
 
         confirm({{"big._domainkey.acme.example", "TXT", 300, {"v=DKIM1; p=abc"}, "", ""},
+                    {"mail.acme.example", "A", 300, {"192.0.2.21"}, "", ""},
                     {"acme.example", "MX", 300, {"10 mail.example."}, "", ""}}, "Pat");
         const auto job = board.Job(id);
         EXPECT_EQ(job.confirmedBy, "Pat");
         EXPECT_TRUE(job.confirmedUs.has_value());
         EXPECT_EQ(job.nextRunUs, 0) << "a worker takes it at once";
         const Json::JsonArray added = job.progress["added_records"].Get<Json::JsonArray>();
-        ASSERT_EQ(added.size(), 2u);
+        ASSERT_EQ(added.size(), 3u) << "one in place of a copied one too";
         EXPECT_EQ(Util::DnsRecordFromJson(added[0]).values,
             std::vector<std::string>{"\"v=DKIM1; p=abc\""});
     });

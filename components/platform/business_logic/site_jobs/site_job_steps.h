@@ -100,9 +100,9 @@ class SiteJobSteps {
 public:
     explicit SiteJobSteps(SiteJobSetup setup);
 
-    // Runs job.step. It may change job.progress, tenantId and domainId, which the
-    // caller saves, even when it throws. Throws CannotSucceed, or Aws::AwsError and
-    // any other std::exception for what may pass.
+    // Runs job.step. It may change job.progress, tenantId and domainId, and take back
+    // the confirmation, all of which the caller saves, even when it throws. Throws
+    // CannotSucceed, or Aws::AwsError and any other std::exception for what may pass.
     StepResult Run(TableHelpers::SiteJobRow& job);
 
 private:

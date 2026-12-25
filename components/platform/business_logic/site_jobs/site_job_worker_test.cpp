@@ -505,6 +505,33 @@ TEST(SiteJobWorkerTest, NoStepAfterTheConfirmationRunsWithoutIt) {
     EXPECT_EQ(platform.Job(id).step, kStepConfirmRecords);
 }
 
+// Route 53 knows more reasons than we check for.
+TEST(SiteJobWorkerTest, RecordsRoute53RefusesGoBackToThePerson) {
+    Platform platform;
+    platform.MakeSite();
+    platform.aws->SetControl("dns_ready", false);
+    const auto worker = platform.MakeWorker();
+    const int64_t id = platform.AskForDomain("birch.example", "route53");
+    worker->RunDue();
+    platform.Confirm(id, {{"shop.birch.example", "A", 300, {"192.0.2.1"}, "", ""}});
+    platform.aws->FailNext("ChangeRecords", 400, "InvalidChangeBatch", "Not that one");
+    worker->RunDue();
+    SiteJobRow job = platform.Job(id);
+    EXPECT_EQ(job.status, "failed");
+    EXPECT_EQ(job.step, kStepConfirmRecords);
+    EXPECT_TRUE(Has(job.detail, "Not that one")) << job.detail;
+    EXPECT_FALSE(job.confirmedUs.has_value());
+
+    platform.Retry(id);
+    worker->RunDue();
+    EXPECT_EQ(platform.Job(id).status, "waiting") << "for the person again";
+    platform.Confirm(id, {{"shop.birch.example", "A", 300, {"192.0.2.2"}, "", ""}});
+    worker->RunDue();
+    EXPECT_EQ(platform.Job(id).step, kStepWaitDns) << platform.Job(id).detail;
+    const std::vector<std::string> zone = platform.Zone(id);
+    EXPECT_EQ(std::count(zone.begin(), zone.end(), "A shop.birch.example -> 192.0.2.2"), 1);
+}
+
 TEST(SiteJobWorkerTest, LeavesAHostedZoneItDidNotMakeAlone) {
     Platform platform;
     platform.MakeSite();

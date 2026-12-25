@@ -652,8 +652,20 @@ StepResult SiteJobSteps::AddRecords(Job& job) {
         changes.push_back({Aws::RecordChange::Action::Upsert,
             {"_cf-challenge." + name, "TXT", 300, {Util::QuotedTxtValue(endpoint)}, "", ""}});
     }
-    job.progress["change_id"] =
-        setup_.services.route53->ChangeRecords(zoneId, changes, "For the site " + job.siteKey);
+    try {
+        job.progress["change_id"] =
+            setup_.services.route53->ChangeRecords(zoneId, changes, "For the site " + job.siteKey);
+    } catch (const Aws::AwsError& error) {
+        if (error.Code() != "InvalidChangeBatch" && error.Code() != "InvalidInput") {
+            throw;
+        }
+        // Something about the records themselves, which only a person can put right.
+        job.confirmedBy.clear();
+        job.confirmedUs.reset();
+        throw CannotSucceed("Route 53 refused the records: " + std::string(error.what()) +
+            "\n\nTry again to go back to the list, and confirm it with the records put right.",
+            kStepConfirmRecords);
+    }
     return Go();
 }
 

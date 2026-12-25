@@ -1,6 +1,7 @@
 #include "site_job_board.h"
 
 #include <algorithm>
+#include <map>
 #include <optional>
 #include <set>
 #include <stdexcept>
@@ -20,6 +21,8 @@ namespace {
 using TableHelpers::SiteJobRow;
 using TableHelpers::TenantDomainRow;
 using TableHelpers::TenantRow;
+
+constexpr int64_t kLongestTtlSeconds = 2147483647;
 
 TenantRow SiteOrThrow(
     Transaction& transaction, DatabaseHelper controlDatabaseHelper, std::string_view siteKey) {
@@ -60,7 +63,8 @@ void CheckAddedRecord(const Util::DnsRecordSet& record, const AddDomainRequest& 
     if (!isInside || !Util::IsDomainName(plain)) {
         throw std::invalid_argument("'" + record.name + "' isn't a name in " + bare);
     }
-    if (!types.count(record.type) || (record.type == "NS" && record.name == bare)) {
+    if (!types.count(record.type) ||
+        (record.type == "NS" && (record.name == bare || isWildcard))) {
         throw std::invalid_argument("A " + record.type + " record can't be added here");
     }
     if (record.values.empty() || !record.aliasDnsName.empty() ||
@@ -72,6 +76,54 @@ void CheckAddedRecord(const Util::DnsRecordSet& record, const AddDomainRequest& 
     if (std::find(names.begin(), names.end(), record.name) != names.end() &&
         (record.type == "A" || record.type == "AAAA" || record.type == "CNAME")) {
         throw std::invalid_argument(record.name + " is about to point at the site itself");
+    }
+    if (std::any_of(names.begin(), names.end(), [&](const std::string& name) {
+            return record.name == "_cf-challenge." + name; })) {
+        throw std::invalid_argument(record.name + " is added for the site already");
+    }
+    std::set<std::string> values;
+    for (const std::string& value : record.values) {
+        if (!Util::IsDnsValue(record.type, value)) {
+            throw std::invalid_argument("'" + value + "' isn't what a" +
+                (record.type == "MX" ? "n MX record holds: give it like 10 mail.example.com."
+                                     : " " + record.type + " record holds"));
+        }
+        if (!values.insert(value).second) {
+            throw std::invalid_argument("The record for " + record.name + " has '" + value +
+                "' twice");
+        }
+    }
+    if (record.type == "CNAME" && record.values.size() > 1) {
+        throw std::invalid_argument("The CNAME record for " + record.name +
+            " can only have one value");
+    }
+    if (record.ttlSeconds < 0 || record.ttlSeconds > kLongestTtlSeconds) {
+        throw std::invalid_argument("The record for " + record.name +
+            " can't be kept for that long");
+    }
+}
+
+// What Route 53 refuses of records that are each right by themselves.
+void CheckTogether(const std::vector<Util::DnsRecordSet>& added,
+    const std::vector<Util::DnsRecordSet>& copied) {
+    std::set<std::pair<std::string, std::string>> addedKeys;
+    std::map<std::string, std::set<std::string>> typesOf;
+    for (const Util::DnsRecordSet& record : added) {
+        if (!addedKeys.emplace(record.name, record.type).second) {
+            throw std::invalid_argument("There are two " + record.type + " records for " +
+                record.name + ": give one, with all of its values");
+        }
+        typesOf[record.name].insert(record.type);
+    }
+    for (const Util::DnsRecordSet& record : copied) {
+        typesOf[record.name].insert(record.type);
+    }
+    for (const Util::DnsRecordSet& record : added) {
+        const std::set<std::string>& types = typesOf[record.name];
+        if (types.count("CNAME") && types.size() > 1) {
+            throw std::invalid_argument(record.name + " would have a CNAME record and another "
+                "one, copied or added, and a CNAME has to be a name's only record");
+        }
     }
 }
 
@@ -231,16 +283,22 @@ void JobBoard::ConfirmRecords(Transaction& transaction, int64_t jobId, std::stri
         throw std::invalid_argument("Somebody has to confirm the records");
     }
     const AddDomainRequest request = AddDomainFromJson(job.request);
+    std::vector<Util::DnsRecordSet> written = added;
     Json::JsonArray records;
-    for (Util::DnsRecordSet record : added) {
-        CheckAddedRecord(record, request);
+    for (Util::DnsRecordSet& record : written) {
         if (record.type == "TXT") {
             for (std::string& value : record.values) {
-                value = Util::QuotedTxtValue(value);
+                if (!value.empty()) value = Util::QuotedTxtValue(value);
             }
         }
+        CheckAddedRecord(record, request);
         records.push_back(Util::JsonFromDnsRecord(record));
     }
+    std::vector<Util::DnsRecordSet> copied;
+    for (const Json::Value& item : Json::ArrayMember(job.progress, "copied_records")) {
+        copied.push_back(Util::DnsRecordFromJson(item));
+    }
+    CheckTogether(written, copied);
     job.progress["added_records"] = records;
     job.confirmedBy = std::string(by);
     job.confirmedUs = Util::NowUs();

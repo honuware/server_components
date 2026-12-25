@@ -31,4 +31,8 @@ DnsRecordSet DnsRecordFromJson(const Json::Value& value);
 // most. One that has its quotes already is left as it is.
 std::string QuotedTxtValue(std::string_view text);
 
+// Whether `value` is written as a zone file wants a value of `type`: "A", "AAAA",
+// "CNAME", "MX", "TXT" (in its quotes), "CAA", "SRV" or "NS". False for other types.
+bool IsDnsValue(std::string_view type, std::string_view value);
+
 }  // namespace Util
