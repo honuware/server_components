@@ -15,6 +15,11 @@ constexpr std::string_view kIncrementAttemptsSql =
     "  AND expires_at > now_us() "
     "RETURNING id, person_id, token_hash, expires_at, attempts, created_at";
 
+constexpr std::string_view kUncountAttemptSql =
+    "UPDATE password_reset_tokens "
+    "SET attempts = attempts - 1 "
+    "WHERE person_id = $1 AND attempts > 0";
+
 }  // namespace
 
 PasswordResetTokens::PasswordResetTokens(DatabaseHelper databaseHelper)
@@ -61,6 +66,12 @@ KeyValueTable PasswordResetTokens::IncrementAttempts(
         return {};
     }
     return rows[0];
+}
+
+void PasswordResetTokens::UncountAttempt(
+    Transaction& transaction,
+    int64_t personId) {
+    transaction.RunSqlStatement(kUncountAttemptSql, StringFromInt(personId));
 }
 
 void PasswordResetTokens::DeleteForPerson(

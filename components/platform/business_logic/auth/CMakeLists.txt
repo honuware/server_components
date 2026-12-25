@@ -28,8 +28,14 @@ target_sources(honuware_platform
     stand_in_identity_provider.cpp
     account_exists_mail.h
     account_exists_mail.cpp
+    common_passwords.h
+    common_passwords.cpp
+    leaked_password_checker.h
+    leaked_password_checker.cpp
     login_gate.h
     login_gate.cpp
+    password_policy.h
+    password_policy.cpp
     password_reset_helper.h
     password_reset_helper.cpp
     password_reset_mail.h
@@ -72,6 +78,8 @@ target_sources(honuware_testing
     PRIVATE
     cookie_manager_test_util.h
     cookie_manager_test_util.cpp
+    leaked_password_checker_test_util.h
+    leaked_password_checker_test_util.cpp
     person_verify_mail_test_util.h
     person_verify_mail_test_util.cpp
 )
@@ -88,7 +96,10 @@ target_sources(${HONUWARE_TESTS_TARGET}
     id_token_verifier_test.cpp
     stand_in_identity_provider_test.cpp
     account_exists_mail_test.cpp
+    common_passwords_test.cpp
+    leaked_password_checker_test.cpp
     login_gate_test.cpp
+    password_policy_test.cpp
     password_reset_helper_test.cpp
     password_reset_mail_test.cpp
     person_test.cpp

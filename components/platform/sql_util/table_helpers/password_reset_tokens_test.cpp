@@ -135,6 +135,34 @@ TEST(PasswordResetTokensTest, IncrementAttemptsStopsAtTheLimit) {
     });
 }
 
+TEST(PasswordResetTokensTest, UncountAttemptTakesBackOnePersonsLastAttempt) {
+    TestDatabaseUtil testDb;
+    testDb.RunInTransaction("ResetTokensUncount", [&](Transaction& transaction) {
+        PasswordResetTokens tokens(testDb.GetDatabaseHelper());
+        int64_t alice = AddTestPerson(transaction, testDb, "uncount@example.com");
+        int64_t bob = AddTestPerson(transaction, testDb, "counted@example.com");
+        const auto attempts = [&](int64_t personId) {
+            return Column(tokens.GetForPerson(transaction, personId),
+                          DbSchema::kPasswordResetTokensAttempts);
+        };
+        for (int64_t personId : { alice, bob }) {
+            tokens.ReplaceForPerson(
+                transaction, personId, "the-hash", NowUs(transaction) + kHourUs);
+            tokens.IncrementAttempts(transaction, personId, 2);
+            tokens.IncrementAttempts(transaction, personId, 2);
+        }
+
+        tokens.UncountAttempt(transaction, alice);
+        EXPECT_EQ(attempts(alice), "1");
+        EXPECT_EQ(attempts(bob), "2");
+        EXPECT_FALSE(tokens.IncrementAttempts(transaction, alice, 2).empty());
+
+        // Never below none.
+        for (int i = 0; i < 4; ++i) tokens.UncountAttempt(transaction, alice);
+        EXPECT_EQ(attempts(alice), "0");
+    });
+}
+
 TEST(PasswordResetTokensTest, IncrementAttemptsIgnoresAnExpiredLink) {
     TestDatabaseUtil testDb;
     testDb.RunInTransaction("ResetTokensExpired", [&](Transaction& transaction) {

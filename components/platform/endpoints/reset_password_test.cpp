@@ -9,6 +9,7 @@
 #include "db_schema/auth_events.h"
 #include "db_schema/login_attempts.h"
 #include "endpoints/endpoint_test_helper.h"
+#include "endpoints/password_rules_test_util.h"
 #include "endpoints/web_app.h"
 #include "sql_util/table_helpers/login_attempts.h"
 #include "sql_util/table_helpers/people.h"
@@ -221,6 +222,80 @@ TEST(ResetPasswordTest, SuccessSignsOutEverySession) {
                   200);
 
         EXPECT_FALSE(signsIn());
+    });
+}
+
+TEST(ResetPasswordTest, ARefusedPasswordUsesUpNeitherTheLinkNorATry) {
+    TestDatabaseUtil testDb;
+    testDb.RunInTransaction("ResetPasswordRules", [&](Transaction& transaction) {
+        EndpointTestHelper endpointHelper(transaction, testDb);
+        auto leaks = Endpoints::Test::UseRealPasswordRules(endpointHelper);
+        leaks->leaked = { "correct horse battery staple" };
+        const std::string secret = AliceAsksForALink(transaction, testDb, endpointHelper);
+        const auto rule = [&](std::string_view presentedSecret, std::string_view password) {
+            crow::response resp = Post(endpointHelper, "/api/reset_password",
+                ResetBody("alice@example.com", presentedSecret, password), "10.0.0.9");
+            EXPECT_EQ(resp.code, 400) << password;
+            const Json::Value refusal = Json::Value::FromText(resp.body);
+            EXPECT_EQ(refusal["field"].Get<std::string>(), "new_password") << password;
+            return refusal["constraint"].Get<std::string>();
+        };
+
+        // More of them than a link has tries (5).
+        for (int i = 0; i < 2; ++i) {
+            EXPECT_EQ(rule(secret, "p"), "too_short");
+            EXPECT_EQ(rule(secret, "alice in wonderland"), "contains_name");
+            EXPECT_EQ(rule(secret, "correct horse battery staple"), "leaked");
+            // Her last name, which only the account knows.
+            EXPECT_EQ(rule(secret, "a smithy in the forest"), "contains_name");
+        }
+        // What doesn't depend on the account is answered before the link is read.
+        EXPECT_EQ(rule("wrong", "p"), "too_short");
+        EXPECT_EQ(rule("wrong", "correct horse battery staple"), "leaked");
+
+        EXPECT_TRUE(PasswordIs(transaction, testDb, "old-password"));
+        EXPECT_EQ(TableHelpers::LoginAttempts(testDb.GetDatabaseHelper()).RecentAttemptCountForIp(
+                      transaction, "10.0.0.9", DbSchema::kLoginAttemptsKindPasswordReset,
+                      60LL * 1000000LL), 0);
+        EXPECT_EQ(Post(endpointHelper, "/api/reset_password",
+                       ResetBody("alice@example.com", secret, "violet harbour kettle")).code, 200);
+        EXPECT_TRUE(PasswordIs(transaction, testDb, "violet harbour kettle"));
+    });
+}
+
+TEST(ResetPasswordTest, AWrongLinkNeverSaysThatAPasswordHasTheAccountsName) {
+    TestDatabaseUtil testDb;
+    testDb.RunInTransaction("ResetNameNotTold", [&](Transaction& transaction) {
+        EndpointTestHelper endpointHelper(transaction, testDb);
+        Endpoints::Test::UseRealPasswordRules(endpointHelper);
+        AliceAsksForALink(transaction, testDb, endpointHelper);
+
+        crow::response hers = Post(endpointHelper, "/api/reset_password",
+            ResetBody("alice@example.com", "wrong", "a smithy in the forest"));
+        crow::response nobodys = Post(endpointHelper, "/api/reset_password",
+            ResetBody("nobody@example.com", "wrong", "a smithy in the forest"));
+
+        EXPECT_EQ(hers.code, 400);
+        EXPECT_EQ(Detail(hers), kGenericFailure);
+        EXPECT_EQ(nobodys.body, hers.body);
+    });
+}
+
+TEST(ResetPasswordTest, PastTheCapTheLeakServiceIsNotAsked) {
+    TestDatabaseUtil testDb;
+    testDb.RunInTransaction("ResetGatedNoLeakCheck", [&](Transaction& transaction) {
+        EndpointTestHelper endpointHelper(transaction, testDb);
+        auto leaks = Endpoints::Test::UseRealPasswordRules(endpointHelper);
+        endpointHelper.GetSecretsHelper()->AddSecret(transaction,
+            Secrets::kAuthPasswordResetMaxFailuresPerIpPerWindow, "1");
+        const auto post = [&]() {
+            return Post(endpointHelper, "/api/reset_password",
+                ResetBody("alice@example.com", "wrong", "violet harbour kettle"), "10.0.0.1");
+        };
+        EXPECT_EQ(post().code, 400);
+        EXPECT_EQ(leaks->asked.size(), 1u);
+        EXPECT_EQ(post().code, 429);
+        EXPECT_EQ(leaks->asked.size(), 1u);
     });
 }
 

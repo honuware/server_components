@@ -1,6 +1,10 @@
 #include "register.h"
 
+#include <cstdint>
+#include <optional>
+
 #include "endpoints/endpoint_auth_helper.h"
+#include "endpoints/password_rules.h"
 #include "endpoints/registration_hooks.h"
 #include "business_logic/auth/login_gate.h"
 #include "business_logic/auth/person.h"
@@ -49,10 +53,11 @@ public:
     }
 } g_setupRouting;
 
-// True when this request is within the limits, and then counts it. In a
-// transaction of its own, committed before the account is made: a request that
-// goes on to fail must count too, or somebody could go on sending those.
-bool CountTowardsTheLimit(
+// Counts this request when it is within the limits, and returns the id it was
+// counted under; nothing when it is over them. In a transaction of its own,
+// committed before the account is made: a request that goes on to fail must count
+// too, or somebody could go on sending those.
+std::optional<std::int64_t> CountTowardsTheLimit(
     EndpointAuthHelper& endpointAuthHelper,
     const crow::request& req,
     const Json::Value& message) {
@@ -65,21 +70,29 @@ bool CountTowardsTheLimit(
             : std::string();
     const std::string clientIp = Auth::ResolveClientIp(req);
 
-    bool allowed = false;
+    std::optional<std::int64_t> attemptId;
     endpointAuthHelper.GetTransactionProvider()->RunInTransaction(
         [&](Transaction& transaction) {
             Auth::LoginGate gate(endpointAuthHelper.GetDatabaseHelper());
-            allowed = gate.CheckBeforeRegister(
-                transaction, endpointAuthHelper.GetSecretsHelper(),
-                email, clientIp) == Auth::LoginGateResult::Allow;
-            if (allowed) {
+            if (gate.CheckBeforeRegister(
+                    transaction, endpointAuthHelper.GetSecretsHelper(),
+                    email, clientIp) == Auth::LoginGateResult::Allow) {
                 TableHelpers::LoginAttempts attempts(endpointAuthHelper.GetDatabaseHelper());
-                attempts.RecordAttempt(
+                attemptId = attempts.RecordAttempt(
                     transaction, email, clientIp,
                     DbSchema::kLoginAttemptsKindRegister, /*success=*/true);
             }
         });
-    return allowed;
+    return attemptId;
+}
+
+// For a request that did nothing but be told which password rule it doesn't meet.
+void UncountTowardsTheLimit(EndpointAuthHelper& endpointAuthHelper, std::int64_t attemptId) {
+    endpointAuthHelper.GetTransactionProvider()->RunInTransaction(
+        [&](Transaction& transaction) {
+            TableHelpers::LoginAttempts(endpointAuthHelper.GetDatabaseHelper())
+                .RemoveAttempt(transaction, attemptId);
+        });
 }
 
 }  // namespace
@@ -89,7 +102,9 @@ void Register(
     const crow::request& req,
     crow::response& resp,
     const Json::Value& message) {
-    if (!CountTowardsTheLimit(endpointAuthHelper, req, message)) {
+    const std::optional<std::int64_t> attemptId =
+        CountTowardsTheLimit(endpointAuthHelper, req, message);
+    if (!attemptId) {
         resp = ErrorResponse::TooManyAttempts();
         return;
     }
@@ -136,11 +151,21 @@ void Register(
     std::string email = emailValue->Get<std::string>();
     std::string password = passwordValue->Get<std::string>();
 
+    // Before the address is looked up, so a refusal says nothing about whether it
+    // has an account.
+    const Auth::PersonInfo info{ email, firstName, lastName };
+    if (const auto problem = MakePasswordPolicy(endpointAuthHelper).Check(password, info)) {
+        // Choosing one the rules allow can take a few goes, and mustn't use up the
+        // sign-ups of this address, or of everybody on this wifi.
+        UncountTowardsTheLimit(endpointAuthHelper, *attemptId);
+        resp = PasswordRefused(*problem, "password");
+        return;
+    }
+
     endpointAuthHelper.GetTransactionProvider()->RunInTransaction(
         [&](Transaction& transaction) {
             Auth::PersonHelper personHelper(
                 endpointAuthHelper.GetDatabaseHelper());
-            Auth::PersonInfo info{ email, firstName, lastName };
             // An address that has an account gets the same answer as a new
             // one, or anybody could ask here who has an account. Its owner
             // gets an email that says so.

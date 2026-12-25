@@ -13,9 +13,14 @@ namespace Endpoints {
 // password in the URL.
 //
 // Every request counts towards a limit per email address and per IP
-// (LoginGate::CheckBeforeRegister), whether or not it makes an account. Over
+// (LoginGate::CheckBeforeRegister), whether or not it makes an account, except one
+// refused only for its password, which makes and sends nothing. Over
 // it, the answer is /api/forgot_password's 429, the same whether or not the
 // address has an account, and nothing is created or sent.
+//
+// A password that doesn't meet the rules (Auth::PasswordPolicy) is a 400 with
+// `field` "password" and the rule's code as `constraint`, whether or not the address
+// has an account.
 //
 // Under the limit, an address that already has an account gets the 200 a new
 // one gets, and its owner an email saying they already have an account. So no

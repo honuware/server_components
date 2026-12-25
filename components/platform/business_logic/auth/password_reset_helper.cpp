@@ -142,8 +142,9 @@ PasswordResetResult PasswordResetHelper::CompleteReset(
     std::string_view secret,
     std::string_view newPassword) {
     PasswordResetResult result;
-    // The rules registration enforces: a password is required.
-    if (newPassword.empty()) {
+    result.passwordProblem = PasswordPolicy(LoadPasswordRules(transaction, secrets))
+        .Check(newPassword, PersonInfo{ std::string(email), "", "" });
+    if (result.passwordProblem) {
         result.outcome = PasswordResetOutcome::PasswordRejected;
         return result;
     }
@@ -172,6 +173,16 @@ PasswordResetResult PasswordResetHelper::CompleteReset(
                 >= kAttemptLimit) {
             tokens_.DeleteForPerson(transaction, personId);
         }
+        return result;
+    }
+
+    result.passwordProblem = PasswordPolicy::CheckName(newPassword, PersonInfo{
+        ReadColumn(person, DbSchema::kPeopleEmail),
+        ReadColumn(person, DbSchema::kPeopleFirstName),
+        ReadColumn(person, DbSchema::kPeopleLastName) });
+    if (result.passwordProblem) {
+        tokens_.UncountAttempt(transaction, personId);
+        result.outcome = PasswordResetOutcome::PasswordRejected;
         return result;
     }
 

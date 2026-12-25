@@ -101,7 +101,8 @@ public:
     // Pre-flight check for /api/register, which emails whatever address it is
     // given. Caps requests per email and per IP, as
     // CheckBeforeForgotPassword does, over a window of its own: every one
-    // counts, whether or not it made an account, by email first and then by
+    // counts, whether or not it made an account (but for one whose password the
+    // rules refused, which the route takes out again), by email first and then by
     // IP. The gate never looks the account up. A setting that is missing, or
     // isn't a whole number above zero, reads as its default.
     LoginGateResult CheckBeforeRegister(

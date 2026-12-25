@@ -382,6 +382,47 @@ TEST(PasswordResetHelperTest, AnEmptyPasswordIsRejectedWithoutSpendingATry) {
     });
 }
 
+TEST(PasswordResetHelperTest, APasswordThatBreaksARuleLeavesTheLinkAndItsTriesAlone) {
+    TestDatabaseUtil testDb;
+    testDb.RunInTransaction("ResetPasswordPolicy", [&](Transaction& tx) {
+        auto secrets = MakeSecrets();
+        secrets->AddSecretTest(Secrets::kAuthPasswordMinLength, "10");
+        const int64_t personId = AddVerifiedPerson(tx, testDb, "river@example.com");
+        const std::string secret = RequestAndReadSecret(tx, testDb, secrets, "river@example.com");
+        PasswordResetHelper helper(testDb.GetDatabaseHelper());
+        const auto rule = [&](std::string_view presentedSecret, std::string_view password) {
+            const PasswordResetResult result = helper.CompleteReset(
+                tx, secrets, "river@example.com", presentedSecret, password);
+            EXPECT_EQ(result.outcome, PasswordResetOutcome::PasswordRejected) << password;
+            EXPECT_EQ(result.personId, 0);
+            return result.passwordProblem ? result.passwordProblem->code : std::string();
+        };
+
+        // The account's name (Alice Smith), once the link is proven: more often
+        // than the link has tries.
+        for (int64_t i = 0; i <= PasswordResetHelper::kAttemptLimit; ++i) {
+            EXPECT_EQ(rule(secret, "blacksmith's"), "contains_name");
+        }
+        // The others, whatever the link.
+        EXPECT_EQ(rule("wrong", "too short"), "too_short");
+        EXPECT_EQ(rule("wrong", "1234567890"), "common");
+        EXPECT_EQ(rule("wrong", "by the river"), "contains_name");
+        // With a wrong link, nothing says that the name is in it.
+        const PasswordResetResult wrong = helper.CompleteReset(
+            tx, secrets, "river@example.com", "wrong", "blacksmith's");
+        EXPECT_EQ(wrong.outcome, PasswordResetOutcome::InvalidLink);
+        EXPECT_FALSE(wrong.passwordProblem);
+
+        // Only that wrong link counted.
+        EXPECT_EQ(TableHelpers::PasswordResetTokens(testDb.GetDatabaseHelper())
+                      .GetForPerson(tx, personId)
+                      .at(std::string(DbSchema::kPasswordResetTokensAttempts)), "1");
+        EXPECT_TRUE(PasswordIs(tx, testDb, "river@example.com", kOldPassword));
+        EXPECT_EQ(Complete(tx, testDb, secrets, "river@example.com", secret),
+                  PasswordResetOutcome::Success);
+    });
+}
+
 TEST(PasswordResetHelperTest, SuccessClearsMustChangeAndTheLockout) {
     TestDatabaseUtil testDb;
     testDb.RunInTransaction("ResetClearsFlags", [&](Transaction& tx) {

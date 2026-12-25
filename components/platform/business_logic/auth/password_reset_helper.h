@@ -1,8 +1,10 @@
 #pragma once
 
 #include <cstdint>
+#include <optional>
 #include <string_view>
 
+#include "business_logic/auth/password_policy.h"
 #include "sql_util/database_access/database_helper.h"
 #include "sql_util/table_helpers/password_reset_tokens.h"
 #include "sql_util/table_helpers/people.h"
@@ -17,8 +19,8 @@ namespace Auth {
 enum class PasswordResetOutcome {
     Success,
     InvalidLink,
-    // The new password breaks the rules registration enforces (today: it is
-    // empty). Checked before the link is touched, so it costs no attempt.
+    // The new password doesn't meet Auth::PasswordPolicy's rules. The link still
+    // works, and no attempt was counted.
     PasswordRejected,
 };
 
@@ -26,6 +28,8 @@ struct PasswordResetResult {
     PasswordResetOutcome outcome = PasswordResetOutcome::InvalidLink;
     // The account that was reset; 0 unless the outcome is Success.
     int64_t personId = 0;
+    // The rule that wasn't met, when the outcome is PasswordRejected.
+    std::optional<PasswordProblem> passwordProblem;
 };
 
 // Finishing website Phase 11.3: "forgot password". A request mails a one-use
@@ -67,6 +71,12 @@ public:
 
     // Sets `newPassword` if `secret` is the live link for `email`. A reserved
     // address is InvalidLink.
+    //
+    // The password's own rules, and the one against `email`, come before the link
+    // is read. The rule against the account's name comes only once the link is
+    // proven, or the answer would tell a stranger whose account it is. The
+    // leaked-password rule isn't here: it waits on the network, so the caller
+    // checks it (PasswordPolicy::Check) before opening the transaction.
     PasswordResetResult CompleteReset(
         Transaction& transaction,
         Secrets::SecretsHelperPtr secrets,

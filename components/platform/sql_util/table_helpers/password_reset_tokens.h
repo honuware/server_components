@@ -47,6 +47,11 @@ public:
         int64_t personId,
         int64_t attemptLimit);
 
+    // Takes back what IncrementAttempts counted, for a right secret that wasn't
+    // used after all. Call it in the same transaction as that: the row is still
+    // locked, so no other attempt can come between.
+    void UncountAttempt(Transaction& transaction, int64_t personId);
+
     void DeleteForPerson(Transaction& transaction, int64_t personId);
 
 private:

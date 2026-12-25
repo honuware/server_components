@@ -115,6 +115,13 @@ inline constexpr std::string_view kAuthSessionLastSeenUpdateDurationInMicrosValu
 inline constexpr std::string_view kAuthArgon2OpsLimitValue = "3";
 inline constexpr std::string_view kAuthArgon2MemLimitKbValue = "262144";
 
+// What the US standard (NIST SP 800-63B) asks for when a password is the only
+// step: length and a leak check, not a mix of characters. The test secrets helper
+// overrides the first two.
+inline constexpr std::string_view kAuthPasswordMinLengthValue = "15";
+inline constexpr std::string_view kAuthPasswordCheckLeakedValue = "true";
+inline constexpr std::string_view kAuthPasswordRequireMixValue = "false";
+
 // Phase 5 of the security review: brute-force defense thresholds.
 // 15 minutes in microseconds: 15 * 60 * 1,000,000 = 900,000,000.
 inline constexpr std::string_view kAuthLoginMaxFailuresPerEmailPerWindowValue = "10";
@@ -275,6 +282,9 @@ void FillInSecretsStringView(std::function<void(std::string_view, std::string_vi
     addSecret(kAuthSessionLastSeenUpdateDurationInMicros, kAuthSessionLastSeenUpdateDurationInMicrosValue);
     addSecret(kAuthArgon2OpsLimit, kAuthArgon2OpsLimitValue);
     addSecret(kAuthArgon2MemLimitKb, kAuthArgon2MemLimitKbValue);
+    addSecret(kAuthPasswordMinLength, kAuthPasswordMinLengthValue);
+    addSecret(kAuthPasswordCheckLeaked, kAuthPasswordCheckLeakedValue);
+    addSecret(kAuthPasswordRequireMix, kAuthPasswordRequireMixValue);
     addSecret(kAuthLoginMaxFailuresPerEmailPerWindow, kAuthLoginMaxFailuresPerEmailPerWindowValue);
     addSecret(kAuthLoginMaxFailuresPerIpPerWindow, kAuthLoginMaxFailuresPerIpPerWindowValue);
     addSecret(kAuthLoginFailureWindowInMicros, kAuthLoginFailureWindowInMicrosValue);

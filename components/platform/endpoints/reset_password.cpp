@@ -5,6 +5,7 @@
 #include "business_logic/auth/proxy_trust.h"
 #include "db_schema/auth_events.h"
 #include "db_schema/login_attempts.h"
+#include "endpoints/password_rules.h"
 #include "sql_util/database_access/transaction_provider.h"
 #include "sql_util/table_helpers/auth_events.h"
 #include "sql_util/table_helpers/login_attempts.h"
@@ -79,7 +80,6 @@ void ResetPassword(
         resp = ErrorResponse::ValidationError("secret is required");
         return;
     }
-    // The rules registration enforces: a password is required.
     if (!message.HasChild("new_password", &newPasswordValue) ||
         !newPasswordValue->Is<std::string>() ||
         newPasswordValue->Get<std::string>().empty()) {
@@ -92,13 +92,37 @@ void ResetPassword(
     const std::string clientIp = Auth::ResolveClientIp(req);
     const std::string userAgent = req.get_header_value("User-Agent");
 
+    // False, with the 429 in resp, once this address has had too many failures.
+    const auto isLetThrough = [&](Transaction& transaction) {
+        Auth::LoginGate gate(endpointAuthHelper.GetDatabaseHelper());
+        if (gate.CheckBeforeResetPassword(
+                transaction, endpointAuthHelper.GetSecretsHelper(),
+                clientIp) == Auth::LoginGateResult::Allow) {
+            return true;
+        }
+        resp = ErrorResponse::TooManyAttempts();
+        return false;
+    };
+
+    // The password's rules come before the link, and outside a transaction, as the
+    // leaked-password check waits on the network. Only the address that was typed
+    // is known here: CompleteReset checks the name once the link is proven.
+    bool letThrough = false;
+    endpointAuthHelper.GetTransactionProvider()->RunInTransaction(
+        [&](Transaction& transaction) { letThrough = isLetThrough(transaction); });
+    if (!letThrough) {
+        return;
+    }
+    if (const auto problem = MakePasswordPolicy(endpointAuthHelper).Check(
+            newPassword, Auth::PersonInfo{ email, "", "" })) {
+        resp = PasswordRefused(*problem, "new_password");
+        return;
+    }
+
     endpointAuthHelper.GetTransactionProvider()->RunInTransaction(
         [&](Transaction& transaction) {
-            Auth::LoginGate gate(endpointAuthHelper.GetDatabaseHelper());
-            if (gate.CheckBeforeResetPassword(
-                    transaction, endpointAuthHelper.GetSecretsHelper(),
-                    clientIp) != Auth::LoginGateResult::Allow) {
-                resp = ErrorResponse::TooManyAttempts();
+            // Again: others from this address may have failed meanwhile.
+            if (!isLetThrough(transaction)) {
                 return;
             }
 
@@ -107,6 +131,11 @@ void ResetPassword(
                 transaction,
                 endpointAuthHelper.GetSecretsHelper(),
                 email, secret, newPassword);
+            if (result.passwordProblem) {
+                // Not a failure to count: the link was right, and still works.
+                resp = PasswordRefused(*result.passwordProblem, "new_password");
+                return;
+            }
             const bool success =
                 result.outcome == Auth::PasswordResetOutcome::Success;
             if (success) {
@@ -116,8 +145,6 @@ void ResetPassword(
                     DbSchema::kAuthEventsKindPasswordResetCompleted,
                     result.personId, clientIp, userAgent, /*detailJson=*/"");
                 resp = crow::response(200);
-            } else if (result.outcome == Auth::PasswordResetOutcome::PasswordRejected) {
-                resp = ErrorResponse::ValidationError("new_password is required");
             } else {
                 resp = ErrorResponse::ValidationError(kInvalidLink);
             }

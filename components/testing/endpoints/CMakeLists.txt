@@ -7,6 +7,8 @@ target_sources(honuware_testing
     PRIVATE
     endpoint_test_helper.h
     endpoint_test_helper.cpp
+    password_rules_test_util.h
+    password_rules_test_util.cpp
     route_census.h
     route_census.cpp
 )

@@ -538,6 +538,13 @@ consumers built so far). Each step names the seam it plugs into:
 6. **Secrets.** Framework secret defaults come from `Secrets::Values`; layer your
    app/brand defaults on top. At-rest `config_secrets` need `HONUWARE_SECRET_KEY`
    (non-prod falls back to a fixed dev key).
+   A password a person chooses (sign-up, reset, change) has to meet
+   `Auth::PasswordPolicy`: `auth_password_min_length` (`15`),
+   `auth_password_check_leaked` (`true`: the server asks
+   `api.pwnedpasswords.com`, and allows the password when it can't reach it) and
+   `auth_password_require_mix` (`false`). `GET /api/password_rules` tells the
+   pages. The test secrets helper starts with a length of `1` and the leak check
+   off; a walkthrough that signs up with a short password sets the same two.
 7. **Tests.** Your test `main` calls `GlobalDatabaseTestSupport::Initialize(yourDatabaseInfo)`
    with **your own** test-database name, plus `RegisterAllEndpoints()` (anchors
    your app endpoint TUs) and your `RegisterAppSecretDefaults`. Note the harness

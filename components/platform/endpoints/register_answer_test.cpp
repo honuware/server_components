@@ -1,5 +1,6 @@
 #include "register.h"
 
+#include <gmock/gmock.h>
 #include <gtest/gtest.h>
 
 #include <cstdint>
@@ -15,6 +16,7 @@
 #include "db_schema/login_attempts.h"
 #include "db_schema/people.h"
 #include "endpoints/endpoint_test_helper.h"
+#include "endpoints/password_rules_test_util.h"
 #include "endpoints/registration_hooks.h"
 #include "endpoints/web_app.h"
 #include "sql_util/table_helpers/login_attempts.h"
@@ -87,6 +89,60 @@ TEST(RegisterTest, ANewPersonGetsAnAccountAndOneEmail) {
                       DbSchema::kLoginAttemptsKindRegister, kHour), 1);
         EXPECT_EQ(attempts.RecentAttemptCountForIp(transaction, "10.0.0.7",
                       DbSchema::kLoginAttemptsKindRegister, kHour), 1);
+    });
+}
+
+TEST(RegisterTest, ARefusedPasswordGetsTheSameAnswerWhetherOrNotTheAddressHasAnAccount) {
+    TestDatabaseUtil testDb;
+    testDb.RunInTransaction("RegisterPasswordRefused", [&](Transaction& transaction) {
+        EndpointTestHelper endpointHelper(transaction, testDb);
+        auto leaks = Endpoints::Test::UseRealPasswordRules(endpointHelper);
+        Auth::PersonHelper(testDb.GetDatabaseHelper()).CreateFullyValidatedUser(
+            transaction, Auth::PersonInfo{"known@example.com", "Known", "Person"}, "pw");
+
+        // AccountBody's "Password123!" is 12 characters.
+        crow::response known = PostRegister(endpointHelper, AccountBody("known@example.com"));
+        crow::response unknown = PostRegister(endpointHelper, AccountBody("unknown@example.com"));
+
+        EXPECT_EQ(known.code, 400);
+        EXPECT_EQ(unknown.body, known.body);
+        const Json::Value refusal = Json::Value::FromText(known.body);
+        EXPECT_EQ(refusal["type"].Get<std::string>(), "validation_error");
+        EXPECT_EQ(refusal["field"].Get<std::string>(), "password");
+        EXPECT_EQ(refusal["constraint"].Get<std::string>(), "too_short");
+        EXPECT_FALSE(HasAccount(transaction, testDb, "unknown@example.com"));
+        EXPECT_TRUE(endpointHelper.GetMailHelper()->GetMessages().empty());
+        EXPECT_TRUE(leaks->asked.empty());
+    });
+}
+
+TEST(RegisterTest, TheNameTypedAndLeakedPasswordsAreRefusedAndAGoodOneMakesTheAccount) {
+    TestDatabaseUtil testDb;
+    testDb.RunInTransaction("RegisterPasswordRules", [&](Transaction& transaction) {
+        EndpointTestHelper endpointHelper(transaction, testDb);
+        auto leaks = Endpoints::Test::UseRealPasswordRules(endpointHelper);
+        leaks->leaked = { "correct horse battery staple" };
+        const auto registerWith = [&](const std::string& password) {
+            return PostRegister(endpointHelper, Json::Value(Json::JsonObject{
+                {"first_name", Json::Value("Melody")},
+                {"last_name", Json::Value("Smith")},
+                {"email", Json::Value("river@example.com")},
+                {"password", Json::Value(password)} }).ToString());
+        };
+        const auto rule = [&](const std::string& password) {
+            crow::response resp = registerWith(password);
+            EXPECT_EQ(resp.code, 400) << password;
+            return Json::Value::FromText(resp.body)["constraint"].Get<std::string>();
+        };
+        EXPECT_EQ(rule("a melody at midnight"), "contains_name");
+        EXPECT_EQ(rule("down by the river bank"), "contains_name");
+        EXPECT_EQ(rule("correct horse battery staple"), "leaked");
+        EXPECT_FALSE(HasAccount(transaction, testDb, "river@example.com"));
+
+        EXPECT_EQ(registerWith("violet harbour kettle").code, 200);
+        EXPECT_TRUE(HasAccount(transaction, testDb, "river@example.com"));
+        EXPECT_THAT(leaks->asked, testing::ElementsAre(
+            "correct horse battery staple", "violet harbour kettle"));
     });
 }
 
@@ -313,6 +369,44 @@ TEST(RegisterTest, ARequestThatFailsCountsTowardsTheLimit) {
         }
         EXPECT_EQ(PostRegister(endpointHelper, AccountBody("alice@example.com")).code, 429);
         EXPECT_TRUE(endpointHelper.GetMailHelper()->GetMessages().empty());
+    });
+}
+
+// Somebody choosing a password in good faith can be refused several times, as only
+// the first rule not met is named.
+TEST(RegisterTest, APasswordTheRulesRefuseUsesUpNoSignUp) {
+    TestDatabaseUtil testDb;
+    testDb.RunInTransaction("RegisterRefusedNotCounted", [&](Transaction& transaction) {
+        EndpointTestHelper endpointHelper(transaction, testDb);
+        auto leaks = Endpoints::Test::UseRealPasswordRules(endpointHelper);
+        leaks->leaked = {
+            "correct horse battery staple", "purple monkey dishwasher", "the quick brown fox" };
+        // One sign-up left for the address, and one for the IP.
+        AddRequests(transaction, testDb, 4, "melody@example.com", "");
+        AddRequests(transaction, testDb, 19, "", "10.0.0.1");
+        const auto registerWith = [&](const std::string& password) {
+            return PostRegister(endpointHelper, Json::Value(Json::JsonObject{
+                {"first_name", Json::Value("Melody")},
+                {"last_name", Json::Value("Smith")},
+                {"email", Json::Value("melody@example.com")},
+                {"password", Json::Value(password)} }).ToString(), "10.0.0.1");
+        };
+        for (const auto& [password, rule] : std::vector<std::pair<std::string, std::string>>{
+                 {"melody", "too_short"},
+                 {"a melody at midnight", "contains_name"},
+                 {"correct horse battery staple", "leaked"},
+                 {"purple monkey dishwasher", "leaked"},
+                 {"the quick brown fox", "leaked"} }) {
+            crow::response refused = registerWith(password);
+            ASSERT_EQ(refused.code, 400) << password << ": " << refused.body;
+            EXPECT_EQ(Json::Value::FromText(refused.body)["constraint"].Get<std::string>(), rule);
+        }
+
+        EXPECT_EQ(registerWith("violet harbour kettle").code, 200);
+        EXPECT_TRUE(HasAccount(transaction, testDb, "melody@example.com"));
+        // That one did count. Over the limit, no password is looked at.
+        EXPECT_EQ(registerWith("violet harbour kettle").code, 429);
+        EXPECT_EQ(registerWith("melody").code, 429);
     });
 }
 
