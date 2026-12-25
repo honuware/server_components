@@ -135,13 +135,20 @@ constexpr SharedCapital kSharedCapitals[] = {
 };
 
 // For looking for a name whatever its case: small letters that have the one capital
-// count as the same letter.
-std::u32string ForFindingANameIn(std::string_view text) {
-    std::u32string points = LowerCase(CodePoints(text));
-    for (char32_t& c : points) {
+// count as the same letter, and the German sharp s (U+00DF) as the SS it is in
+// capitals.
+std::u32string ForFindingANameIn(const std::u32string& text) {
+    std::u32string points;
+    points.reserve(text.size());
+    for (char32_t c : LowerCase(text)) {
+        if (c == 0xDF) {
+            points += U"ss";
+            continue;
+        }
         for (const SharedCapital& shared : kSharedCapitals) {
             if (c == shared.small) c = shared.usualSmall;
         }
+        points += c;
     }
     return points;
 }
@@ -261,7 +268,7 @@ std::optional<PasswordProblem> PasswordPolicy::Check(
 
 std::optional<PasswordProblem> PasswordPolicy::CheckName(
     std::string_view password, const PersonInfo& person) {
-    const std::u32string toSearch = ForFindingANameIn(password);
+    const std::u32string toSearch = ForFindingANameIn(CodePoints(password));
     // Without the spaces around it, as an account keeps it.
     const std::string email = TableHelpers::NormalizePersonEmail(person.email);
     const std::string firstName = StringTrim(person.firstName);
@@ -271,9 +278,9 @@ std::optional<PasswordProblem> PasswordPolicy::CheckName(
              std::string_view(email).substr(0, email.find('@')),
              std::string_view(firstName),
              std::string_view(lastName) }) {
-        const std::u32string name = ForFindingANameIn(part);
+        const std::u32string name = CodePoints(part);
         if (name.size() >= kShortestNameThatCounts
-            && toSearch.find(name) != std::u32string::npos) {
+            && toSearch.find(ForFindingANameIn(name)) != std::u32string::npos) {
             return PasswordProblem{
                 std::string(kPasswordContainsName),
                 "Don't use your name or email address in your password." };

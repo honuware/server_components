@@ -287,6 +287,20 @@ TEST(PasswordPolicyTest, SmallLettersWithTheOneCapitalAreTheSameInAName) {
     }
 }
 
+// The German sharp s is SS in capitals.
+TEST(PasswordPolicyTest, ANameWithASharpSIsFoundInCapitalsAndInSmallLetters) {
+    const std::string typed = Utf8(U"Wei\u00DF");
+    for (const std::string& name : { typed, std::string("WEISS"), Utf8(U"WEI\u1E9E") }) {
+        for (const std::string& inPassword : { typed, std::string("WEISS"), Utf8(U"WEI\u1E9E") }) {
+            EXPECT_EQ(CodeFor(PasswordRules(), "violet " + inPassword + " harbour",
+                              { "", "", name }), "contains_name") << name << " in " << inPassword;
+        }
+    }
+    // Three characters, however many its capitals are.
+    EXPECT_EQ(CodeFor(PasswordRules(), Utf8(U"violet vo\u00DF harbour"),
+                      { "", "", Utf8(U"Vo\u00DF") }), "");
+}
+
 TEST(PasswordPolicyTest, AMixIsAskedForOnlyWhenTheStudioWantsOne) {
     PasswordRules rules;
     EXPECT_EQ(CodeFor(rules, "violetharbourkettle"), "");
