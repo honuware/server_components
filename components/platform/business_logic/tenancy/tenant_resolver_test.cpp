@@ -335,6 +335,20 @@ TEST(TenantResolverTest, AnOutageIsAskedAboutNowAndThenAndEndsByItself) {
     });
 }
 
+// PostgreSQL refuses a parameter that isn't UTF-8. Anyone can send one, so it must
+// not pass for an outage, which would hold up every other site's lookup.
+TEST(TenantResolverTest, AKeyTheDatabaseWouldRefuseIsUnknownAndHoldsUpNobody) {
+    WithLookup([](Lookup& lookup) {
+        for (const char* key : {"\xff", "acme\xff", "\xc3"}) {
+            EXPECT_FALSE(lookup.resolver.Resolve(key).has_value());
+            EXPECT_FALSE(lookup.resolver.ResolveHost(key).has_value());
+        }
+        const std::optional<TenantContext> birch = lookup.resolver.Resolve("birch");
+        ASSERT_TRUE(birch.has_value());
+        EXPECT_EQ(birch->siteKey, "birch");
+    });
+}
+
 // A connection can hang for longer than the wait between tries.
 TEST(TenantResolverTest, TheWaitAfterAFailureStartsWhenItFailed) {
     WithLookup([](Lookup& lookup) {

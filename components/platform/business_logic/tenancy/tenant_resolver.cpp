@@ -25,6 +25,11 @@ TenantContext ContextFromRow(const TableHelpers::TenantRow& row) {
     return context;
 }
 
+bool IsAscii(const std::string& text) {
+    return std::all_of(text.begin(), text.end(),
+        [](char c) { return static_cast<unsigned char>(c) < 0x80; });
+}
+
 }  // namespace
 
 std::chrono::seconds ReadTenantCacheTime(const Util::EnvironmentReader& environment) {
@@ -48,6 +53,11 @@ ControlDbTenantResolver::ControlDbTenantResolver(
 template <typename T>
 std::optional<T> ControlDbTenantResolver::Find(Cache<T>& cache, const std::string& key,
     const std::function<std::optional<T>(Transaction&)>& read) {
+    // No site has such a key or address. PostgreSQL refuses one that isn't UTF-8,
+    // which would look like an outage below.
+    if (!IsAscii(key)) {
+        return std::nullopt;
+    }
     // From before the read, so an answer is never older than it says.
     const auto now = clock_();
     // A run-out answer, while the control database can't be reached. Call with

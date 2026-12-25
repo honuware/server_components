@@ -75,7 +75,8 @@ std::chrono::seconds ReadTenantCacheTime(
 //
 // An answer is kept for `cacheTime`, so adding, changing or suspending a site
 // takes effect on a running server within that time. Only sites that were found
-// are kept: an unknown one is looked up each time.
+// are kept: an unknown one is looked up each time, except a key or address that
+// isn't ASCII, which is never looked up.
 //
 // When the control database can't be reached, an answer that has run out is used
 // for up to kStaleAnswerTime more, and anything else throws

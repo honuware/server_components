@@ -129,6 +129,13 @@ TEST(TenantRequestSiteTest, AnyOtherValueIsASiteKeyWhateverTheHost) {
     });
 }
 
+TEST(TenantRequestSiteTest, AKeyThatIsNotUtf8IsUnknownAndTheNextRequestIsServed) {
+    WithSites([](Sites& sites) {
+        EXPECT_EQ(sites.Find("\xff").outcome, Outcome::Unknown);
+        EXPECT_EQ(sites.Find("birch").outcome, Outcome::Found);
+    });
+}
+
 // A row from before the key was reserved must not catch every client's requests.
 TEST(TenantRequestSiteTest, ASiteCalledByHostNeverAnswersForAnAddress) {
     WithSites([](Sites& sites) {
