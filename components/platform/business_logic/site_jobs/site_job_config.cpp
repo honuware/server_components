@@ -3,10 +3,12 @@
 #include <memory>
 #include <optional>
 #include <stdexcept>
+#include <string_view>
 
 #include "util/aws/aws_credentials.h"
 #include "util/aws/aws_stand_in.h"
 #include "util/domain_name.h"
+#include "util/json_value.h"
 #include "util/logging.h"
 
 namespace SiteJobs {
@@ -24,23 +26,40 @@ int DaysFrom(const std::optional<std::string>& text) {
     return days >= 1 && days <= 365 ? days : kDefaultDnsWaitDays;
 }
 
-void AskForHealth(Http::HttpClient& http, const std::string& domain) {
+// Not /api/health: that answers for the whole server, so it's well when the server
+// doesn't know this site, and unwell when another site's database is down. This is
+// refused unless the server finds the site by its address, and reads its database.
+constexpr std::string_view kSitePath = "/api/site_info";
+
+void AskForSite(Http::HttpClient& http, const std::string& domain) {
     Http::HttpRequest request;
     request.method = "GET";
-    request.url = "https://" + domain + "/api/health";
+    const std::string url = "https://" + domain + std::string(kSitePath);
+    request.url = url;
+    request.headers["Cache-Control"] = "no-cache";
     request.timeoutMilliseconds = kHealthTimeoutMilliseconds;
     request.maxResponseBytes = 1024 * 1024;
     request.webOnly = true;
-    int status = 0;
+    Http::HttpResponse response;
     try {
-        status = http.Execute(request).statusCode;
+        response = http.Execute(request);
     } catch (const std::exception& error) {
-        throw std::runtime_error(
-            "https://" + domain + "/api/health didn't answer: " + error.what());
+        throw std::runtime_error(url + " didn't answer: " + error.what());
     }
-    if (status != 200) {
-        throw std::runtime_error(
-            "https://" + domain + "/api/health answered " + std::to_string(status));
+    if (response.statusCode == 421) {
+        throw std::runtime_error(url + " answered 421: the server there doesn't know this site");
+    }
+    if (response.statusCode != 200) {
+        throw std::runtime_error(url + " answered " + std::to_string(response.statusCode));
+    }
+    // CloudFront can answer 200 with a page of its own.
+    bool isSite = false;
+    try {
+        isSite = Json::Value::FromText(response.body).HasChild("display_name", nullptr);
+    } catch (const std::exception&) {
+    }
+    if (!isSite) {
+        throw std::runtime_error(url + " answered with something else than the site's details");
     }
 }
 
@@ -85,7 +104,7 @@ SiteServices MakeSiteServices(const Util::EnvironmentReader& environment,
         services.publicDns = standIn;
         services.checkHealth = [standIn](const std::string& domain) {
             if (!standIn->SiteIsHealthy(domain)) {
-                throw std::runtime_error("https://" + domain + "/api/health answered 503");
+                throw std::runtime_error("https://" + domain + std::string(kSitePath) + " answered 503");
             }
         };
         return services;
@@ -95,7 +114,7 @@ SiteServices MakeSiteServices(const Util::EnvironmentReader& environment,
     services.cloudFront = Aws::MakeCloudFrontClient(http, credentials);
     services.route53 = Aws::MakeRoute53Client(http, credentials);
     services.publicDns = Util::MakePublicDns(http);
-    services.checkHealth = [http](const std::string& domain) { AskForHealth(*http, domain); };
+    services.checkHealth = [http](const std::string& domain) { AskForSite(*http, domain); };
     return services;
 }
 

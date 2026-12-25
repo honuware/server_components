@@ -32,8 +32,9 @@ struct SiteServices {
     Aws::CloudFrontClientPtr cloudFront;
     Aws::Route53ClientPtr route53;
     Util::PublicDnsPtr publicDns;
-    // Asks a site for its own /api/health at its address. Throws std::runtime_error
-    // saying what it found when the site isn't well.
+    // Asks a site for its own details at its address, which only a server that knows
+    // the site and reaches its database can give. Throws std::runtime_error saying
+    // what it found when the site isn't well.
     std::function<void(const std::string& domain)> checkHealth;
 };
 

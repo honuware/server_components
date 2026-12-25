@@ -32,9 +32,11 @@ struct FakeHttp : Http::HttpClient {
         if (status == 0) throw std::runtime_error("no route to it");
         Http::HttpResponse response;
         response.statusCode = status;
+        response.body = body;
         return response;
     }
     int status = 200;
+    std::string body = R"({"display_name": "Acme Yoga"})";
     std::string url;
 };
 
@@ -81,12 +83,19 @@ TEST(SiteJobConfigTest, TheStandInIsNeverUsedInProduction) {
     EXPECT_EQ(http->url, "") << "nothing leaves the machine";
 }
 
-TEST(SiteJobConfigTest, AsksASiteForItsHealthAtItsOwnAddress) {
+// /api/health answers for the whole server, whether it knows the site or not.
+TEST(SiteJobConfigTest, AsksASiteForItsOwnDetailsAtItsAddress) {
     const auto http = std::make_shared<FakeHttp>();
     const SiteServices services = MakeSiteServices(Environment({}), http, true);
     EXPECT_NO_THROW(services.checkHealth("acme.clients.example"));
-    EXPECT_EQ(http->url, "https://acme.clients.example/api/health");
-    for (int status : {0, 404, 503}) {
+    EXPECT_EQ(http->url, "https://acme.clients.example/api/site_info");
+    for (const char* body : {R"({"status": "ok", "db": "ok"})", "<html></html>", ""}) {
+        http->body = body;
+        EXPECT_THROW(services.checkHealth("acme.clients.example"), std::runtime_error) << body;
+    }
+    http->body = R"({"display_name": ""})";
+    EXPECT_NO_THROW(services.checkHealth("acme.clients.example"));
+    for (int status : {0, 404, 421, 503}) {
         http->status = status;
         EXPECT_THROW(services.checkHealth("acme.clients.example"), std::runtime_error) << status;
     }
