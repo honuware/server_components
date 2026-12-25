@@ -211,9 +211,9 @@ TEST(SupportSignInLogicTest, WhoeverHadTheAddressBeforeTheFirstVisitIsSignedOut)
             return made.sessionToken;
         };
         const auto personOf = [&](const std::string& session) {
-            int64_t person = 0;
-            return Auth::PersonHelper(office.db).LookupPersonIdBySessionToken(
-                office.txn, session, person) ? std::to_string(person) : "";
+            return office.txn.RunSqlStatementReturningOneValue(
+                "SELECT COALESCE(MAX(person_id)::text, '') FROM sessions WHERE uuid = $1::uuid",
+                session);
         };
         ASSERT_EQ(personOf(before), id);
         const std::string first = visit();
