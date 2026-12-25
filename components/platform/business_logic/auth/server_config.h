@@ -56,6 +56,8 @@ public:
     //   - env var `HONUWARE_ASSISTANT_SOURCE` is NOT `stand_in` (Adding an AI
     //     Helpdesk, Phase 1; Claude::RefuseStandInInProduction throws on its
     //     own too)
+    //   - env var `HONUWARE_AWS_STAND_IN` is NOT set (tenancy plan, Phase 11;
+    //     Aws::RefuseStandInInProduction throws on its own too)
     //
     // Throws `std::runtime_error` listing ALL missing items so an
     // operator can fix every problem in one redeploy instead of
