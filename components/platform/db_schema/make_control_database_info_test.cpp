@@ -7,6 +7,7 @@
 
 #include "make_framework_tables.h"
 #include "schema_migrations.h"
+#include "site_jobs.h"
 #include "tenants.h"
 #include "sql_util/database_access/db_and_table_operations.h"
 #include "sql_util/schema/database_info.h"
@@ -27,9 +28,11 @@ TEST(MakeControlDatabaseInfoTest, ContainsExactlyTheControlTables) {
     StringArray tables = info.GetAllTables();
 
     std::set<std::string> unique(tables.begin(), tables.end());
-    EXPECT_EQ(unique.size(), 3u);
+    EXPECT_EQ(unique.size(), 5u);
     EXPECT_TRUE(Contains(tables, kTenantsTable));
     EXPECT_TRUE(Contains(tables, kTenantDomainsTable));
+    EXPECT_TRUE(Contains(tables, kSiteJobsTable));
+    EXPECT_TRUE(Contains(tables, kSiteJobEventsTable));
     EXPECT_TRUE(Contains(tables, kSchemaMigrationsTable));
     EXPECT_EQ(info.GetDatabaseName(), "test_honuware_control");
 }
@@ -42,6 +45,8 @@ TEST(MakeControlDatabaseInfoTest, FrameworkTablesDoNotIncludeTenants) {
 
     EXPECT_FALSE(Contains(info.GetAllTables(), kTenantsTable));
     EXPECT_FALSE(Contains(info.GetAllTables(), kTenantDomainsTable));
+    EXPECT_FALSE(Contains(info.GetAllTables(), kSiteJobsTable));
+    EXPECT_FALSE(Contains(info.GetAllTables(), kSiteJobEventsTable));
     // schema_migrations, by contrast, IS a framework table (present in both).
     EXPECT_TRUE(Contains(info.GetAllTables(), kSchemaMigrationsTable));
 }

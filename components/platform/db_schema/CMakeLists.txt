@@ -77,6 +77,8 @@ target_sources(honuware_platform
     schema_migrations.cpp
     sessions.h
     sessions.cpp
+    site_jobs.h
+    site_jobs.cpp
     tenant_domains.h
     tenant_domains.cpp
     tenants.h

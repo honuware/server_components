@@ -42,6 +42,8 @@ add_subdirectory(business_logic/scheduled_jobs)
 # Multi-tenancy control plane (tenancy plan Phase 1): control-DB access +
 # TenantResolver. Depends on the tenants schema/table-helper added below.
 add_subdirectory(business_logic/tenancy)
+# The engine that sets sites up; uses business_logic/tenancy.
+add_subdirectory(business_logic/site_jobs)
 # H14: the small work queue for jobs that wait on the network (work_items).
 add_subdirectory(business_logic/work_queue)
 # VAMP parity Phase 12: merging a duplicate account into the one being kept.

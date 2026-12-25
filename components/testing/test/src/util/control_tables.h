@@ -1,6 +1,7 @@
 #pragma once
 
 #include "db_schema/make_control_database_info.h"
+#include "db_schema/site_jobs.h"
 #include "db_schema/tenant_domains.h"
 #include "sql_util/database_access/db_and_table_operations.h"
 #include "sql_util/database_access/transaction.h"
@@ -16,4 +17,16 @@ inline void CreateTenantDomainsTable(Transaction& transaction) {
         DbSchema::kTenantDomainsTable);
     DbOps::SetIfNotExistsMode(previousMode);
     transaction.RunSqlStatement(DbSchema::TenantDomainsOnePrimaryIndexSql());
+}
+
+// The same for `site_jobs` and `site_job_events`, and the `tenant_domains` they
+// name.
+inline void CreateSiteJobTables(Transaction& transaction) {
+    CreateTenantDomainsTable(transaction);
+    const bool previousMode = DbOps::IsIfNotExistsMode();
+    DbOps::SetIfNotExistsMode(true);
+    for (std::string_view table : {DbSchema::kSiteJobsTable, DbSchema::kSiteJobEventsTable}) {
+        DbOps::CreateTable(transaction, DbSchema::MakeControlDatabaseInfo("control"), table);
+    }
+    DbOps::SetIfNotExistsMode(previousMode);
 }

@@ -100,6 +100,10 @@ libraries = [
     # OpenSSL::SSL and OpenSSL::Crypto), and ${OPENSSL_LIB} is unchanged because the
     # generator upper-cases the package name either way.
     Library("openssl", "3.5.8", CMakeInfo("OpenSSL", "openssl::openssl")),
+    # Reads and writes the XML that CloudFront and Route 53 speak (util/aws). Not
+    # hand-rolled: it parses what a network sent. As with libjpeg above, an app that
+    # consumes honuware needs this entry in its own recipe too.
+    Library("pugixml", "1.15", CMakeInfo("pugixml", "pugixml::pugixml")),
     Library("zlib", "1.3.2", CMakeInfo("ZLIB", "ZLIB::ZLIB")),
 ]
 

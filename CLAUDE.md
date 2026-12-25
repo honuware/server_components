@@ -75,6 +75,13 @@ Layer intent:
   `HONUWARE_DB_NAME` send it elsewhere, and is for the deployment's primary one.
   The control database's tables change through `Tenancy::BuildControlMigrations`,
   never through the framework's migrations.
+  Setting a site up, giving it a domain and suspending it are jobs in the control
+  database (`business_logic/site_jobs`). A console only writes them, through
+  `SiteJobs::JobBoard`; a worker program with AWS access runs them with
+  `SiteJobs::Worker`, and the web server never does. A step can be run twice, so it
+  looks for what it's about to make first; no step deletes a database or a hosted
+  zone; and no secret goes into a job, since jobs are kept and shown. Tests use
+  `Aws::StandInAws` (`util/aws/aws_stand_in.h`), never AWS.
 - **video** — `components/video`, one layer above `platform`: the video catalog's
   tables, access rules, share links and `/api/video*` routes. **Opt-in**: nothing
   below it may name it, and its tests go to `${HONUWARE_VIDEO_TESTS_TARGET}`, never

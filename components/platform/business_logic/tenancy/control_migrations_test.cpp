@@ -22,6 +22,7 @@ TEST(ControlDatabaseMigrationsTest, IdsAreTheControlDatabasesOwnAndDistinct) {
     }
     EXPECT_TRUE(ids.count("control/0001_tenant_domains"));
     EXPECT_TRUE(ids.count("control/0002_tenants_status_before_setup"));
+    EXPECT_TRUE(ids.count("control/0003_site_jobs"));
 }
 
 TEST(ControlDatabaseMigrationsTest, AddsTheDomainsTableOnceAndRunsAgain) {
@@ -37,6 +38,10 @@ TEST(ControlDatabaseMigrationsTest, AddsTheDomainsTableOnceAndRunsAgain) {
         EXPECT_EQ(transaction.RunSqlStatementReturningOneValue(
             "SELECT COUNT(*) FROM pg_indexes WHERE indexname = $1",
             DbSchema::kTenantDomainsOnePrimaryIndex), "1");
+        for (const char* table : {"site_jobs", "site_job_events"}) {
+            EXPECT_EQ(transaction.RunSqlStatementReturningOneValue(
+                "SELECT to_regclass($1) IS NOT NULL", table), "t") << table;
+        }
     });
 }
 

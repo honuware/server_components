@@ -9,6 +9,7 @@
 #include "endpoints/web_app.h"  // full WebApp definition (GetApp())
 #include "business_logic/auth/proxy_trust.h"
 #include "business_logic/auth/stand_in_identity_provider.h"
+#include "util/aws/aws_stand_in.h"
 #include "util/claude/claude_config.h"
 #include "util/secrets/secrets_at_rest.h"
 #include "util/clock.h"
@@ -166,6 +167,10 @@ void ServerConfig::ValidateProdEnvironment(
     // Adding an AI Helpdesk, Phase 1: the stand-in model makes its answers up,
     // for walkthroughs. Members must never get them.
     Claude::RefuseStandInInProduction(true);
+
+    // Tenancy plan, Phase 11: with AWS made up, a client's site would look set up
+    // and wouldn't be.
+    Aws::RefuseStandInInProduction(true, Util::ProcessEnvironment());
 
     std::vector<std::string> missing;
 

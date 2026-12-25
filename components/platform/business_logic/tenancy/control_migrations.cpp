@@ -2,6 +2,7 @@
 
 #include "business_logic/migration/migration_namespace.h"
 #include "db_schema/make_control_database_info.h"
+#include "db_schema/site_jobs.h"
 #include "db_schema/tenant_domains.h"
 #include "sql_util/database_access/db_and_table_operations.h"
 
@@ -37,6 +38,11 @@ std::vector<Migration::Migration> BuildControlMigrations() {
              transaction.RunSqlStatement(
                  "ALTER TABLE tenants ADD COLUMN IF NOT EXISTS status_before_setup "
                  "VARCHAR NOT NULL DEFAULT ''");
+         }},
+        {Migration::NamespacedMigrationId(kControlMigrationNamespace, "0003_site_jobs"),
+         [](Transaction& transaction) {
+             CreateControlTableIfMissing(transaction, DbSchema::kSiteJobsTable);
+             CreateControlTableIfMissing(transaction, DbSchema::kSiteJobEventsTable);
          }},
     };
 }
