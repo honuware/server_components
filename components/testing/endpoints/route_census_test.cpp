@@ -201,6 +201,7 @@ const RouteCensus::MatrixRowRegistrar g_frameworkMatrixRows({
     Row("POST", "/api/platform/console/check", kPlatformSiteOnly),
     Row("POST", "/api/platform/console/recovery_codes", kPlatformSiteOnly),
     Row("POST", "/api/platform/support_sign_ins", kPlatformSiteOnly),
+    Row("POST", "/api/admin/site_daily_totals", kPlatformSiteOnly, "The scheduler's, there."),
     Row("POST", "/api/support/sign_in", kPublicAccess, "Empty body: no such link."),
 
     // The visitors' helpdesk: for nobody signed in, whatever they hold.

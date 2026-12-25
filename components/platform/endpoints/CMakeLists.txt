@@ -171,6 +171,8 @@ target_sources(honuware_platform
     platform_requests.h
     platform_requests.cpp
     # Multi-tenant Phase 12: the console's gate and code, support, the nightly totals.
+    admin_site_daily_totals.h
+    admin_site_daily_totals.cpp
     console_code.h
     console_code.cpp
     console_operator.h
@@ -284,6 +286,7 @@ target_sources(${HONUWARE_TESTS_TARGET}
     assistant_reports_test.cpp
     assistant_studio_guard_test.cpp
     platform_requests_test.cpp
+    admin_site_daily_totals_test.cpp
     console_code_test.cpp
     console_operator_test.cpp
     console_route_test.cpp

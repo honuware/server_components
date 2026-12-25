@@ -6,6 +6,8 @@ target_sources(honuware_platform PRIVATE
     authenticator_code.cpp
     operator_code_check.h
     operator_code_check.cpp
+    site_totals.h
+    site_totals.cpp
     support_rules.h
     support_rules.cpp
     support_sign_in.h
@@ -15,6 +17,7 @@ target_sources(honuware_platform PRIVATE
 target_sources(${HONUWARE_TESTS_TARGET} PUBLIC
     authenticator_code_test.cpp
     operator_code_check_test.cpp
+    site_totals_test.cpp
     support_rules_test.cpp
     support_sign_in_test.cpp
 )

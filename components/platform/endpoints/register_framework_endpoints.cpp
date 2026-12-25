@@ -73,6 +73,7 @@
 #include "endpoints/assistant_reports.h"
 #include "endpoints/platform_requests.h"
 // Multi-tenant Phase 12: the console's code, support sign-ins, the nightly totals.
+#include "endpoints/admin_site_daily_totals.h"
 #include "endpoints/console_code.h"
 #include "endpoints/support_sign_in.h"
 // Helpdesk Phase 12: the assistant for signed-out visitors.
@@ -211,6 +212,7 @@ void RegisterFrameworkEndpoints() {
     // Multi-tenant Phase 12.
     anchor = reinterpret_cast<AnchorFunc>(&GetConsoleStatus);
     anchor = reinterpret_cast<AnchorFunc>(&PostSupportSignIn);
+    anchor = reinterpret_cast<AnchorFunc>(&PostAdminSiteDailyTotals);
 }
 
 }  // namespace Endpoints
