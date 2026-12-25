@@ -6,6 +6,7 @@
 #include <gmock/gmock.h>
 #include <gtest/gtest.h>
 
+#include "sql_util/table_helpers/video_saves.h"
 #include "sql_util/table_helpers/video_table_test_support.h"
 #include "sql_util/table_helpers/video_tags.h"
 #include "sql_util/table_helpers/video_watches.h"
@@ -105,8 +106,8 @@ TEST(VideoLibraryQueryTest, ParsesTheStackAndNamesWhatIsWrong) {
     std::vector<StackLevel> levels;
     EXPECT_TRUE(ParseStack("", levels).Ok());
     EXPECT_TRUE(levels.empty());
-    ASSERT_TRUE(ParseStack("instructor:3,4;category:1;tag:7;new;unwatched", levels).Ok());
-    ASSERT_EQ(levels.size(), 5u);
+    ASSERT_TRUE(ParseStack("instructor:3,4;category:1;tag:7;new;unwatched;saved", levels).Ok());
+    ASSERT_EQ(levels.size(), 6u);
     EXPECT_EQ(levels[0].kind, LevelKind::Instructor);
     EXPECT_THAT(levels[0].ids, ElementsAre(3, 4));
     EXPECT_EQ(levels[1].kind, LevelKind::Category);
@@ -114,9 +115,12 @@ TEST(VideoLibraryQueryTest, ParsesTheStackAndNamesWhatIsWrong) {
     EXPECT_EQ(levels[3].kind, LevelKind::NewVideos);
     EXPECT_EQ(levels[4].kind, LevelKind::NotWatched);
     EXPECT_TRUE(levels[4].ids.empty());
+    EXPECT_EQ(levels[5].kind, LevelKind::Saved);
+    EXPECT_TRUE(levels[5].ids.empty());
 
     // An unknown kind and an unknown ID each say which.
     EXPECT_THAT(ParseStack("teacher:3", levels).message, HasSubstr("\"teacher\""));
+    EXPECT_THAT(ParseStack("teacher:3", levels).message, HasSubstr("new, unwatched or saved"));
     EXPECT_THAT(ParseStack("tag:seven", levels).message, HasSubstr("\"seven\""));
     EXPECT_FALSE(ParseStack("tag:0", levels).Ok());
     EXPECT_FALSE(ParseStack("tag:1,,2", levels).Ok());
@@ -134,6 +138,7 @@ TEST(VideoLibraryQueryTest, ParsesTheStackAndNamesWhatIsWrong) {
     EXPECT_TRUE(GroupingKindFromName("instructor") == LevelKind::Instructor);
     EXPECT_TRUE(GroupingKindFromName("category") == LevelKind::Category);
     EXPECT_FALSE(GroupingKindFromName("new").has_value());
+    EXPECT_FALSE(GroupingKindFromName("saved").has_value());
 }
 
 // Mason's example: Instructor (Jenn, PJ), then Category (Rope, Fabric), then a
@@ -365,6 +370,96 @@ TEST(VideoLibraryQueryTest, NewVideosAndNotWatchedNarrowAndMakeNoGroups) {
         EXPECT_FALSE(query.Groups(
             transaction, Stack({ { LevelKind::NewVideos, { 1 } } })).problem.Ok());
         EXPECT_EQ(query.Groups(transaction, Stack(fresher, { 1 })).problem.field, "open");
+    });
+}
+
+TEST(VideoLibraryQueryTest, SavedKeepsOnlyWhatTheViewerSavedAndMayWatch) {
+    TestDatabaseUtil testDb;
+    testDb.RunInTransaction("LibrarySaved", [&](Transaction& transaction) {
+        const Library library = MakeLibrary(transaction, testDb);
+        const int64_t member = AddPerson(transaction, testDb, "saved-member@example.com");
+        const int64_t other = AddPerson(transaction, testDb, "saved-other@example.com");
+        const int64_t nothingSaved = AddPerson(transaction, testDb, "saved-nothing@example.com");
+        TableHelpers::VideoSaves saves(testDb.GetDatabaseHelper());
+        for (int64_t video : { library.jennRopeMarch, library.jennFabricMarch,
+                 library.pjRopeLastYear, library.hidden }) {
+            saves.Save(transaction, member, video);
+        }
+        saves.Save(transaction, other, library.bothRopeApril);
+        saves.Save(transaction, other, library.jennRopeMarch);
+
+        const StackLevel saved = { LevelKind::Saved, {} };
+        const StackLevel teachers = { LevelKind::Instructor, { library.jenn, library.pj } };
+        const VideoLibraryQuery query = QueryFor(testDb, Member(member));
+
+        // Their own three: not the one only somebody else saved, nor the one
+        // they saved and may not watch now.
+        LibraryPage page = query.Videos(transaction, Stack({ saved }), 1, 20);
+        ASSERT_TRUE(page.problem.Ok()) << page.problem.message;
+        EXPECT_THAT(Titles(page),
+            ElementsAre("Jenn fabric March", "Jenn rope March", "PJ rope last year"));
+        EXPECT_EQ(page.total, 3);
+        EXPECT_THAT(Titles(QueryFor(testDb, Member(other)).Videos(
+            transaction, Stack({ saved }), 1, 20)),
+            ElementsAre("Both rope April", "Jenn rope March"));
+        EXPECT_EQ(QueryFor(testDb, Member(nothingSaved)).Videos(
+            transaction, Stack({ saved }), 1, 20).total, 0);
+        // With the permission, the fourth is there again.
+        EXPECT_THAT(Titles(QueryFor(testDb, Member(member, { library.permission })).Videos(
+            transaction, Stack({ saved }), 1, 20)),
+            ElementsAre("Members only flow", "Jenn fabric March", "Jenn rope March",
+                "PJ rope last year"));
+
+        // With an instructor, a category and a tag, before them or after.
+        EXPECT_THAT(Titles(query.Videos(transaction,
+            Stack({ saved, { LevelKind::Instructor, { library.jenn } } }), 1, 20)),
+            ElementsAre("Jenn fabric March", "Jenn rope March"));
+        EXPECT_THAT(Titles(query.Videos(transaction,
+            Stack({ { LevelKind::Category, { library.rope } }, saved }), 1, 20)),
+            ElementsAre("Jenn rope March", "PJ rope last year"));
+        EXPECT_THAT(Titles(query.Videos(transaction,
+            Stack({ saved, { LevelKind::Tag, { library.progression } } }), 1, 20)),
+            ElementsAre("Jenn fabric March", "Jenn rope March"));
+        EXPECT_THAT(Titles(query.Videos(transaction,
+            Stack({ { LevelKind::Instructor, { library.jenn } }, saved,
+                { LevelKind::Category, { library.rope } },
+                { LevelKind::Tag, { library.handstand } } }), 1, 20)),
+            ElementsAre("Jenn rope March"));
+
+        // The groups count only saved videos, and Saved is no group of its own.
+        LibraryGroups groups = query.Groups(transaction, Stack({ saved, teachers }));
+        ASSERT_TRUE(groups.problem.Ok()) << groups.problem.message;
+        EXPECT_EQ(groups.kind, "instructor");
+        EXPECT_THAT(Described(groups.groups), ElementsAre("Jenn Bruyer:2", "PJ Perry:1"));
+        EXPECT_THAT(Described(query.Groups(transaction, Stack({ teachers })).groups),
+            ElementsAre("Jenn Bruyer:3", "PJ Perry:2"));
+        groups = query.Groups(transaction, Stack({ saved, teachers }, { library.jenn }));
+        EXPECT_EQ(groups.kind, "year");
+        EXPECT_THAT(Described(groups.groups), ElementsAre("2026:2"));
+        EXPECT_THAT(Described(query.Groups(transaction, Stack({ saved })).groups),
+            ElementsAre("2026:2", "2025:1"));
+        // So do the choices offered for one more filter.
+        EXPECT_THAT(Described(query.Suggestions(
+            transaction, Stack({ saved }), LevelKind::Category, "", 20).items),
+            ElementsAre("Rope:2", "Fabric:1"));
+
+        // Taken out of their saved ones, it's gone from both.
+        saves.Unsave(transaction, member, library.jennFabricMarch);
+        EXPECT_THAT(Titles(query.Videos(transaction, Stack({ saved }), 1, 20)),
+            ElementsAre("Jenn rope March", "PJ rope last year"));
+        EXPECT_THAT(Described(query.Groups(transaction, Stack({ saved, teachers })).groups),
+            ElementsAre("Jenn Bruyer:1", "PJ Perry:1"));
+
+        // Signed out, it narrows nothing.
+        EXPECT_EQ(QueryFor(testDb, Visitor()).Videos(
+            transaction, Stack({ saved }), 1, 20).total, 4);
+
+        // It takes no choices and no opened group.
+        const LibraryProblem refused = query.Videos(transaction,
+            Stack({ { LevelKind::Saved, { library.jennRopeMarch } } }), 1, 20).problem;
+        EXPECT_EQ(refused.field, "stack");
+        EXPECT_EQ(refused.message, "The saved filter takes no choices.");
+        EXPECT_EQ(query.Groups(transaction, Stack({ saved }, { 1 })).problem.field, "open");
     });
 }
 

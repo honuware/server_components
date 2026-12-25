@@ -28,6 +28,7 @@ enum class LevelKind {
     Tag,
     NewVideos,   // no IDs: added in the last VideoLibrarySettings::newVideoDays
     NotWatched,  // no IDs: not finished by whoever is signed in
+    Saved,       // no IDs: saved by whoever is signed in
 };
 
 struct StackLevel {
@@ -38,7 +39,7 @@ struct StackLevel {
 struct LibraryRequest {
     std::vector<StackLevel> levels;
     // The group opened in each Instructor, Category or Tag level so far, from
-    // the first. NewVideos and NotWatched make no groups and are skipped.
+    // the first. NewVideos, NotWatched and Saved make no groups and are skipped.
     std::vector<int64_t> open;
     // A day needs a month and a month needs a year.
     std::optional<int64_t> year;
@@ -59,7 +60,7 @@ struct LibraryProblem {
 };
 
 // The stack as the routes take it in an address: levels apart by ';', a level
-// its kind and then its IDs, "instructor:3,4;category:1,2;tag:7;new;unwatched".
+// its kind and then its IDs, "instructor:3,4;category:1,2;tag:7;new;unwatched;saved".
 // Empty text is no levels.
 LibraryProblem ParseStack(std::string_view text, std::vector<StackLevel>& levels);
 // The opened groups, "3;1". Empty text is none.

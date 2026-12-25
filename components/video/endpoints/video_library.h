@@ -8,7 +8,7 @@ namespace Endpoints {
 // may be shown, by the rule /api/videos lists by.
 //
 // The stack is in the address:
-//   stack   the levels, apart by ';': "instructor:3,4;category:1,2;tag:7;new;unwatched".
+//   stack   the levels, apart by ';': "instructor:3,4;category:1,2;tag:7;new;unwatched;saved".
 //           At most 6 levels and 20 choices in one. Date is always last and
 //           isn't written.
 //   open    the group opened in each instructor, category or tag level so far:

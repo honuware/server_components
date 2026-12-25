@@ -10,6 +10,7 @@
 #include "business_logic/video/video_library_settings.h"
 #include "business_logic/video/watch_routes_gate.h"
 #include "endpoints/video_endpoint_test_support.h"
+#include "sql_util/table_helpers/video_saves.h"
 #include "sql_util/table_helpers/video_table_test_support.h"
 #include "sql_util/table_helpers/video_tags.h"
 #include "sql_util/table_helpers/video_watches.h"
@@ -326,6 +327,16 @@ TEST(VideoLibraryEndpointTest, HaventWatchedContinueAndNextForSomeoneSignedIn) {
             ElementsAre("Jenn rope"));
         EXPECT_THAT(Titles(Get(endpointHelper, "/api/video_library_continue")),
             ElementsAre("Jenn rope"));
+
+        // Saved keeps what this person saved, and takes no IDs.
+        TableHelpers::VideoSaves(testDb.GetDatabaseHelper())
+            .Save(transaction, member, library.pjRope);
+        response = Get(endpointHelper, "/api/video_library_videos?stack=saved");
+        EXPECT_THAT(Titles(response), ElementsAre("PJ rope"));
+        EXPECT_TRUE(Parse(response)["items"][0]["saved"].Get<bool>());
+        response = Get(endpointHelper, "/api/video_library_videos?stack=saved:1");
+        EXPECT_EQ(response.code, 400);
+        EXPECT_THAT(response.body, HasSubstr("The saved filter takes no choices."));
 
         // The next under the tag skips the one this person may not watch.
         response = Get(endpointHelper, "/api/video_library_next?video_id=" + S(library.pjRope));
