@@ -372,6 +372,44 @@ TEST(RegisterTest, ARequestThatFailsCountsTowardsTheLimit) {
     });
 }
 
+// Somebody choosing a password in good faith can be refused several times, as only
+// the first rule not met is named.
+TEST(RegisterTest, APasswordTheRulesRefuseUsesUpNoSignUp) {
+    TestDatabaseUtil testDb;
+    testDb.RunInTransaction("RegisterRefusedNotCounted", [&](Transaction& transaction) {
+        EndpointTestHelper endpointHelper(transaction, testDb);
+        auto leaks = Endpoints::Test::UseRealPasswordRules(endpointHelper);
+        leaks->leaked = {
+            "correct horse battery staple", "purple monkey dishwasher", "the quick brown fox" };
+        // One sign-up left for the address, and one for the IP.
+        AddRequests(transaction, testDb, 4, "melody@example.com", "");
+        AddRequests(transaction, testDb, 19, "", "10.0.0.1");
+        const auto registerWith = [&](const std::string& password) {
+            return PostRegister(endpointHelper, Json::Value(Json::JsonObject{
+                {"first_name", Json::Value("Melody")},
+                {"last_name", Json::Value("Smith")},
+                {"email", Json::Value("melody@example.com")},
+                {"password", Json::Value(password)} }).ToString(), "10.0.0.1");
+        };
+        for (const auto& [password, rule] : std::vector<std::pair<std::string, std::string>>{
+                 {"melody", "too_short"},
+                 {"a melody at midnight", "contains_name"},
+                 {"correct horse battery staple", "leaked"},
+                 {"purple monkey dishwasher", "leaked"},
+                 {"the quick brown fox", "leaked"} }) {
+            crow::response refused = registerWith(password);
+            ASSERT_EQ(refused.code, 400) << password << ": " << refused.body;
+            EXPECT_EQ(Json::Value::FromText(refused.body)["constraint"].Get<std::string>(), rule);
+        }
+
+        EXPECT_EQ(registerWith("violet harbour kettle").code, 200);
+        EXPECT_TRUE(HasAccount(transaction, testDb, "melody@example.com"));
+        // That one did count. Over the limit, no password is looked at.
+        EXPECT_EQ(registerWith("violet harbour kettle").code, 429);
+        EXPECT_EQ(registerWith("melody").code, 429);
+    });
+}
+
 TEST(RegisterTest, AfterTheWindowTheAddressCanRegister) {
     TestDatabaseUtil testDb;
     testDb.RunInTransaction("RegisterWindowPasses", [&](Transaction& transaction) {

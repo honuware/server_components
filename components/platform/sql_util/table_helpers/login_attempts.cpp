@@ -9,7 +9,7 @@ namespace TableHelpers {
 LoginAttempts::LoginAttempts(DatabaseHelper databaseHelper)
     : databaseHelper_(databaseHelper) {}
 
-void LoginAttempts::RecordAttempt(
+int64_t LoginAttempts::RecordAttempt(
     Transaction& transaction,
     std::string_view emailLower,
     std::string_view ip,
@@ -19,14 +19,14 @@ void LoginAttempts::RecordAttempt(
     // latency doesn't backdate the row. The async recorder enqueues
     // the write via ThreadPool, so the request handler returns
     // before this insert lands.
-    transaction.RunSqlStatement(
+    return std::stoll(transaction.RunSqlStatementReturningOneValue(
         "INSERT INTO login_attempts "
         "(email_lower, ip, attempted_at, success, kind) "
-        "VALUES ($1, $2, now_us(), $3, $4)",
+        "VALUES ($1, $2, now_us(), $3, $4) RETURNING id",
         std::string(emailLower),
         std::string(ip),
         success ? std::string("t") : std::string("f"),
-        std::string(kind));
+        std::string(kind)));
 }
 
 int64_t LoginAttempts::RecordPendingAttempt(

@@ -31,8 +31,8 @@ public:
     // kLoginAttemptsKindRemember (see db_schema/login_attempts.h).
     // The attempted_at timestamp is taken from now_us() at insert
     // time so write-behind latency doesn't skew the gate's view of
-    // recency.
-    void RecordAttempt(
+    // recency. Returns the row's id, for RemoveAttempt.
+    int64_t RecordAttempt(
         Transaction& transaction,
         std::string_view emailLower,
         std::string_view ip,
@@ -43,7 +43,8 @@ public:
     // asked): inserts it as a FAILED one now and returns its id, so attempts
     // still under way count against the cap too. MarkSucceeded takes it out of
     // the failure count once it turns out to be genuine; RemoveAttempt drops it
-    // when nothing could be learnt, so it counts neither way.
+    // when nothing could be learnt, so it counts neither way. RemoveAttempt is
+    // also for a RecordAttempt that turns out not to be one to count.
     int64_t RecordPendingAttempt(
         Transaction& transaction,
         std::string_view emailLower,
