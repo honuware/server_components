@@ -5,6 +5,7 @@
 #include "db_schema/people.h"
 #include "db_schema/permissions.h"
 #include "db_schema/roles.h"
+#include "sql_util/table_helpers/people.h"
 
 namespace Assistant {
 
@@ -12,7 +13,7 @@ namespace {
 
 // One query, rather than one per role and permission.
 constexpr std::string_view kSqlPerson =
-    "SELECT first_name, must_change_password, "
+    "SELECT first_name, email, must_change_password, "
     "EXISTS (SELECT 1 FROM role_assignments ra JOIN roles r ON r.id = ra.role_id "
     "        WHERE ra.person_id = people.id AND r.name = $2) AS is_admin "
     "FROM people WHERE id = $1";
@@ -32,6 +33,12 @@ std::optional<AssistantPerson> LoadAssistantPerson(
     if (rows.empty()) return std::nullopt;
     const KeyValueTable& row = rows.front();
     if (row.at(std::string(DbSchema::kPeopleMustChangePassword)) == "t") return std::nullopt;
+
+    // Support looks at a client's site; it doesn't ask that site's helpdesk, whose
+    // tools would do for an administrator what support may not.
+    if (TableHelpers::IsSupportPersonEmail(row.at(std::string(DbSchema::kPeopleEmail)))) {
+        return std::nullopt;
+    }
 
     AssistantPerson person;
     person.id = personId;

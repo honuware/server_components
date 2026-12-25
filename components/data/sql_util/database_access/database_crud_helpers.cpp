@@ -472,6 +472,25 @@ namespace DbCrud {
             return sql;
         }
 
+        // "col IS DISTINCT FROM $3 AND ...": what leaves the rows holding any of
+        // the values out.
+        std::string ExcludeClause(
+            DatabaseHelper databaseHelper,
+            const DbMeta::DatabaseColumnInfoArray& databaseColumnInfoArray,
+            const KeyValueTable& excludedValues,
+            ExecParamsHelper& execParamsHelper) {
+            CheckKeysInTable(
+                excludedValues, GenerateDatabaseColumnInfoTable(databaseColumnInfoArray));
+            std::string clause;
+            for (const auto& [column, value] : excludedValues) {
+                if (!clause.empty()) clause += " AND ";
+                clause += EscSqlColumnName(databaseHelper, column);
+                clause += " IS DISTINCT FROM ";
+                clause += execParamsHelper.AddParam(value);
+            }
+            return clause;
+        }
+
         std::string GenerateGetRowsByValuesSql(
             Transaction& transaction,
             DatabaseHelper databaseHelper,
@@ -481,7 +500,8 @@ namespace DbCrud {
             bool asc,
             int pageSize,
             int page,
-            ExecParamsHelper& execParamsHelper) {
+            ExecParamsHelper& execParamsHelper,
+            const KeyValueTable& excludedValues) {
             DbMeta::DatabaseColumnInfoArray databaseColumnInfoArray =
                 DbMeta::ListColumns(transaction, tableName);
             LookupDatabaseColumnInfoByColumnName(
@@ -511,6 +531,11 @@ namespace DbCrud {
                 sql += WhereClauseFromKeyValueTable(
                     databaseHelper, lookupValues, execParamsHelper);
             }
+            if (!excludedValues.empty()) {
+                sql += lookupValues.empty() ? " WHERE " : " AND ";
+                sql += ExcludeClause(databaseHelper, databaseColumnInfoArray,
+                    excludedValues, execParamsHelper);
+            }
 
             sql += " ORDER BY ";
             sql += EscSqlColumnName(databaseHelper, sortColumnName);
@@ -533,7 +558,8 @@ namespace DbCrud {
             bool asc,
             int pageSize,
             int page,
-            ExecParamsHelper& execParamsHelper) {
+            ExecParamsHelper& execParamsHelper,
+            const KeyValueTable& excludedValues) {
             DbMeta::DatabaseColumnInfoArray databaseColumnInfoArray =
                 DbMeta::ListColumns(transaction, tableName);
             LookupDatabaseColumnInfoByColumnName(
@@ -574,6 +600,11 @@ namespace DbCrud {
                     sql += searchParam;
                 }
                 sql += ")";
+            }
+            if (!excludedValues.empty()) {
+                sql += searchColumns.empty() ? " WHERE " : " AND ";
+                sql += ExcludeClause(databaseHelper, databaseColumnInfoArray,
+                    excludedValues, execParamsHelper);
             }
 
             sql += " ORDER BY ";
@@ -710,11 +741,12 @@ namespace DbCrud {
         bool asc,
         int pageSize,
         int page,
-        int64_t* totalCount /*= nullptr*/) {
+        int64_t* totalCount /*= nullptr*/,
+        const KeyValueTable& excludedValues /*= {}*/) {
         ExecParamsHelper execParamsHelper;
         std::string sql = PrivateSql::GenerateGetRowsByValuesSql(
             transaction, databaseHelper, tableName, sortColumnName,
-            lookupValues, asc, pageSize, page, execParamsHelper);
+            lookupValues, asc, pageSize, page, execParamsHelper, excludedValues);
         KeyValueTableArray results =
             transaction.RunSqlStatementReturningKeyValueTableArrayHelper(
                 sql, execParamsHelper);
@@ -810,11 +842,12 @@ namespace DbCrud {
         bool asc,
         int pageSize,
         int page,
-        int64_t* totalCount /*= nullptr*/) {
+        int64_t* totalCount /*= nullptr*/,
+        const KeyValueTable& excludedValues /*= {}*/) {
         ExecParamsHelper execParamsHelper;
         std::string sql = PrivateSql::GenerateSearchRowsByILikeSql(
             transaction, databaseHelper, tableName, sortColumnName,
-            searchColumns, searchText, asc, pageSize, page, execParamsHelper);
+            searchColumns, searchText, asc, pageSize, page, execParamsHelper, excludedValues);
         KeyValueTableArray results =
             transaction.RunSqlStatementReturningKeyValueTableArrayHelper(
                 sql, execParamsHelper);

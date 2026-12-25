@@ -252,5 +252,19 @@ TEST(SessionsTest, RemoveSessionNotFound) {
     });
 }
 
+TEST(SessionsTest, AddsASessionWithATokenChosenBefore) {
+    TestDatabaseUtil testDb;
+    testDb.RunInTransaction("AddSessionWithToken", [&](Transaction& transaction) {
+        Sessions sessions(testDb.GetDatabaseHelper());
+        const int person = AddTestPerson(transaction, testDb, "chosen@example.com");
+        const std::string token = "11111111-2222-4333-8444-555555555555";
+        sessions.AddSessionWithToken(transaction, person, token, 60'000'000);
+        EXPECT_EQ(transaction.RunSqlStatementReturningOneValue(
+            "SELECT person_id FROM sessions WHERE uuid = $1::uuid "
+            "AND expires_at BETWEEN now_us() + 30000000 AND now_us() + 60000000", token),
+            std::to_string(person));
+    });
+}
+
 } // namespace
 } // namespace TableHelpers

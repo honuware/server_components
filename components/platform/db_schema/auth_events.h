@@ -69,6 +69,14 @@ namespace DbSchema {
 	inline constexpr std::string_view kAuthEventsKindAssistantExtraChargeLimitChanged =
 		"assistant_extra_charge_limit_changed";
 
+	// Multi-tenant Phase 12: someone from the platform opened the site as support,
+	// and signed out. detail_json has operator (their name), reason and until_us
+	// (when the session ends by itself); person_id is the site's support person.
+	inline constexpr std::string_view kAuthEventsKindSupportSessionStarted =
+		"support_session_started";
+	inline constexpr std::string_view kAuthEventsKindSupportSessionEnded =
+		"support_session_ended";
+
 	void MakeAuthEventsTable(DatabaseInfo databaseInfo);
 
 	// (person_id, when_us DESC) and (kind, when_us DESC) so an

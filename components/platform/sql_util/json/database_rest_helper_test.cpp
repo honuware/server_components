@@ -24,6 +24,7 @@
 #include "sql_util/table_helpers/admin_enums.h"
 #include "test/src/util/test_helper.h"
 #include "util/json_value.h"
+#include "sql_util/table_helpers/people.h"
 
 namespace
 {
@@ -2319,6 +2320,44 @@ namespace
 
                 ExpectColumnPresent(tableResult, "password_hash");
             });
+    }
+
+    // Multi-tenant Phase 12: no list, page, count or picker of a site's people has
+    // the platform's support on it; the row itself can still be read.
+    TEST(DatabaseRESTHelperTest, ThePlatformsSupportPersonIsOnNoListOfPeople) {
+        TestDatabaseUtil testDb;
+        testDb.RunInTransaction("SupportNotListed", [&](Transaction& transaction) {
+            DatabaseRESTHelper helper(testDb.GetDatabaseHelper());
+            const int64_t before = helper.GetRowsByColumnWithCount(
+                transaction, "people", "email", true, 1, 0)["totalCount"].Get<int64_t>();
+            const int64_t support = TableHelpers::People(testDb.GetDatabaseHelper())
+                .EnsureSupportPerson(transaction);
+            testDb.AddPerson(transaction, "platform-member@example.com", "Platform", "member", "h");
+
+            const std::string address(TableHelpers::kSupportPersonEmail);
+            const Json::Value pages[] = {
+                helper.GetTableValues(transaction, "people"),
+                helper.GetRowsByColumn(transaction, "people", "email", true, 1000, 0),
+                helper.GetRowsByColumnWithCount(transaction, "people", "email", true, 1000, 0),
+                helper.GetRowsByValuesWithCount(transaction, "people", "email",
+                    { {"first_name", "Platform"} }, true, 1000, 0),
+            };
+            for (const Json::Value& page : pages) {
+                const std::string text = page.ToString();
+                EXPECT_EQ(text.find(address), std::string::npos) << text;
+                EXPECT_NE(text.find("platform-member@example.com"), std::string::npos) << text;
+            }
+            EXPECT_EQ(pages[2]["totalCount"].Get<int64_t>(), before + 1);
+            EXPECT_EQ(pages[3]["totalCount"].Get<int64_t>(), 1);
+            for (const char* typed : {"", "platform"}) {
+                const Json::Value options = helper.GetFkOptions(
+                    transaction, "people", "id", "{first_name} {last_name}", typed, 1000);
+                EXPECT_EQ(options.ToString().find("Platform support"), std::string::npos) << typed;
+                EXPECT_NE(options.ToString().find("Platform member"), std::string::npos) << typed;
+            }
+            EXPECT_NE(helper.GetRow(transaction, "people", "id", std::to_string(support))
+                          .ToString().find("support"), std::string::npos);
+        });
     }
 
 } // namespace {

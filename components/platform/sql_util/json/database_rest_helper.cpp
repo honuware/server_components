@@ -19,10 +19,35 @@
 #include "db_schema/admin_column_data_info.h"
 #include "db_schema/admin_column_enums.h"
 #include "db_schema/admin_enum_values.h"
+#include "sql_util/table_helpers/people.h"
 #include "sql_util/table_helpers/photo_support_tables.h"
+#include "db_schema/people.h"
 #include "db_schema/photos.h"
 
 namespace {
+
+    // The rows no list, page, count or picker gives: the platform's support
+    // person isn't one of the site's people. A single row asked for by its id
+    // is still given, so whatever support did can say who did it.
+    KeyValueTable ExcludedFromLists(std::string_view tableName) {
+        if (tableName != DbSchema::kPeopleTable) {
+            return {};
+        }
+        return {{std::string(DbSchema::kPeopleEmail),
+            std::string(TableHelpers::kSupportPersonEmail)}};
+    }
+
+    // A page of a table's rows, without those.
+    KeyValueTableArray ListedRows(
+        Transaction& transaction, DatabaseHelper databaseHelper, std::string_view tableName,
+        std::string_view columnName, bool asc, int pageSize, int page) {
+        const KeyValueTable excluded = ExcludedFromLists(tableName);
+        return excluded.empty()
+            ? DbCrud::GetRowsByColumn(
+                transaction, databaseHelper, tableName, columnName, asc, pageSize, page)
+            : DbCrud::GetRowsByValues(transaction, databaseHelper, tableName, columnName, {},
+                asc, pageSize, page, nullptr, excluded);
+    }
 
     StringSet StringSetFromColumnInfoList(
         const DbSchema::ColumnInfoList& columnInfoList) {
@@ -416,6 +441,11 @@ Json::Value DatabaseRESTHelper::GetTableValues(
     Transaction& transaction, std::string_view tableName) {
     KeyValueTableArray keyValueTableArray = DbCrud::GetTableRows(
         transaction, databaseHelper_, tableName);
+    for (const auto& [column, excluded] : ExcludedFromLists(tableName)) {
+        std::erase_if(keyValueTableArray, [&](const KeyValueTable& row) {
+            return StringToLower(row.at(column)) == excluded;
+        });
+    }
     ApplyRedactions(tableName, keyValueTableArray);
     DataResults dataResults = MakeDataResultsFromKeyValueTableArray(
         keyValueTableArray);
@@ -429,7 +459,7 @@ Json::Value DatabaseRESTHelper::GetRowsByColumn(
     bool asc,
     int pageSize,
     int page) {
-    KeyValueTableArray keyValueTableArray = DbCrud::GetRowsByColumn(
+    KeyValueTableArray keyValueTableArray = ListedRows(
         transaction, databaseHelper_, tableName,
         columnName, asc, pageSize, page);
     ApplyRedactions(tableName, keyValueTableArray);
@@ -444,12 +474,16 @@ Json::Value DatabaseRESTHelper::GetRowsByColumnWithCount(
     bool asc,
     int pageSize,
     int page) {
-    KeyValueTableArray keyValueTableArray = DbCrud::GetRowsByColumn(
+    KeyValueTableArray keyValueTableArray = ListedRows(
         transaction, databaseHelper_, tableName,
         columnName, asc, pageSize, page);
     ApplyRedactions(tableName, keyValueTableArray);
     int64_t totalCount = DbCrud::GetTableRowCount(
         transaction, databaseHelper_, tableName);
+    if (const KeyValueTable excluded = ExcludedFromLists(tableName); !excluded.empty()) {
+        totalCount -= static_cast<int64_t>(DbCrud::GetRowsByValuesWithOrderBy(transaction,
+            databaseHelper_, tableName, excluded, excluded.begin()->first, true).size());
+    }
     DataResultsWithCount dataResultsWithCount;
     dataResultsWithCount.dataResults = MakeDataResultsFromKeyValueTableArray(keyValueTableArray);
     dataResultsWithCount.totalCount = totalCount;
@@ -467,7 +501,8 @@ Json::Value DatabaseRESTHelper::GetRowsByValuesWithCount(
     int64_t totalCount = 0;
     KeyValueTableArray keyValueTableArray = DbCrud::GetRowsByValues(
         transaction, databaseHelper_, tableName,
-        sortColumnName, lookupValues, asc, pageSize, page, &totalCount);
+        sortColumnName, lookupValues, asc, pageSize, page, &totalCount,
+        ExcludedFromLists(tableName));
     ApplyRedactions(tableName, keyValueTableArray);
     DataResultsWithCount dataResultsWithCount;
     dataResultsWithCount.dataResults = MakeDataResultsFromKeyValueTableArray(keyValueTableArray);
@@ -584,7 +619,7 @@ Json::Value DatabaseRESTHelper::GetFkOptions(
         // No search text — return first pageSize rows sorted by primary key
         rows = DbCrud::GetRowsByValues(
             transaction, databaseHelper_, tableName, primaryKeyColumn,
-            {}, true, pageSize, 0, &totalCount);
+            {}, true, pageSize, 0, &totalCount, ExcludedFromLists(tableName));
     } else {
         // Parse template to find searchable columns
         StringArray searchColumns = DbCrud::ParseTemplateColumns(displayTemplate);
@@ -593,7 +628,8 @@ Json::Value DatabaseRESTHelper::GetFkOptions(
         }
         rows = DbCrud::SearchRowsByILike(
             transaction, databaseHelper_, tableName, primaryKeyColumn,
-            searchColumns, searchText, true, pageSize, 0, &totalCount);
+            searchColumns, searchText, true, pageSize, 0, &totalCount,
+            ExcludedFromLists(tableName));
     }
 
     // Resolve display text for each row

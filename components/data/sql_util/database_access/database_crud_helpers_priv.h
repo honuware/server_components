@@ -63,7 +63,8 @@ namespace DbCrud {
             bool asc,
             int pageSize,
             int page,
-            ExecParamsHelper& execParamsHelper);
+            ExecParamsHelper& execParamsHelper,
+            const KeyValueTable& excludedValues = {});
 
         // Generate SQL for filtered query with ORDER BY (no pagination)
         std::string GenerateGetRowsByValuesWithOrderBySql(
@@ -86,7 +87,8 @@ namespace DbCrud {
             bool asc,
             int pageSize,
             int page,
-            ExecParamsHelper& execParamsHelper);
+            ExecParamsHelper& execParamsHelper,
+            const KeyValueTable& excludedValues = {});
 
         // Generate SQL to feth a single row
         std::string GenerateGetRowSql(
