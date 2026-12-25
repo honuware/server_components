@@ -285,6 +285,36 @@ TEST(StripeClientTest, ADeclineOrSuccessSettlesATryNobodyAnswered) {
         "pi_123");
 }
 
+TEST(StripeClientTest, AChargeWhoseAnswerCannotBeReadIsUnanswered) {
+    const auto charge = [](Fixture& f, int maxRetries) {
+        return f.client->CreatePayment(
+            "pm", 2500, "USD", "k", "", "", FastRetries(maxRetries), false);
+    };
+    // A page from something in between, a success cut short, and no body at all.
+    for (const char* body : {"<html>oops", R"({"id": "pi_1)", "", "null"}) {
+        Fixture once;
+        once.http->QueueResponse(200, body);
+        EXPECT_THROW(charge(once, 0), Payments::ServerException) << body;
+
+        Fixture lostFirst;
+        lostFirst.http->QueueError("connection reset");
+        lostFirst.http->QueueResponse(200, body);
+        EXPECT_THROW(charge(lostFirst, 1), Payments::ServerException) << body;
+
+        Fixture rateLimitedAfter;
+        rateLimitedAfter.http->QueueResponse(200, body);
+        rateLimitedAfter.http->QueueResponse(429, kStripeRateLimited);
+        EXPECT_THROW(charge(rateLimitedAfter, 1), Payments::ServerException) << body;
+
+        Fixture paidAfter;
+        paidAfter.http->QueueResponse(200, body);
+        paidAfter.http->QueueResponse(200, kSucceededIntent);
+        EXPECT_EQ(charge(paidAfter, 1).paymentId, "pi_123") << body;
+        ASSERT_EQ(paidAfter.http->GetRequestCount(), 2u) << body;
+        EXPECT_EQ(paidAfter.http->GetRequests()[1].headers.at("Idempotency-Key"), "k") << body;
+    }
+}
+
 TEST(StripeClientTest, ARefundNobodyAnsweredThenRateLimitedIsStillUnanswered) {
     Fixture f;
     f.http->QueueResponse(503, kStripeDown);

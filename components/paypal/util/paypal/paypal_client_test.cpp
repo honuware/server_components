@@ -865,6 +865,38 @@ TEST(PayPalClientTest, ADeclineOrSuccessSettlesATryNobodyAnswered) {
     EXPECT_EQ(ChargeSavedCard(paid, 3).paymentId, "CAPTURE9");
 }
 
+TEST(PayPalClientTest, AChargeWhoseAnswerCannotBeReadIsUnanswered) {
+    // A page from something in between, a success cut short, and no body at all.
+    for (const char* body : {"<html>oops", R"({"id": "ORDER17CHARS0)", "", "null"}) {
+        Fixture once;
+        once.Answer(200, body);
+        EXPECT_THROW(ChargeSavedCard(once, 0), Payments::ServerException) << body;
+
+        Fixture lostFirst;
+        lostFirst.AnswerConnectionLost();
+        lostFirst.Answer(200, body);
+        EXPECT_THROW(ChargeSavedCard(lostFirst, 1), Payments::ServerException) << body;
+
+        Fixture rateLimitedAfter;
+        rateLimitedAfter.Answer(200, body);
+        rateLimitedAfter.Answer(429, kPayPalRateLimited);
+        EXPECT_THROW(ChargeSavedCard(rateLimitedAfter, 1), Payments::ServerException) << body;
+    }
+}
+
+TEST(PayPalClientTest, ACaptureWhoseAnswerCannotBeReadIsTriedAgainWithTheSameKey) {
+    Fixture f;
+    f.Answer(200, kApprovedOrder);
+    f.Answer(200, "<html>oops");
+    f.Answer(201, kCapturedOrder);
+    Payments::PaymentResult result = f.client->CreatePayment(
+        "ORDER17CHARS000001", 2500, "USD", "k", "", "", FastRetries(1), false);
+    EXPECT_EQ(result.paymentId, "CAPTURE9");
+    ASSERT_EQ(f.apiRequests.size(), 3u);
+    EXPECT_EQ(f.apiRequests[1].headers.at("PayPal-Request-Id"), "k");
+    EXPECT_EQ(f.apiRequests[2].headers.at("PayPal-Request-Id"), "k");
+}
+
 TEST(PayPalClientTest, ARefundNobodyAnsweredThenRateLimitedIsStillUnanswered) {
     Fixture f;
     f.Answer(500, kPayPalDown);
@@ -947,6 +979,24 @@ TEST(PayPalClientTest, AnEventPayPalDoesNotVouchForIsNotVerified) {
     EXPECT_FALSE(f.extras->VerifyWebhook(SomeHeaders(), R"({"id":"WH-1"})", "WEBHOOKID1"));
 }
 
+TEST(PayPalClientTest, AWebhookCheckSaysWhatItsLastTrySaidAfterOneNobodyAnswered) {
+    // Checking an event changes nothing at PayPal, so PayPal's answer about it
+    // is what counts, however the first try went.
+    Fixture malformed;
+    malformed.Answer(503, kPayPalDown);
+    malformed.Answer(400, R"({"name": "VALIDATION_ERROR", "message": "Invalid data."})");
+    EXPECT_THROW(
+        malformed.extras->VerifyWebhook(SomeHeaders(), R"({"id":"WH-1"})", "WEBHOOKID1"),
+        Payments::InvalidRequestException);
+
+    Fixture refusedKeys;
+    refusedKeys.AnswerConnectionLost();
+    refusedKeys.Answer(403, R"({"name": "NOT_AUTHORIZED", "message": "Not allowed."})");
+    EXPECT_THROW(
+        refusedKeys.extras->VerifyWebhook(SomeHeaders(), R"({"id":"WH-1"})", "WEBHOOKID1"),
+        Payments::AuthenticationException);
+}
+
 TEST(PayPalClientTest, AnEventWithAHeaderMissingIsNotEvenSent) {
     for (int which = 0; which < 5; ++which) {
         Fixture f;
@@ -979,24 +1029,6 @@ TEST(PayPalClientTest, ABrokenSignatureHeaderCannotInjectIntoTheRequest) {
 
 TEST(PayPalClientTest, AsPayPalExtrasIsNullForAnotherProcessorsClient) {
     EXPECT_EQ(AsPayPalExtras(nullptr), nullptr);
-TEST(PayPalClientTest, AWebhookCheckSaysWhatItsLastTrySaidAfterOneNobodyAnswered) {
-    // Checking an event changes nothing at PayPal, so PayPal's answer about it
-    // is what counts, however the first try went.
-    Fixture malformed;
-    malformed.Answer(503, kPayPalDown);
-    malformed.Answer(400, R"({"name": "VALIDATION_ERROR", "message": "Invalid data."})");
-    EXPECT_THROW(
-        malformed.extras->VerifyWebhook(SomeHeaders(), R"({"id":"WH-1"})", "WEBHOOKID1"),
-        Payments::InvalidRequestException);
-
-    Fixture refusedKeys;
-    refusedKeys.AnswerConnectionLost();
-    refusedKeys.Answer(403, R"({"name": "NOT_AUTHORIZED", "message": "Not allowed."})");
-    EXPECT_THROW(
-        refusedKeys.extras->VerifyWebhook(SomeHeaders(), R"({"id":"WH-1"})", "WEBHOOKID1"),
-        Payments::AuthenticationException);
-}
-
     EXPECT_EQ(AsPayPalExtras(Payments::Test::MakeTestProcessorClient(Payments::Processor::Stripe)), nullptr);
 }
 

@@ -196,15 +196,18 @@ struct RetryPolicy {
 // by both processors' clients.
 std::chrono::milliseconds BackoffDelay(int attempt, const RetryPolicy& policy);
 
-// The last attempt of a retried request that nobody answered: a lost connection
-// or a 5xx, so what it asked for may have been done. Only a success or a decline
-// on a later attempt settles that. Any other refusal (too many calls, say) is
-// about the later attempt alone, so the caller must hear of the unanswered one.
+// The last attempt of a retried request that nobody answered: a lost connection,
+// a 5xx or an answer that can't be read, so what it asked for may have been
+// done. Only a success or a decline on a later attempt settles that. Any other
+// refusal (too many calls, say) is about the later attempt alone, so the caller
+// must hear of the unanswered one.
 class UnansweredAttempt {
 public:
     // `changesSomething`: whether the request can change anything at the
     // processor. A lookup can't, so nothing is remembered for one.
     explicit UnansweredAttempt(bool changesSomething) : changesSomething_(changesSomething) {}
+
+    bool ChangesSomething() const { return changesSomething_; }
 
     // Both are called only from a catch block. Remember keeps the exception
     // being handled as the unanswered attempt's; Throw ends the request with the
@@ -231,9 +234,10 @@ public:
     // from the customer's own authentication. On-session, a card that needs
     // that authentication comes back as REQUIRES_ACTION with a clientSecret.
     // Throws PaymentDeclinedException when the card is declined.
-    // ServerException and NetworkException mean nobody answered, so the charge
-    // may have gone through. Square, Stripe and PayPal throw them for that even
-    // when a later retry was refused for another reason (rate limited, say).
+    // ServerException and NetworkException mean nobody answered, or not so that
+    // it could be read, so the charge may have gone through. Square, Stripe and
+    // PayPal throw them for that even when a later retry was refused for another
+    // reason (rate limited, say).
     virtual PaymentResult CreatePayment(
         const std::string& sourceId,
         int64_t amountCents,

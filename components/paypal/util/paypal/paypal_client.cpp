@@ -60,12 +60,21 @@ const Json::Value* First(const Json::Value& json, std::string_view key) {
     return &array->GetArray().front();
 }
 
-Json::Value ParseBody(const std::string& body) {
+// What PayPal answered. An answer that isn't a JSON object reads as an empty one,
+// except a success to a request that changes something: whether it was done is
+// then unknown, so it counts as a try nobody answered. A 204 (a deleted
+// card) has no body to read.
+Json::Value ParseAnswer(const Http::HttpResponse& response, bool changesSomething) {
     try {
-        return Json::Value::FromText(body);
+        Json::Value body = Json::Value::FromText(response.body);
+        if (body.HasChildren()) return body;
     } catch (const std::exception&) {
-        return Json::Value(Json::JsonObject{});
+        // Not JSON: handled below, like JSON that isn't an object.
     }
+    if (changesSomething && response.statusCode < 400 && response.statusCode != 204) {
+        throw Payments::ServerException("invalid_response", "PayPal's answer could not be read.");
+    }
+    return Json::Value(Json::JsonObject{});
 }
 
 std::string Upper(std::string text) {
@@ -717,11 +726,12 @@ private:
         }
     }
 
-    // One request, retried on a rate limit, a PayPal 5xx or a lost connection
-    // as the policy allows. The same PayPal-Request-Id goes with every attempt,
-    // so a request PayPal did receive is never run twice. An attempt nobody
-    // answered is what the caller hears of, unless a later one settles it. A
-    // refused token is left to SendBody, which may try again with a new one.
+    // One request, retried on a rate limit, a PayPal 5xx, a lost connection or
+    // an unreadable answer (ParseAnswer) as the policy allows. The same
+    // PayPal-Request-Id goes with every attempt, so a request PayPal did receive
+    // is never run twice. An attempt nobody answered is what the caller hears of,
+    // unless a later one settles it. A refused token is left to SendBody, which
+    // may try again with a new one.
     Json::Value Execute(
         const Http::HttpRequest& request, const Payments::RetryPolicy& retryPolicy,
         Payments::UnansweredAttempt& unanswered) {
@@ -734,7 +744,7 @@ private:
                 } catch (const std::exception& e) {
                     throw Payments::NetworkException(e.what());
                 }
-                Json::Value body = ParseBody(response.body);
+                Json::Value body = ParseAnswer(response, unanswered.ChangesSomething());
                 if (response.statusCode >= 400) {
                     ThrowPayPalError(response.statusCode, body);
                 }
