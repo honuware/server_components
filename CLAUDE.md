@@ -187,6 +187,11 @@ with Crow or libpqxx) calls `SendMessageA` while the file that defines the
 function, without it, makes `SendMessage`: it links on Linux and fails with
 LNK2019 on Windows, which only the nightly run builds.
 
+Don't write a character outside ASCII as `\u2019` in a plain `"..."` string. MSVC
+builds without `/utf-8`, so it writes the Windows-1252 byte, and Postgres refuses
+the text as invalid UTF-8; gcc writes UTF-8. Write the character itself (`"don’t"`)
+or its bytes (`"\xE2\x80\x99"`). `U"\u2019"` is fine.
+
 ## Common C++ API pitfalls
 
 - `Json::Value` (`util/json_value.h`) wraps crow::json with a custom API. Get
