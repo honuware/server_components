@@ -489,5 +489,20 @@ TEST(CsrfGuardTest, EmptyCsrftCookieValueRejectedEvenWithEmptyHeader) {
         << "Empty csrft cookie + empty header is not a valid match";
 }
 
+// Multi-tenant Phase 12: the one-time token is the credential, and there is no
+// csrft cookie yet. The console's own routes are guarded like any other.
+TEST(CsrfGuardTest, ASupportLinksTokenIsSwappedWithoutACsrfTokenAndNoConsoleRouteIs) {
+    CsrfGuard guard;
+    for (const auto& [url, allowed] : {std::pair<const char*, bool>{"/api/support/sign_in", true},
+             {"/api/support/sign_in/x", false}, {"/api/platform/support_sign_ins", false},
+             {"/api/platform/console/check", false}}) {
+        auto req = MakeReq(crow::HTTPMethod::Post, url);
+        crow::response res;
+        CsrfGuard::context ctx;
+        guard.before_handle(req, res, ctx);
+        EXPECT_EQ(WasRejected(res), !allowed) << url;
+    }
+}
+
 }  // namespace
 }  // namespace Endpoints

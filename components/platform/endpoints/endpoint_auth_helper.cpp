@@ -5,17 +5,22 @@
 #include <string>
 
 #include "business_logic/auth/cookie_manager.h"
+#include "business_logic/console/support_rules.h"
 #include "business_logic/tenancy/tenant_resolver.h"
 #include "endpoints/request_site.h"
+#include "util/error_codes.h"
 #include "util/error_response.h"
 #include "util/json_value.h"
 #include "sql_util/table_helpers/admin_table_permissions.h"
 #include "sql_util/table_helpers/admin_top_level_tables.h"
 #include "sql_util/table_helpers/admin_nested_tables.h"
+#include "sql_util/table_helpers/people.h"
 #include "sql_util/table_helpers/permissions.h"
 #include "sql_util/table_helpers/role_assignments.h"
 #include "sql_util/table_helpers/role_permissions.h"
+#include "db_schema/people.h"
 #include "db_schema/permissions.h"
+#include "sql_util/database_access/database_crud_helpers.h"
 #include "db_schema/role_assignments.h"
 #include "db_schema/role_permissions.h"
 #include "util/logging.h"
@@ -130,10 +135,13 @@ DbSchema::DatabaseInfo EndpointAuthHelper::GetDatabaseInfo() const {
 Secrets::SecretsHelperPtr EndpointAuthHelper::GetSecretsHelper() const {
     // Phase 4.1: re-pointed to the resolved tenant's SecretsHelper; falls back to
     // the deployment's global SecretsHelper when no tenant secrets are wired.
-    if (tenantResources_ && tenantResources_->secretsHelper) {
-        return tenantResources_->secretsHelper;
-    }
-    return app_.GetSecretsHelper();
+    const Secrets::SecretsHelperPtr secrets =
+        tenantResources_ && tenantResources_->secretsHelper
+            ? tenantResources_->secretsHelper : app_.GetSecretsHelper();
+    // Whatever route a support session comes to, it saves no payment key.
+    return session_->IsLoggedIn()
+        ? Console::GuardPaymentKeys(secrets, GetDatabaseHelper(), session_->GetPersonId())
+        : secrets;
 }
 
 Mail::MailHelperPtr EndpointAuthHelper::GetMailHelper() const {
@@ -361,6 +369,62 @@ bool EndpointAuthHelper::RequirePermissionsTableRule(
     }
     resp = ErrorResponse::NotAuthorized(
         "Only an administrator adds, removes or renames a permission");
+    return false;
+}
+
+bool EndpointAuthHelper::IsSupportSession(Transaction& transaction) {
+    return session_->IsLoggedIn() &&
+        TableHelpers::People(GetDatabaseHelper()).IsSupportPerson(
+            transaction, session_->GetPersonId());
+}
+
+bool EndpointAuthHelper::RequireNotSupport(Transaction& transaction, crow::response& resp) {
+    if (!IsSupportSession(transaction)) {
+        return true;
+    }
+    resp = ErrorResponse::Create(ErrorCodes::kNotAuthorized, "Not available", 403,
+        Console::kSupportCannotChange, {{"code", Console::kSupportCannotChangeCode}});
+    return false;
+}
+
+bool EndpointAuthHelper::RequireSupportRule(
+    Transaction& transaction,
+    std::string_view tableName,
+    TableWrite write,
+    std::string_view columnName,
+    std::string_view columnValue,
+    const Json::Value* rowValues,
+    crow::response& resp) {
+    if (!Console::SupportMayWrite(tableName, write == TableWrite::Update, rowValues) &&
+        !RequireNotSupport(transaction, resp)) {
+        return false;
+    }
+    if (tableName != DbSchema::kPeopleTable) {
+        return true;
+    }
+    const std::string email(DbSchema::kPeopleEmail);
+    const Json::Value* newEmail = nullptr;
+    if (rowValues != nullptr && rowValues->HasChild(email, &newEmail) &&
+        newEmail->Is<std::string>() &&
+        TableHelpers::IsSupportPersonEmail(newEmail->Get<std::string>())) {
+        resp = ErrorResponse::NotAuthorized(
+            "This address is the platform's support account's. Nobody else can have it.");
+        return false;
+    }
+    if (write == TableWrite::Add) {
+        return true;
+    }
+    const bool isSupportRow = columnName == email
+        ? TableHelpers::IsSupportPersonEmail(columnValue)
+        : !DbCrud::GetRowsByValuesWithOrderBy(transaction, GetDatabaseHelper(), tableName,
+              {{std::string(columnName), std::string(columnValue)},
+                  {email, std::string(TableHelpers::kSupportPersonEmail)}},
+              DbSchema::kPeopleId, true).empty();
+    if (!isSupportRow) {
+        return true;
+    }
+    resp = ErrorResponse::NotAuthorized(
+        "This is the platform's support account. It can't be changed or removed.");
     return false;
 }
 

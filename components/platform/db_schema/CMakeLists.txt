@@ -79,6 +79,12 @@ target_sources(honuware_platform
     sessions.cpp
     site_jobs.h
     site_jobs.cpp
+    operator_codes.h
+    operator_codes.cpp
+    site_daily_totals.h
+    site_daily_totals.cpp
+    support_access.h
+    support_access.cpp
     tenant_domains.h
     tenant_domains.cpp
     tenants.h

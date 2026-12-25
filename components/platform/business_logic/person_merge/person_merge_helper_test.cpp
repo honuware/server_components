@@ -1321,5 +1321,19 @@ TEST(PersonMergeHelperTest, APersonWithoutASignInMergesIntoAnAccountAndIntoAnoth
     });
 }
 
+TEST(PersonMergeHelperTest, ThePlatformsSupportPersonIsNeverMerged) {
+    TestDatabaseUtil testDb;
+    testDb.RunInTransaction("MergeSupport", [&](Transaction& transaction) {
+        const Fixture people = MakeTwoPeople(transaction, testDb);
+        const int64_t support =
+            TableHelpers::People(testDb.GetDatabaseHelper()).EnsureSupportPerson(transaction);
+        PersonMergeHelper helper(testDb.GetDatabaseHelper(), TestRules());
+        EXPECT_FALSE(helper.Merge(transaction, people.kept, support, std::nullopt).Ok());
+        EXPECT_FALSE(helper.Merge(transaction, support, people.kept, std::nullopt).Ok());
+        EXPECT_TRUE(TableHelpers::People(testDb.GetDatabaseHelper())
+                        .IsSupportPerson(transaction, support));
+    });
+}
+
 }  // namespace
 }  // namespace PersonMerge

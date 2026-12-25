@@ -22,6 +22,7 @@
 #include "db_schema/auth_events.h"
 #include "db_schema/login_attempts.h"
 #include "sql_util/table_helpers/login_attempts.h"
+#include "endpoints/console_test_helper.h"
 
 namespace Endpoints {
 namespace {
@@ -612,6 +613,19 @@ TEST(SetUserInfoTest, AReservedAddressIsRefusedAndChangesNothing) {
     });
 
     Auth::ServerConfig::Shutdown();
+}
+
+// Multi-tenant Phase 12: what the platform's support may not do on a client's site.
+TEST(SetUserInfoTest, SupportHasNoAccountDetailsToChange) {
+    WithConsole("set_user_infoSupport", [](ConsoleDeployment& server) {
+        server.OpenAsSupport("one");
+        const auto reply = server.Post("one", "set_user_info",
+            R"({"first_name":"Real","last_name":"Person","email":"mine@example.com"})");
+        EXPECT_EQ(reply.code, 403) << reply.body;
+        EXPECT_EQ(reply.Problem(), "support_cannot_change");
+        EXPECT_EQ(server.clientTxn.RunSqlStatementReturningOneValue(
+            "SELECT first_name FROM people WHERE email LIKE 'platform-support@%'"), "Platform");
+    });
 }
 
 } // namespace

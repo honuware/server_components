@@ -25,7 +25,7 @@ struct AssistantPerson {
 // The person with their tier (2.2): Admin with the admin role, Staff with any of
 // `staffPermissions`, otherwise Member. std::nullopt for someone the assistant
 // isn't for: an account that must change its password first, the scheduler's
-// service account, or none at all.
+// service account, the platform's support person, or none at all.
 std::optional<AssistantPerson> LoadAssistantPerson(
     Transaction& transaction, int64_t personId,
     const std::vector<std::string>& staffPermissions);

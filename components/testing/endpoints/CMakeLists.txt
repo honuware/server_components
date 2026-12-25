@@ -5,6 +5,7 @@
 # endpoints/ subdir so its include prefix stays "endpoints/endpoint_test_helper.h".
 target_sources(honuware_testing
     PRIVATE
+    console_test_helper.h
     endpoint_test_helper.h
     endpoint_test_helper.cpp
     password_rules_test_util.h

@@ -101,7 +101,8 @@ GiveSignInResult QuickAccountHelper::GiveSignIn(
         "SELECT id FROM people WHERE id = $1::bigint FOR UPDATE", StringFromInt(personId));
     KeyValueTable person = people_.GetPersonById(transaction, personId);
     if (person.empty() ||
-        !TableHelpers::IsNoSignInEmail(ReadColumn(person, DbSchema::kPeopleEmail))) {
+        !TableHelpers::IsNoSignInEmail(ReadColumn(person, DbSchema::kPeopleEmail)) ||
+        TableHelpers::IsSupportPersonEmail(ReadColumn(person, DbSchema::kPeopleEmail))) {
         result.notWithoutSignIn = true;
         return result;
     }

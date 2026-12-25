@@ -343,5 +343,23 @@ TEST(QuickAccountHelperTest, GiveSignInRefusalsChangeNothing) {
     });
 }
 
+TEST(QuickAccountHelperTest, ThePlatformsSupportPersonIsNeverGivenASignIn) {
+    TestDatabaseUtil testDb;
+    testDb.RunInTransaction("GiveSupportSignIn", [&](Transaction& tx) {
+        const DatabaseHelper db = testDb.GetDatabaseHelper();
+        TestMailHelperPtr mailHelper = MakeTestMailHelper();
+        QuickAccountHelper helper(db, Secrets::Test::MakeTestSecretsHelper(), mailHelper);
+        TableHelpers::People people(db);
+        const int64_t support = people.EnsureSupportPerson(tx);
+        try {
+            helper.GiveSignIn(tx, support, "mine@example.com");
+        } catch (const std::exception&) {
+            // Refused either way.
+        }
+        EXPECT_TRUE(people.IsSupportPerson(tx, support));
+        EXPECT_TRUE(mailHelper->GetMessages().empty());
+    });
+}
+
 }  // namespace
 }  // namespace Auth

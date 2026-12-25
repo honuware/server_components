@@ -59,5 +59,14 @@ TEST(AssistantContextTest, ItIsNotForTheSchedulerOrAPasswordThatMustChange) {
     });
 }
 
+TEST(AssistantContextTest, ItIsNotForThePlatformsSupport) {
+    TestDatabaseUtil testDb;
+    testDb.RunInTransaction("AssistantSupport", [&](Transaction& transaction) {
+        const int64_t support =
+            TableHelpers::People(testDb.GetDatabaseHelper()).EnsureSupportPerson(transaction);
+        EXPECT_FALSE(LoadAssistantPerson(transaction, support, {}));
+    });
+}
+
 }  // namespace
 }  // namespace Assistant

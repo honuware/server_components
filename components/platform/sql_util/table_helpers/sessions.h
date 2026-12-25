@@ -23,6 +23,14 @@ public:
         int64_t personId,
         int64_t microsUntilExpires);
 
+    // The same, with a token (a UUID) chosen before: one already written down
+    // somewhere else when the session is made.
+    void AddSessionWithToken(
+        Transaction& transaction,
+        int64_t personId,
+        std::string_view uuid,
+        int64_t microsUntilExpires);
+
     // Lookups
     KeyValueTable LookupSessionById(Transaction& transaction, int64_t id) const;
     KeyValueTable LookupSessionByUuid(

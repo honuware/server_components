@@ -60,6 +60,7 @@ namespace DbCrud {
     // (from lookupValues) with ORDER BY + LIMIT/OFFSET pagination.
     // Uses COUNT(*) OVER() window function for totalCount.
     // When lookupValues is empty, no WHERE clause — equivalent to GetRowsByColumn.
+    // A row holding any of excludedValues is left out, and out of the count.
     KeyValueTableArray GetRowsByValues(
         Transaction& transaction,
         DatabaseHelper databaseHelper,
@@ -69,7 +70,8 @@ namespace DbCrud {
         bool asc,
         int pageSize,
         int page,
-        int64_t* totalCount = nullptr);
+        int64_t* totalCount = nullptr,
+        const KeyValueTable& excludedValues = {});
 
     // Returns filtered rows sorted by a single column (no pagination).
     // lookupValues must not be empty.
@@ -121,6 +123,7 @@ namespace DbCrud {
 
     // Searches rows where any of the specified columns match the search text
     // using case-insensitive ILIKE. Returns paginated results with total count.
+    // A row holding any of excludedValues is left out, and out of the count.
     KeyValueTableArray SearchRowsByILike(
         Transaction& transaction,
         DatabaseHelper databaseHelper,
@@ -131,7 +134,8 @@ namespace DbCrud {
         bool asc,
         int pageSize,
         int page,
-        int64_t* totalCount = nullptr);
+        int64_t* totalCount = nullptr,
+        const KeyValueTable& excludedValues = {});
 
     // Parses a display template like "{first_name} {last_name}" and extracts
     // the column names referenced in it (e.g., ["first_name", "last_name"]).

@@ -40,6 +40,17 @@ int64_t Sessions::AddSession(
         allowedSql);
 }
 
+void Sessions::AddSessionWithToken(
+    Transaction& transaction,
+    int64_t personId,
+    std::string_view uuid,
+    int64_t microsUntilExpires) {
+    transaction.RunSqlStatement(
+        "INSERT INTO sessions (person_id, uuid, expires_at) "
+        "VALUES ($1::bigint, $2::uuid, now_us() + $3::bigint)",
+        StringFromInt(personId), uuid, StringFromInt(microsUntilExpires));
+}
+
 KeyValueTable Sessions::LookupSessionById(Transaction& transaction, int64_t id) const {
     KeyValueTable row = DbCrud::LookupRowByValue(
         transaction,

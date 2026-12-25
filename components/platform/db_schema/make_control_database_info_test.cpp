@@ -8,6 +8,9 @@
 #include "make_framework_tables.h"
 #include "schema_migrations.h"
 #include "site_jobs.h"
+#include "operator_codes.h"
+#include "site_daily_totals.h"
+#include "support_access.h"
 #include "tenants.h"
 #include "sql_util/database_access/db_and_table_operations.h"
 #include "sql_util/schema/database_info.h"
@@ -28,7 +31,11 @@ TEST(MakeControlDatabaseInfoTest, ContainsExactlyTheControlTables) {
     StringArray tables = info.GetAllTables();
 
     std::set<std::string> unique(tables.begin(), tables.end());
-    EXPECT_EQ(unique.size(), 5u);
+    EXPECT_EQ(unique.size(), 10u);
+    for (std::string_view table : { kOperatorCodesTable, kOperatorSessionsTable,
+             kSupportSignInsTable, kSupportEventsTable, kSiteDailyTotalsTable }) {
+        EXPECT_TRUE(Contains(tables, table)) << table;
+    }
     EXPECT_TRUE(Contains(tables, kTenantsTable));
     EXPECT_TRUE(Contains(tables, kTenantDomainsTable));
     EXPECT_TRUE(Contains(tables, kSiteJobsTable));
@@ -47,6 +54,10 @@ TEST(MakeControlDatabaseInfoTest, FrameworkTablesDoNotIncludeTenants) {
     EXPECT_FALSE(Contains(info.GetAllTables(), kTenantDomainsTable));
     EXPECT_FALSE(Contains(info.GetAllTables(), kSiteJobsTable));
     EXPECT_FALSE(Contains(info.GetAllTables(), kSiteJobEventsTable));
+    for (std::string_view table : { kOperatorCodesTable, kOperatorSessionsTable,
+             kSupportSignInsTable, kSupportEventsTable, kSiteDailyTotalsTable }) {
+        EXPECT_FALSE(Contains(info.GetAllTables(), table)) << table;
+    }
     // schema_migrations, by contrast, IS a framework table (present in both).
     EXPECT_TRUE(Contains(info.GetAllTables(), kSchemaMigrationsTable));
 }
@@ -99,6 +110,21 @@ TEST(MakeControlDatabaseInfoTest, TenantDomainsColumnsDefaultsAndChecks) {
     EXPECT_EQ(TenantDomainsOnePrimaryIndexSql(),
         "CREATE UNIQUE INDEX IF NOT EXISTS tenant_domains_one_primary_idx "
         "ON tenant_domains (tenant_id) WHERE is_primary");
+}
+
+TEST(MakeControlDatabaseInfoTest, TheConsolesTablesHaveTheirRules) {
+    const DatabaseInfo info = MakeControlDatabaseInfo("test_honuware_control");
+    EXPECT_TRUE(info.GetTableInfo(kOperatorCodesTable)
+                    .GetColumn(kOperatorCodesPersonId).IsUnique());
+    EXPECT_TRUE(info.GetTableInfo(kOperatorSessionsTable)
+                    .GetColumn(kOperatorSessionsSessionHash).IsUnique());
+    EXPECT_TRUE(info.GetTableInfo(kSupportSignInsTable)
+                    .GetColumn(kSupportSignInsTokenHash).IsUnique());
+    const std::string events = DbOps::GenerateCreateTableSql(info, kSupportEventsTable);
+    EXPECT_NE(events.find("kind IN ('started', 'ended')"), std::string::npos) << events;
+    const std::string totals = DbOps::GenerateCreateTableSql(info, kSiteDailyTotalsTable);
+    EXPECT_NE(totals.find("UNIQUE (tenant_id, day, metric)"), std::string::npos) << totals;
+    EXPECT_EQ(SupportEventsAppendOnlySql().size(), 5u);
 }
 
 }  // namespace

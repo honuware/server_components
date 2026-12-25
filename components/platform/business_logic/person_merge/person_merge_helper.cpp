@@ -371,9 +371,11 @@ MergeResult PersonMergeHelper::Plan(
     result.duplicateFirstName = duplicateRow.at(std::string(DbSchema::kPeopleFirstName));
     result.duplicateLastName = duplicateRow.at(std::string(DbSchema::kPeopleLastName));
     const std::string& systemDomain = rules_.RefusedEmailDomain();
-    if (!systemDomain.empty() &&
-        (Auth::IsServiceAccountEmail(result.keptEmail, systemDomain) ||
-         Auth::IsServiceAccountEmail(result.duplicateEmail, systemDomain))) {
+    const auto isSystemAccount = [&](const std::string& email) {
+        return TableHelpers::IsSupportPersonEmail(email) ||
+            (!systemDomain.empty() && Auth::IsServiceAccountEmail(email, systemDomain));
+    };
+    if (isSystemAccount(result.keptEmail) || isSystemAccount(result.duplicateEmail)) {
         return refuse(MergeProblem::SystemAccount,
                       "An account the system signs in as can't be merged");
     }

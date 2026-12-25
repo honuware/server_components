@@ -25,6 +25,7 @@
 #include "util/json_value.h"
 #include "util/secrets/secrets_helper_test_util.h"
 #include "util/thread_pool.h"
+#include "endpoints/console_test_helper.h"
 
 namespace Endpoints {
 namespace {
@@ -533,6 +534,20 @@ TEST(UpdateUserPasswordTest, APasswordResetDuringTheLeakCheckIsKept) {
         EXPECT_TRUE(personHelper.VerifyPassword(transaction, email, "the owner's own choice"));
     });
     Auth::ServerConfig::Shutdown();
+}
+
+// Multi-tenant Phase 12: what the platform's support may not do on a client's site.
+TEST(UpdateUserPasswordTest, SupportHasNoPasswordToChange) {
+    WithConsole("update_user_passwordSupport", [](ConsoleDeployment& server) {
+        server.OpenAsSupport("one");
+        const auto reply = server.Post("one", "update_user_password",
+            R"({"old_password":"!","new_password":"Password123!",)"
+            R"("current_password":"!","password":"Password123!"})");
+        EXPECT_EQ(reply.code, 403) << reply.body;
+        EXPECT_EQ(reply.Problem(), "support_cannot_change");
+        EXPECT_EQ(server.clientTxn.RunSqlStatementReturningOneValue(
+            "SELECT password_hash FROM people WHERE email LIKE 'platform-support@%'"), "!");
+    });
 }
 
 } // namespace

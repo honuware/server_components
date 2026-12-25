@@ -137,6 +137,11 @@ TEST(ControlDatabaseTest, OneMadeBeforeTheDomainsTableGainsItAndKeepsItsRows) {
         "WHERE id = 'control/0001_tenant_domains'"), "1");
     EXPECT_EQ(OneValue(control, "SELECT COUNT(*) FROM pg_indexes "
         "WHERE indexname = 'tenant_domains_one_primary_idx'"), "1");
+    // Phase 12's tables came too, and what support did is only ever added to.
+    EXPECT_EQ(OneValue(control, "SELECT COUNT(*) FROM operator_codes"), "0");
+    EXPECT_EQ(OneValue(control, "SELECT COUNT(*) FROM site_daily_totals"), "0");
+    EXPECT_EQ(OneValue(control, "SELECT COUNT(*) FROM pg_trigger "
+        "WHERE tgrelid = 'support_events'::regclass AND NOT tgisinternal"), "2");
 }
 
 TEST(ControlDatabaseTest, ANewOneHasEveryTable) {
@@ -148,7 +153,11 @@ TEST(ControlDatabaseTest, ANewOneHasEveryTable) {
     EXPECT_EQ(OneValue(control, "SELECT COUNT(*) FROM tenant_domains"), "0");
     EXPECT_EQ(OneValue(control, "SELECT COUNT(*) FROM site_jobs"), "0");
     EXPECT_EQ(OneValue(control, "SELECT COUNT(*) FROM site_job_events"), "0");
-    EXPECT_EQ(OneValue(control, "SELECT COUNT(*) FROM schema_migrations"), "3");
+    EXPECT_EQ(OneValue(control, "SELECT COUNT(*) FROM schema_migrations"), "6");
+    for (const char* table : {"operator_codes", "operator_sessions", "support_sign_ins",
+             "support_events", "site_daily_totals"}) {
+        EXPECT_EQ(OneValue(control, std::string("SELECT COUNT(*) FROM ") + table), "0") << table;
+    }
 }
 
 }  // namespace

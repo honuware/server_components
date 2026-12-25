@@ -1,6 +1,11 @@
 #include "people.h"
 
+#include "db_schema/auth_events.h"
+#include "db_schema/device_tokens.h"
+#include "db_schema/email_verifications.h"
+#include "db_schema/password_reset_tokens.h"
 #include "db_schema/people.h"
+#include "db_schema/person_external_logins.h"
 #include "sql_util/database_access/database_crud_helpers.h"
 #include "sql_util/database_access/database_util.h"
 #include "util/date_time_util.h"
@@ -23,6 +28,14 @@ bool IsNoSignInEmail(std::string_view email) {
 
 bool IsReservedEmailAddress(std::string_view email) {
     return ::Mail::IsUndeliverableAddress(NormalizePersonEmail(email));
+}
+
+bool IsSupportPersonEmail(std::string_view email) {
+    return NormalizePersonEmail(email) == kSupportPersonEmail;
+}
+
+std::string NotSupportPersonSql(std::string_view emailColumn) {
+    return std::string(emailColumn) + " <> '" + std::string(kSupportPersonEmail) + "'";
 }
 
 People::People(DatabaseHelper databaseHelper)
@@ -65,9 +78,43 @@ int64_t People::AddPersonWithoutSignIn(
     return personId;
 }
 
+int64_t People::EnsureSupportPerson(Transaction& transaction) {
+    const std::string personId = transaction.RunSqlStatementReturningOneValue(
+        "INSERT INTO people (email, first_name, last_name, password_hash, email_verified_at) "
+        "VALUES ($1, $2, $3, '!', now_us()) ON CONFLICT (email) DO UPDATE SET "
+        "first_name = EXCLUDED.first_name, last_name = EXCLUDED.last_name, password_hash = '!', "
+        "email_verified_at = COALESCE(people.email_verified_at, now_us()), "
+        "must_change_password = FALSE, failed_login_attempts = 0, locked_until = NULL "
+        "RETURNING id",
+        kSupportPersonEmail, kSupportPersonFirstName, kSupportPersonLastName);
+    for (std::string_view table : {DbSchema::kDeviceTokensTable,
+             DbSchema::kPersonExternalLoginsTable, DbSchema::kPasswordResetTokensTable,
+             DbSchema::kEmailVerificationsTable}) {
+        transaction.RunSqlStatement(
+            "DELETE FROM " + std::string(table) + " WHERE person_id = $1::bigint", personId);
+    }
+    // Before the first visit any session is of whoever had the address until now.
+    // After it they're other operators' visits, which go on.
+    transaction.RunSqlStatement(
+        "DELETE FROM sessions WHERE person_id = $1::bigint AND NOT EXISTS ("
+        "SELECT 1 FROM auth_events WHERE person_id = $1::bigint AND kind = $2)",
+        personId, DbSchema::kAuthEventsKindSupportSessionStarted);
+    return std::stoll(personId);
+}
+
+bool People::IsSupportPerson(Transaction& transaction, int64_t personId) const {
+    return !transaction.RunSqlStatementReturningKeyValueTableArray(
+        "SELECT id FROM people WHERE id = $1::bigint AND email = $2",
+        StringFromInt(personId), kSupportPersonEmail).empty();
+}
+
 KeyValueTableArray People::GetPeople(Transaction& transaction) const {
-    return DbCrud::GetTableRows(
+    KeyValueTableArray people = DbCrud::GetTableRows(
         transaction, databaseHelper_, DbSchema::kPeopleTable);
+    std::erase_if(people, [](const KeyValueTable& person) {
+        return IsSupportPersonEmail(person.at(std::string(DbSchema::kPeopleEmail)));
+    });
+    return people;
 }
 
 KeyValueTable People::GetPersonById(

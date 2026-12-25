@@ -27,6 +27,7 @@
 #include "util/json_value.h"
 #include "util/secrets/secret_keys.h"
 #include "util/secrets/secrets_helper_test_util.h"
+#include "endpoints/console_test_helper.h"
 
 
 namespace Endpoints {
@@ -394,6 +395,18 @@ namespace Endpoints {
                 });
             Auth::ServerConfig::Shutdown();
         }
+
+// Multi-tenant Phase 12: what the platform's support may not do on a client's site.
+TEST(AddItemFetchPrimaryKeyTest, SupportGivesNobodyARole) {
+    WithConsole("add_item_fetch_primary_keySupport", [](ConsoleDeployment& server) {
+        server.OpenAsSupport("one");
+        const auto reply = server.Post("one", "add_item_fetch_primary_key",
+            R"({"table_name":"roles","value":{"name":"owner","display_name":"Owner"},)"
+            R"("primary_key_column_name":"id"})");
+        EXPECT_EQ(reply.code, 403) << reply.body;
+        EXPECT_EQ(reply.Problem(), "support_cannot_change");
+    });
+}
 
     } // namespace
 }  // namespace Endpoints

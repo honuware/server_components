@@ -15,7 +15,8 @@ namespace DbSchema {
 	// Privacy note: this table holds PII (IP, user agent, sometimes
 	// email indirectly via person_id). It is intentionally NOT
 	// exposed via the generic CRUD endpoints — same pattern as
-	// `login_attempts` and `sessions`.
+	// `login_attempts` and `sessions`. The one part a site's administrators
+	// can read is the support visits, by GET /api/support/visits.
 	inline constexpr std::string_view kAuthEventsTable = "auth_events";
 	inline constexpr std::string_view kAuthEventsId = "id";
 	// One of the kind constants below. Kept as TEXT (not an enum
@@ -68,6 +69,14 @@ namespace DbSchema {
 	// extra helpdesk messages. detail_json has from_cents and to_cents.
 	inline constexpr std::string_view kAuthEventsKindAssistantExtraChargeLimitChanged =
 		"assistant_extra_charge_limit_changed";
+
+	// Multi-tenant Phase 12: someone from the platform opened the site as support,
+	// and signed out. detail_json has operator (their name), reason and until_us
+	// (when the session ends by itself); person_id is the site's support person.
+	inline constexpr std::string_view kAuthEventsKindSupportSessionStarted =
+		"support_session_started";
+	inline constexpr std::string_view kAuthEventsKindSupportSessionEnded =
+		"support_session_ended";
 
 	void MakeAuthEventsTable(DatabaseInfo databaseInfo);
 

@@ -1590,5 +1590,43 @@ namespace DbCrud {
             });
         }
 
+        TEST(DatabaseCrudHelpersTest, ExcludedValuesAreLeftOutOfRowsSearchesAndCounts) {
+            TestDatabaseUtil testDatabaseUtil;
+            testDatabaseUtil.RunInTransaction("ExcludedValues", [&](Transaction& transaction) {
+                DatabaseHelper databaseHelper = testDatabaseUtil.GetDatabaseHelper();
+                MakePeopleTable(transaction, testDatabaseUtil);
+                ExecParamsHelper execParams;
+                EXPECT_EQ(
+                    PrivateSql::GenerateGetRowsByValuesSql(transaction, databaseHelper,
+                        "test_people", "email", { {"first_name", "Alice"} }, true, 5, 0,
+                        execParams, { {"email", "x@example.com"} }),
+                    "SELECT person_id, email, first_name, last_name, password_hash, COUNT(*) OVER() AS _total_count"
+                    " FROM test_people WHERE first_name = $1 AND email IS DISTINCT FROM $2"
+                    " ORDER BY email ASC LIMIT NULLIF($3, 0) OFFSET $4");
+                EXPECT_THAT(execParams.GetParamStringArray(),
+                    ElementsAre("Alice", "x@example.com", "5", "0"));
+
+                transaction.RunSqlStatement("DELETE FROM test_people");
+                for (const char* email : {"a@example.com", "b@example.com", "c@example.com"}) {
+                    transaction.RunSqlStatement("INSERT INTO test_people "
+                        "(email, first_name, last_name, password_hash) VALUES ($1, 'F', 'L', 'h')",
+                        email);
+                }
+                const KeyValueTable excluded = { {"email", "b@example.com"} };
+                int64_t total = 0;
+                const KeyValueTableArray rows = GetRowsByValues(transaction, databaseHelper,
+                    "test_people", "email", {}, true, 1, 1, &total, excluded);
+                ASSERT_EQ(rows.size(), 1u);
+                EXPECT_EQ(rows[0].at("email"), "c@example.com");
+                EXPECT_EQ(total, 2);
+                const KeyValueTableArray found = SearchRowsByILike(transaction, databaseHelper,
+                    "test_people", "email", { "email", "first_name" }, "example", true, 10, 0,
+                    &total, excluded);
+                ASSERT_EQ(found.size(), 2u);
+                EXPECT_EQ(found[1].at("email"), "c@example.com");
+                EXPECT_EQ(total, 2);
+                });
+        }
+
     } // namespace {
 }  // namespace DbCrud

@@ -23,6 +23,9 @@ TEST(ControlDatabaseMigrationsTest, IdsAreTheControlDatabasesOwnAndDistinct) {
     EXPECT_TRUE(ids.count("control/0001_tenant_domains"));
     EXPECT_TRUE(ids.count("control/0002_tenants_status_before_setup"));
     EXPECT_TRUE(ids.count("control/0003_site_jobs"));
+    EXPECT_TRUE(ids.count("control/0004_operator_codes"));
+    EXPECT_TRUE(ids.count("control/0005_support_access"));
+    EXPECT_TRUE(ids.count("control/0006_site_daily_totals"));
 }
 
 TEST(ControlDatabaseMigrationsTest, AddsTheDomainsTableOnceAndRunsAgain) {
@@ -42,6 +45,8 @@ TEST(ControlDatabaseMigrationsTest, AddsTheDomainsTableOnceAndRunsAgain) {
             EXPECT_EQ(transaction.RunSqlStatementReturningOneValue(
                 "SELECT to_regclass($1) IS NOT NULL", table), "t") << table;
         }
+        EXPECT_EQ(transaction.RunSqlStatementReturningOneValue(
+            "SELECT COUNT(*) FROM pg_trigger WHERE tgname = 'support_events_append_only'"), "1");
     });
 }
 

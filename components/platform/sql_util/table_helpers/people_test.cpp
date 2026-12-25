@@ -788,5 +788,43 @@ TEST(PeopleTableTest, IsReservedEmailAddressIsEveryInvalidDomain) {
     EXPECT_FALSE(IsReservedEmailAddress(""));
 }
 
+TEST(PeopleTableTest, TheSupportPersonIsOneRowNobodySignsInAs) {
+    TestDatabaseUtil testDb;
+    testDb.RunInTransaction("SupportPerson", [&](Transaction& transaction) {
+        TableHelpers::People people(testDb.GetDatabaseHelper());
+        const int64_t other = testDb.AddPerson(transaction, "o@example.com", "O", "P", "h");
+        const int64_t support = people.EnsureSupportPerson(transaction);
+        const std::string id = std::to_string(support);
+        EXPECT_TRUE(people.IsSupportPerson(transaction, support));
+        EXPECT_FALSE(people.IsSupportPerson(transaction, other));
+        EXPECT_TRUE(TableHelpers::IsSupportPersonEmail(TableHelpers::kSupportPersonEmail));
+        EXPECT_TRUE(TableHelpers::IsSupportPersonEmail(" Platform-Support@No-Sign-In.invalid"));
+        EXPECT_FALSE(TableHelpers::IsSupportPersonEmail("o@example.com"));
+        EXPECT_TRUE(TableHelpers::IsNoSignInEmail(TableHelpers::kSupportPersonEmail))
+            << "so every way of signing in refuses it already";
+
+        // Whatever was done to the row is put right, and what would sign in goes.
+        transaction.RunSqlStatement("UPDATE people SET password_hash = 'known', first_name = 'X', "
+            "must_change_password = TRUE, locked_until = 5 WHERE id = $1::bigint", id);
+        transaction.RunSqlStatement("INSERT INTO device_tokens (person_id, uuid, secret_hash, expires_at) "
+            "VALUES ($1::bigint, gen_random_uuid(), 'h', now_us() + 1000000)", id);
+        EXPECT_EQ(people.EnsureSupportPerson(transaction), support);
+        EXPECT_EQ(transaction.RunSqlStatementReturningOneValue(
+            "SELECT password_hash || ' ' || first_name || ' ' || last_name || ' ' || "
+            "must_change_password || ' ' || (locked_until IS NULL) FROM people WHERE id = $1::bigint",
+            id), "! Platform support false true");
+        EXPECT_EQ(transaction.RunSqlStatementReturningOneValue(
+            "SELECT COUNT(*) FROM device_tokens WHERE person_id = $1::bigint", id), "0");
+
+        for (const KeyValueTable& row : people.GetPeople(transaction)) {
+            EXPECT_NE(row.at("id"), id);
+        }
+        const std::string counted = transaction.RunSqlStatementReturningOneValue(
+            "SELECT COUNT(*) FROM people p WHERE " + TableHelpers::NotSupportPersonSql("p.email"));
+        EXPECT_EQ(std::stoll(counted) + 1, std::stoll(
+            transaction.RunSqlStatementReturningOneValue("SELECT COUNT(*) FROM people")));
+    });
+}
+
 } // namespace
 } // namespace TableHelpers

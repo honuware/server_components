@@ -103,6 +103,12 @@ target_sources(honuware_platform
     sessions.cpp
     site_jobs.h
     site_jobs.cpp
+    operator_codes.h
+    operator_codes.cpp
+    site_daily_totals.h
+    site_daily_totals.cpp
+    support_access.h
+    support_access.cpp
     tenant_domains.h
     tenant_domains.cpp
     tenants.h
@@ -115,6 +121,9 @@ target_sources(${HONUWARE_TESTS_TARGET}
     PUBLIC
     admin_alerts_test.cpp
     site_jobs_test.cpp
+    operator_codes_test.cpp
+    site_daily_totals_test.cpp
+    support_access_test.cpp
     tenant_domains_test.cpp
     tenants_test.cpp
     admin_column_data_info_test.cpp

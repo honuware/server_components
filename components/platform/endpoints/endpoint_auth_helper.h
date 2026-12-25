@@ -152,6 +152,28 @@ public:
         const Json::Value* rowValues,
         crow::response& resp);
 
+    // Multi-tenant Phase 12: whether this is one of the platform's operators, with
+    // the site open as support. They have administrator rights here, and may not
+    // change passwords, roles or payment keys (business_logic/console/support_rules.h).
+    bool IsSupportSession(Transaction& transaction);
+    // For a route that changes one of those, after its own sign-in and permission
+    // checks: false, with 403 "support_cannot_change" written, in a support session.
+    bool RequireNotSupport(Transaction& transaction, crow::response& resp);
+    // The same for the generic table writes, by the table and columns. It also
+    // keeps everyone, the site's own administrators included, from changing or
+    // removing the support person's row: with another address it would be an
+    // administrator's account that someone can sign in to. Nor may anyone give a
+    // row support's address, which would make it that person. `columnName` and
+    // `columnValue` find the rows of an update or a delete.
+    bool RequireSupportRule(
+        Transaction& transaction,
+        std::string_view tableName,
+        TableWrite write,
+        std::string_view columnName,
+        std::string_view columnValue,
+        const Json::Value* rowValues,
+        crow::response& resp);
+
 private:
     // Tables granted to the current user through admin_table_permissions
     // (empty for an anonymous caller). Admin-ness is NOT considered here —

@@ -6,9 +6,13 @@
 #include "business_logic/auth/proxy_trust.h"
 #include "business_logic/auth/session.h"
 #include "business_logic/auth/cookie_manager.h"
+#include "business_logic/console/support_sign_in.h"
+#include "business_logic/tenancy/control_database.h"
 #include "db_schema/auth_events.h"
 #include "db_schema/device_tokens.h"
 #include "sql_util/table_helpers/auth_events.h"
+#include "sql_util/table_helpers/people.h"
+#include "util/logging.h"
 #include "util/secrets/secret_keys.h"
 
 namespace Endpoints {
@@ -54,6 +58,8 @@ void Logout(
     std::string clientIp = Auth::ResolveClientIp(req);
     std::string userAgent = req.get_header_value("User-Agent");
 
+    // Multi-tenant Phase 12: the session of support that ended here, if it was one.
+    std::string endedSupportSession;
     try {
         tp->RunInTransaction([&](Transaction& transaction) {
             auto cookieManager = endpointAuthHelper.GetCookieManager();
@@ -92,7 +98,18 @@ void Logout(
                 }
 
                 // Perform logout if we resolved a user
-                if (personId > 0) {
+                if (personId > 0 && itSess != cookies.end() &&
+                    TableHelpers::People(endpointAuthHelper.GetDatabaseHelper()).IsSupportPerson(
+                        transaction, personId)) {
+                    // Every operator is the same person here, so this ends the one
+                    // visit and leaves another's alone.
+                    transaction.RunSqlStatement(
+                        "DELETE FROM sessions WHERE uuid = $1::uuid", itSess->second);
+                    TableHelpers::AuthEvents(endpointAuthHelper.GetDatabaseHelper()).RecordEvent(
+                        transaction, DbSchema::kAuthEventsKindSupportSessionEnded,
+                        personId, clientIp, userAgent, "");
+                    endedSupportSession = itSess->second;
+                } else if (personId > 0) {
                     Auth::PersonHelper helper(endpointAuthHelper.GetDatabaseHelper());
                     helper.LogoutPerson(transaction, personId);
 
@@ -127,6 +144,19 @@ void Logout(
     catch (...) {
         // Always succeed
         resp = crow::response(200);
+        return;
+    }
+    // The platform's own record of it, once it's true. Without it the visit reads
+    // as ending when the session would have run out.
+    const auto control = endpointAuthHelper.GetService<Tenancy::ControlAccess>();
+    if (endedSupportSession.empty() || !control) return;
+    try {
+        Console::RecordSupportEnded(
+            *control, endpointAuthHelper.GetTenantContext().tenantId, endedSupportSession);
+    } catch (const std::exception& e) {
+        LogError() << "[support] event=end_not_recorded site_key=\""
+                   << endpointAuthHelper.GetTenantContext().siteKey << "\" error=\""
+                   << e.what() << "\"\n";
     }
 }
 

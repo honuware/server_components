@@ -104,6 +104,11 @@ void SetUserInfo(
                 return;
             }
 
+            // Support's own row keeps its name and address.
+            if (!endpointAuthHelper.RequireNotSupport(transaction, resp)) {
+                return;
+            }
+
             Auth::PersonHelper personHelper(endpointAuthHelper.GetDatabaseHelper());
 
             // Start with current data so UpdateInfo can update the subset we change.

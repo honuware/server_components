@@ -3,6 +3,9 @@
 #include "business_logic/migration/migration_namespace.h"
 #include "db_schema/make_control_database_info.h"
 #include "db_schema/site_jobs.h"
+#include "db_schema/operator_codes.h"
+#include "db_schema/site_daily_totals.h"
+#include "db_schema/support_access.h"
 #include "db_schema/tenant_domains.h"
 #include "sql_util/database_access/db_and_table_operations.h"
 
@@ -43,6 +46,23 @@ std::vector<Migration::Migration> BuildControlMigrations() {
          [](Transaction& transaction) {
              CreateControlTableIfMissing(transaction, DbSchema::kSiteJobsTable);
              CreateControlTableIfMissing(transaction, DbSchema::kSiteJobEventsTable);
+         }},
+        {Migration::NamespacedMigrationId(kControlMigrationNamespace, "0004_operator_codes"),
+         [](Transaction& transaction) {
+             CreateControlTableIfMissing(transaction, DbSchema::kOperatorCodesTable);
+             CreateControlTableIfMissing(transaction, DbSchema::kOperatorSessionsTable);
+         }},
+        {Migration::NamespacedMigrationId(kControlMigrationNamespace, "0005_support_access"),
+         [](Transaction& transaction) {
+             CreateControlTableIfMissing(transaction, DbSchema::kSupportSignInsTable);
+             CreateControlTableIfMissing(transaction, DbSchema::kSupportEventsTable);
+             for (const std::string& sql : DbSchema::SupportEventsAppendOnlySql()) {
+                 transaction.RunSqlStatement(sql);
+             }
+         }},
+        {Migration::NamespacedMigrationId(kControlMigrationNamespace, "0006_site_daily_totals"),
+         [](Transaction& transaction) {
+             CreateControlTableIfMissing(transaction, DbSchema::kSiteDailyTotalsTable);
          }},
     };
 }

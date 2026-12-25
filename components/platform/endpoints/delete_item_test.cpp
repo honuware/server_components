@@ -22,6 +22,7 @@
 #include "util/json_value.h"
 #include "util/secrets/secret_keys.h"
 #include "util/secrets/secrets_helper_test_util.h"
+#include "endpoints/console_test_helper.h"
 
 namespace Endpoints {
     namespace
@@ -336,6 +337,27 @@ namespace Endpoints {
                 });
             Auth::ServerConfig::Shutdown();
         }
+
+// Multi-tenant Phase 12: what the platform's support may not do on a client's site.
+TEST(DeleteItemTest, SupportRemovesNoRoleOrRecordAndNobodyRemovesSupport) {
+    WithConsole("delete_itemSupport", [](ConsoleDeployment& server) {
+        const std::string owner = server.SignInAdmin("one", "owner@example.com");
+        const std::string ownerId = std::to_string(server.person);
+        server.OpenAsSupport("one");
+        for (const std::string& row : {"role_assignments/person_id/" + ownerId,
+                 "people/id/" + ownerId, std::string("auth_events/kind/support_session_started")}) {
+            const auto reply = server.Post("one", "delete_item/" + row);
+            EXPECT_EQ(reply.code, 403) << row << " " << reply.body;
+            EXPECT_EQ(reply.Problem(), "support_cannot_change") << row;
+        }
+        const std::string supportId = server.clientTxn.RunSqlStatementReturningOneValue(
+            "SELECT id FROM people WHERE email LIKE 'platform-support@%'");
+        server.As(owner);
+        EXPECT_EQ(server.Post("one", "delete_item/people/id/" + supportId).code, 403);
+        EXPECT_EQ(server.clientTxn.RunSqlStatementReturningOneValue(
+            "SELECT COUNT(*) FROM people WHERE id = $1::bigint", supportId), "1");
+    });
+}
 
     } // namespace
 }  // namespace Endpoints

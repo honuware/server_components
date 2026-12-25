@@ -82,6 +82,11 @@ namespace Endpoints {
                     nullptr, endpointAuthHelper.Response())) {
                 return;
             }
+            if (!endpointAuthHelper.RequireSupportRule(transaction, tableName,
+                    EndpointAuthHelper::TableWrite::Delete, columnName, value, nullptr,
+                    endpointAuthHelper.Response())) {
+                return;
+            }
             // Then the table must be one the caller can reach at all, so an
             // admin still can't delete from a table that is on no list.
             if (!endpointAuthHelper.IsTableAllowed(transaction, tableName)) {

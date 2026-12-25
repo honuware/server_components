@@ -15,6 +15,9 @@
 #include "sql_util/table_helpers/permissions.h"
 #include "sql_util/database_access/transaction_provider.h"
 #include "test/src/util/database_test_helper.h"
+#include "endpoints/console_test_helper.h"
+#include "business_logic/console/support_rules.h"
+#include "sql_util/table_helpers/people.h"
 
 namespace {
 
@@ -288,6 +291,49 @@ TEST(EndpointAuthHelperTest, RequireChoicesAllowedAsksEachRuleForThatTable) {
     });
 
     Auth::ServerConfig::Shutdown();
+}
+
+// Multi-tenant Phase 12: the two checks a route of an app's own calls, and the
+// settings that refuse a payment key whichever route saves it.
+TEST(EndpointAuthHelperTest, ASupportSessionIsKnownAndSavesNoPaymentKey) {
+    WithConsole("SupportAuthHelper", [](ConsoleDeployment& server) {
+        const auto check = [&](bool isSupport) {
+            crow::request request;
+            request.add_header(std::string(Tenancy::kSiteHeaderName), "one");
+            crow::response response;
+            EndpointAuthHelper helper(server.helper.GetWebApp(), request, response);
+            helper.Initialize();
+            helper.GetTransactionProvider()->RunInTransaction([&](Transaction& transaction) {
+                crow::response refusal;
+                EXPECT_EQ(helper.IsSupportSession(transaction), isSupport);
+                EXPECT_EQ(helper.RequireNotSupport(transaction, refusal), !isSupport);
+                EXPECT_EQ(refusal.code, isSupport ? 403 : 200);
+                const auto save = [&] {
+                    helper.GetSecretsHelper()->AddSecret(transaction, "stripe_secret_key", "x");
+                };
+                if (isSupport) {
+                    EXPECT_THROW(save(), Console::SupportCannotChange);
+                } else {
+                    EXPECT_NO_THROW(save());
+                }
+                const Json::Value name = Json::Value::FromText(R"({"first_name":"A"})");
+                using Write = EndpointAuthHelper::TableWrite;
+                EXPECT_TRUE(helper.RequireSupportRule(
+                    transaction, "people", Write::Update, "id", "0", &name, refusal));
+                EXPECT_EQ(helper.RequireSupportRule(
+                    transaction, "roles", Write::Delete, "id", "0", nullptr, refusal), !isSupport);
+                // Support's own row is nobody's to change.
+                EXPECT_EQ(helper.RequireSupportRule(transaction, "people", Write::Update, "email",
+                    TableHelpers::kSupportPersonEmail, &name, refusal), false);
+            });
+        };
+        server.SignInAdmin("one", "owner@example.com");
+        check(false);
+        server.OpenAsSupport("one");
+        check(true);
+        server.As("");
+        check(false);
+    });
 }
 
 } // namespace

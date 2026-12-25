@@ -44,6 +44,9 @@ add_subdirectory(business_logic/scheduled_jobs)
 add_subdirectory(business_logic/tenancy)
 # The engine that sets sites up; uses business_logic/tenancy.
 add_subdirectory(business_logic/site_jobs)
+# Multi-tenant Phase 12: who may open the platform's console, support sign-ins
+# and the nightly totals. All of it is kept in the control database.
+add_subdirectory(business_logic/console)
 # H14: the small work queue for jobs that wait on the network (work_items).
 add_subdirectory(business_logic/work_queue)
 # VAMP parity Phase 12: merging a duplicate account into the one being kept.

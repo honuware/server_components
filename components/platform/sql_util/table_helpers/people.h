@@ -31,6 +31,20 @@ bool IsNoSignInEmail(std::string_view email);
 // accounts.
 bool IsReservedEmailAddress(std::string_view email);
 
+// The one person the platform's operators are while they have a client's site open
+// (business_logic/console/support_sign_in.h). Nobody signs in as them any other way:
+// their address is at kNoSignInEmailDomain and their password hash verifies nothing.
+inline constexpr std::string_view kSupportPersonEmail = "platform-support@no-sign-in.invalid";
+inline constexpr std::string_view kSupportPersonFirstName = "Platform";
+inline constexpr std::string_view kSupportPersonLastName = "support";
+
+bool IsSupportPersonEmail(std::string_view email);
+
+// "p.email <> '...'", for the WHERE of anything that lists, counts or reports on
+// people, or mails them: support is on none of them. `emailColumn` is the query's
+// own name for people.email.
+std::string NotSupportPersonSql(std::string_view emailColumn);
+
 class People
 {
 public:
@@ -52,6 +66,13 @@ public:
         Transaction& transaction,
         std::string_view firstName,
         std::string_view lastName);
+    // Makes sure there's a support person, as they should be whatever was done to
+    // the row: named, verified, with a password hash nothing verifies against, no
+    // lockout, and nothing left that signs in as them. Sessions from before the
+    // first visit (support_session_started) end too. Returns their id.
+    int64_t EnsureSupportPerson(Transaction& transaction);
+    bool IsSupportPerson(Transaction& transaction, int64_t personId) const;
+    // Everyone but the support person.
     KeyValueTableArray GetPeople(Transaction& transaction) const;
     KeyValueTable GetPersonById(Transaction& transaction, int64_t personId) const;
     KeyValueTable LookupPersonByEmail(
