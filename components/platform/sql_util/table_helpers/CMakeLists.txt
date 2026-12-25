@@ -101,6 +101,8 @@ target_sources(honuware_platform
     schema_migrations.cpp
     sessions.h
     sessions.cpp
+    site_jobs.h
+    site_jobs.cpp
     tenant_domains.h
     tenant_domains.cpp
     tenants.h
@@ -112,6 +114,7 @@ target_sources(honuware_platform
 target_sources(${HONUWARE_TESTS_TARGET}
     PUBLIC
     admin_alerts_test.cpp
+    site_jobs_test.cpp
     tenant_domains_test.cpp
     tenants_test.cpp
     admin_column_data_info_test.cpp

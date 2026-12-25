@@ -146,7 +146,9 @@ TEST(ControlDatabaseTest, ANewOneHasEveryTable) {
     DatabaseHelper control = MakeControlDatabaseHelper();
     EXPECT_EQ(OneValue(control, "SELECT COUNT(*) FROM tenants"), "0");
     EXPECT_EQ(OneValue(control, "SELECT COUNT(*) FROM tenant_domains"), "0");
-    EXPECT_EQ(OneValue(control, "SELECT COUNT(*) FROM schema_migrations"), "2");
+    EXPECT_EQ(OneValue(control, "SELECT COUNT(*) FROM site_jobs"), "0");
+    EXPECT_EQ(OneValue(control, "SELECT COUNT(*) FROM site_job_events"), "0");
+    EXPECT_EQ(OneValue(control, "SELECT COUNT(*) FROM schema_migrations"), "3");
 }
 
 }  // namespace
