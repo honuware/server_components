@@ -621,6 +621,35 @@ TEST(SiteJobWorkerTest, ACrashWhileSeedingLeavesThatDatabaseAlone) {
         });
 }
 
+TEST(SiteJobWorkerTest, ASiteWhoseRemakeStoppedKeepsItsRowAndDomains) {
+    Platform platform;
+    platform.whileSeeding = [&] {
+        if (platform.seeded == 1) throw Crash{};
+    };
+    const int64_t id = platform.AskForSite();
+    EXPECT_THROW(platform.MakeWorker()->RunOne(), Crash);
+    // As it is when somebody finished the site, suspended it, and then remaking it
+    // with force stopped half way.
+    platform.control->RunInTransaction([&](Transaction& transaction) {
+        transaction.RunSqlStatement("UPDATE tenants SET status_before_setup = 'suspended'");
+        transaction.RunSqlStatement(
+            "INSERT INTO tenant_domains (tenant_id, domain, dns_mode, status) "
+            "SELECT id, 'acme.example', 'external', 'active' FROM tenants");
+    });
+    const std::string domains = platform.Domains();
+    platform.nowUs += Worker::kLeaseUs + kSecondUs;
+    EXPECT_TRUE(platform.MakeWorker()->RunOne());
+
+    const SiteJobRow job = platform.Job(id);
+    EXPECT_EQ(job.status, "failed") << job.detail;
+    EXPECT_TRUE(Has(job.detail, "is being remade")) << job.detail;
+    EXPECT_EQ(platform.SiteStatus(), "provisioning");
+    EXPECT_EQ(platform.ControlValue("SELECT database_name FROM tenants"),
+        platform.siteScratch.Name());
+    EXPECT_EQ(platform.Domains(), domains);
+    EXPECT_EQ(platform.seeded, 1);
+}
+
 TEST(SiteJobWorkerTest, TwoWorkersNeverRunOneJob) {
     Platform platform;
     const int64_t id = platform.AskForSite();

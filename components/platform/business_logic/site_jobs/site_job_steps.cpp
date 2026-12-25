@@ -369,7 +369,8 @@ StepResult SiteJobSteps::CheckRequest(Job& job) {
 // over. A job never deletes a database, so after a setup that stopped half way this
 // takes the ROW away instead and makes the site in a database of another name.
 // ProvisionTenant then finds neither a row nor a database, and has nothing it may
-// drop.
+// drop. A site that was finished before and whose remake stopped is left as it is:
+// it keeps its row and its domains, and whoever was remaking it finishes that.
 StepResult SiteJobSteps::MakeSite(Job& job) {
     const CreateSiteRequest request = CreateSiteFromJson(job.request);
     DatabaseHelper locks = MakeNoDatabaseHelper();
@@ -387,6 +388,10 @@ StepResult SiteJobSteps::MakeSite(Job& job) {
     });
     if (site && !hasItsAddress) {
         throw CannotSucceed("Somebody else registered a site '" + job.siteKey + "'");
+    }
+    if (site && !site->statusBeforeSetup.empty()) {
+        throw CannotSucceed("The site '" + job.siteKey + "' was set up before and is being "
+            "remade. Finish remaking it, then run this again");
     }
     if (site && site->status != DbSchema::kTenantStatusProvisioning) {
         job.tenantId = site->id;  // made by a run that couldn't say so
