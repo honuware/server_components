@@ -6,6 +6,7 @@
 #include <gtest/gtest.h>
 
 #include "db_schema/tenant_domains.h"
+#include "sql_util/database_access/db_and_table_operations.h"
 #include "sql_util/table_helpers/schema_migrations.h"
 #include "test/src/util/database_test_helper.h"
 #include "test/src/util/test_transaction_provider.h"
@@ -28,7 +29,9 @@ TEST(ControlDatabaseMigrationsTest, AddsTheDomainsTableOnceAndRunsAgain) {
         const TransactionProviderPtr provider = MakeTestTransactionProvider(transaction);
         Migration::MigrationRunner runner(testDb.GetDatabaseHelper());
         const auto migrations = BuildControlMigrations();
+        const bool mode = DbOps::IsIfNotExistsMode();
         EXPECT_EQ(runner.ApplyPending(*provider, migrations).applied.size(), migrations.size());
+        EXPECT_EQ(DbOps::IsIfNotExistsMode(), mode) << "left as it was for other tables";
         EXPECT_EQ(runner.ApplyPending(*provider, migrations).skipped.size(), migrations.size());
         EXPECT_EQ(transaction.RunSqlStatementReturningOneValue(
             "SELECT COUNT(*) FROM pg_indexes WHERE indexname = $1",

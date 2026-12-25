@@ -76,6 +76,33 @@ TEST(TenantDomainsTest, InsertsWithTheColumnsDefaultsAndLooksUp) {
     });
 }
 
+TEST(TenantDomainsTest, KeepsWhatItIsGivenAndSaysWhenARowChanged) {
+    WithTwoSites([](Control& control) {
+        TenantDomainRow row;
+        row.tenantId = control.acme;
+        row.domain = "acme.example";
+        row.dnsMode = std::string(DbSchema::kDnsModeRoute53);
+        row.status = std::string(DbSchema::kDomainStatusActive);
+        row.statusDetail = "checked";
+        const int64_t id = control.domains.Insert(control.transaction, row);
+        EXPECT_EQ(control.Find("acme.example").dnsMode, "route53");
+        EXPECT_EQ(control.Find("acme.example").statusDetail, "checked");
+
+        const auto changes = [&](const std::function<void()>& change) {
+            control.transaction.RunSqlStatement("UPDATE tenant_domains SET updated_us = 0");
+            change();
+            return control.transaction.RunSqlStatementReturningOneValue(
+                "SELECT updated_us > 0 FROM tenant_domains WHERE domain = 'acme.example'") == "t";
+        };
+        EXPECT_TRUE(changes([&] {
+            control.domains.SetStatus(control.transaction, id, DbSchema::kDomainStatusActive);
+        }));
+        EXPECT_TRUE(changes([&] { control.domains.SetPrimary(control.transaction, id); }));
+        EXPECT_FALSE(changes([&] { control.domains.SetPrimary(control.transaction, id); }))
+            << "it's the primary already";
+    });
+}
+
 TEST(TenantDomainsTest, RefusesADomainThatIsNotWrittenAsStored) {
     WithTwoSites([](Control& control) {
         for (const char* domain : {"", "Acme.example", "https://acme.example", "acme.example:80",

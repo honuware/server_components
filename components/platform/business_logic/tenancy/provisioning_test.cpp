@@ -238,12 +238,14 @@ TEST(ProvisioningTest, ASetupThatFailedWhileSeedingCanBeRunAgain) {
 
     deployment.failSeed = false;
     deployment.spec.displayName = "Acme Again";
+    deployment.spec.maxConnections = 5;
     deployment.spec.firstDomain = ActivePrimaryDomain("acme.example");
     const ProvisionTenantResult result = deployment.Provision();
     EXPECT_TRUE(result.created);
     EXPECT_EQ(result.tenantId, id);
     EXPECT_EQ(deployment.Row()->status, "active");
     EXPECT_EQ(deployment.Row()->displayName, "Acme Again");
+    EXPECT_EQ(deployment.Row()->maxConnections, 5);
     ASSERT_EQ(deployment.Domains().size(), 1u);
     EXPECT_EQ(deployment.Domains()[0].domain, "acme.example");
     EXPECT_EQ(deployment.seeded, 2);
@@ -304,14 +306,39 @@ TEST(ProvisioningTest, AnUnfinishedSiteNamesOnlyItsOwnDatabase) {
 
 TEST(ProvisioningTest, ForceRemakesASiteAndKeepsItsRow) {
     Deployment deployment;
+    deployment.spec.firstDomain = ActivePrimaryDomain("acme.example");
+    deployment.spec.firstDomain->status = std::string(DbSchema::kDomainStatusPendingDns);
+    deployment.spec.firstDomain->isPrimary = false;
     const int64_t id = deployment.Provision().tenantId;
     deployment.SetStatus(DbSchema::kTenantStatusSuspended);
+    deployment.spec.firstDomain = ActivePrimaryDomain("acme.example");
     ScopedEnvironment::Set("HONUWARE_ALLOW_DESTRUCTIVE", "1");
     const ProvisionTenantResult result = deployment.Provision(/*force=*/true);
     EXPECT_EQ(result.tenantId, id);
     EXPECT_FALSE(result.created);
     EXPECT_EQ(deployment.Row()->status, "suspended");
     EXPECT_EQ(deployment.seeded, 2);
+    const auto domains = deployment.Domains();
+    ASSERT_EQ(domains.size(), 1u) << "the domain it had, brought up to date";
+    EXPECT_EQ(domains[0].status, "active");
+    EXPECT_TRUE(domains[0].isPrimary);
+}
+
+// The database is somebody else's and in use. A row left behind would have the
+// next run, without force, remove it.
+TEST(ProvisioningTest, ANewSiteWhoseDatabaseCouldNotBeMadeLeavesNothingBehind) {
+    Deployment deployment;
+    deployment.MakeSiteDatabase(/*withSecrets=*/true);
+    deployment.spec.firstDomain = ActivePrimaryDomain("acme.example");
+    ScopedEnvironment::Set("HONUWARE_ALLOW_DESTRUCTIVE", "1");
+    DatabaseHelper inUse = MakeNamedDatabaseHelper(deployment.siteScratch.Name());
+    EXPECT_ANY_THROW(deployment.Provision(/*force=*/true));
+    EXPECT_FALSE(deployment.Row().has_value());
+    deployment.InControl([&](Transaction& transaction, auto&, auto& domains) {
+        EXPECT_FALSE(domains.LookupByDomain(transaction, "acme.example").has_value());
+    });
+    EXPECT_TRUE(deployment.IsPrecious());
+    EXPECT_EQ(deployment.seeded, 0);
 }
 
 // The database is in use, so PostgreSQL refuses to remove it. A row left
@@ -361,6 +388,7 @@ TEST(ProvisioningTest, RefusesASpecThatCouldNeverWorkBeforeAnyChange) {
     refused([](TenantSpec& spec) { spec.siteKey = "Acme"; });
     refused([](TenantSpec& spec) { spec.databaseName = ""; });
     refused([](TenantSpec& spec) { spec.databaseName = "Acme"; });
+    refused([](TenantSpec& spec) { spec.databaseName = "2acme"; });
     refused([](TenantSpec& spec) { spec.databaseName = "acme; SELECT 1"; });
     refused([](TenantSpec& spec) { spec.firstDomain = ActivePrimaryDomain("https://x.example"); });
     refused([](TenantSpec& spec) {
@@ -413,6 +441,14 @@ TEST(ProvisioningTest, RegisteringIsRefusedWhenItCouldNotBeASiteOrIsOneAlready) 
     deployment.spec = good;
     deployment.spec.settings = {{"a", "b"}};
     EXPECT_THROW(registerIt(), std::invalid_argument);
+    deployment.spec = good;
+    deployment.spec.firstDomain = ActivePrimaryDomain("https://acme.example");
+    EXPECT_THROW(registerIt(), std::invalid_argument);
+    deployment.spec = good;
+    deployment.spec.databaseName = "acme host=elsewhere";
+    EXPECT_THROW(registerIt(), std::invalid_argument);
+    deployment.spec.databaseName = "Acme-Live";
+    EXPECT_THROW(registerIt(), std::runtime_error) << "a usable name, but no such database";
     EXPECT_FALSE(deployment.Row().has_value());
 
     deployment.spec = good;
@@ -421,8 +457,14 @@ TEST(ProvisioningTest, RegisteringIsRefusedWhenItCouldNotBeASiteOrIsOneAlready) 
     EXPECT_THROW(registerIt(), std::runtime_error) << "the key is taken";
     deployment.spec.siteKey = "birch";
     EXPECT_THROW(registerIt(), std::runtime_error) << "the database is taken";
-    // Another site can't take its domain either.
+    // Another site can't take its domain either, whichever way it's added.
     deployment.spec.databaseName += "_2";
+    try {
+        registerIt();
+        ADD_FAILURE() << "the domain is taken";
+    } catch (const std::runtime_error& e) {
+        EXPECT_NE(std::string(e.what()).find("acme.example"), std::string::npos) << e.what();
+    }
     EXPECT_THROW(deployment.Provision(), std::runtime_error);
     EXPECT_FALSE(deployment.Row("birch").has_value());
 }
@@ -451,6 +493,17 @@ TEST(ProvisioningTest, SettingThePrimaryDomainMovesTheSitesOwnAddressToo) {
     EXPECT_THROW(setPrimary("nobody", "www.acme.example"), std::runtime_error);
     EXPECT_THROW(setPrimary("acme", "nobody.example"), std::runtime_error);
     EXPECT_THROW(setPrimary("acme", "waiting.example"), std::runtime_error);
+    deployment.InControl([&](Transaction& transaction, auto& tenants, auto& domains) {
+        TableHelpers::TenantDomainRow row;
+        row.tenantId = tenants.Insert(transaction, MakeRow("birch", "tenant_birch"));
+        row.domain = "birch.example";
+        row.status = std::string(DbSchema::kDomainStatusActive);
+        domains.Insert(transaction, row);
+    });
+    EXPECT_THROW(setPrimary("acme", "birch.example"), std::runtime_error) << "another site's";
+    deployment.SetStatus(DbSchema::kTenantStatusProvisioning);
+    EXPECT_THROW(setPrimary("acme", "www.acme.example"), std::runtime_error) << "not set up yet";
+    deployment.SetStatus(DbSchema::kTenantStatusActive);
     EXPECT_THROW(SetPrimaryDomain(deployment.control, *deployment.controlHelper, "acme",
         "www.acme.example", nullptr), std::invalid_argument);
     EXPECT_EQ(deployment.Setting("website_address"), "acme.platform.example");

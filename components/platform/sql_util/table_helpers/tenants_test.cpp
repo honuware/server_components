@@ -170,8 +170,15 @@ TEST(TenantsTest, SetsTheDisplayNameAndTheConnectionsOfOneSite) {
         tenants.Insert(transaction, MakeRow("one", "honuware_set_one", "One"));
         tenants.Insert(transaction, MakeRow("two", "honuware_set_two", "Two"));
 
+        const auto updated = [&] {
+            return transaction.RunSqlStatementReturningOneValue(
+                "SELECT updated_us > 0 FROM tenants WHERE site_key = 'one'") == "t";
+        };
+        transaction.RunSqlStatement("UPDATE tenants SET updated_us = 0");
+        EXPECT_FALSE(updated());
         // A name is text, even one that reads as SQL.
         tenants.SetDisplayName(transaction, "one", "now_us()");
+        EXPECT_TRUE(updated());
         tenants.SetMaxConnections(transaction, "one", 4);
         EXPECT_THROW(tenants.SetMaxConnections(transaction, "one", 0), std::invalid_argument);
 

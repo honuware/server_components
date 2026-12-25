@@ -444,6 +444,28 @@ TEST(HealthTest, StopsProbingASiteThatWasSuspendedOrRemoved) {
     Auth::ServerConfig::Shutdown();
 }
 
+// Nobody can say the sites have changed, so they're still checked.
+TEST(HealthTest, KeepsProbingEverySiteWhenTheyCannotBeLookedUp) {
+    class Down : public TransactionProvider {
+        void RunInTransaction(DatabaseFunc) override { throw std::runtime_error("refused"); }
+    };
+    Auth::ServerConfig::Shutdown();
+    Auth::ServerConfig::InitializeTestMode();
+    TestDatabaseUtil testDb;
+    testDb.RunInTransaction("HealthOutage", [&](Transaction& transaction) {
+        EndpointTestHelper endpointHelper(transaction, testDb);
+        const auto sites =
+            endpointHelper.InstallControlModeTenants(transaction, "site-alpha", "site-beta");
+        WebApp& app = endpointHelper.GetWebApp();
+        app.GetTenantResourceRegistry()->GetOrCreate(sites.a);
+        app.GetTenantResourceRegistry()->GetOrCreate(sites.b);
+        app.SetTenantResolver(std::make_shared<Tenancy::ControlDbTenantResolver>(
+            std::make_shared<Down>(), testDb.GetDatabaseHelper()), Tenancy::TenancyMode::Control);
+        EXPECT_EQ(CollectHealthProbeTargets(app, crow::request()).size(), 3u);
+    });
+    Auth::ServerConfig::Shutdown();
+}
+
 TEST(HealthTest, FindsTheRequestsSiteByItsAddress) {
     Auth::ServerConfig::Shutdown();
     Auth::ServerConfig::InitializeTestMode();

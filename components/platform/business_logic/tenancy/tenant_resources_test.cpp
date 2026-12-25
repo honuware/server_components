@@ -200,6 +200,12 @@ TEST(TenantResourcesTest, TwoSitesReachTwoDatabasesWithTheNameOverrideSet) {
         EXPECT_EQ(databaseOf(site->transactionProvider), name);
         EXPECT_EQ(site->databaseHelper->GetDatabaseName(), name);
         EXPECT_EQ(databaseOf(MakeProductionTransactionProvider(*site->databaseHelper)), name);
+
+        // The factory that also makes the site's secrets, which a server uses.
+        const TenantResourcesPtr withSecrets = MakeDefaultTenantResources(
+            MakeContext(id, name, name), Secrets::MakeSecretsAtRest(/*isProd=*/false));
+        EXPECT_EQ(databaseOf(withSecrets->transactionProvider), name);
+        EXPECT_EQ(databaseOf(MakeProductionTransactionProvider(*withSecrets->databaseHelper)), name);
     }
 }
 

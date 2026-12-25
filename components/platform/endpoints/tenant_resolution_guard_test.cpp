@@ -339,6 +339,8 @@ TEST(TenantResolutionGuardTest, ControlAnswers503WhenSitesCannotBeLookedUp) {
     const crow::response res = Guarded(guard, "/api/me", "acme", "", ctx);
     EXPECT_EQ(res.code, 503);
     EXPECT_EQ(ErrorOf(res), "site_lookup_unavailable");
+    EXPECT_EQ(res.headers.find("Retry-After")->second, "10");
+    EXPECT_EQ(res.headers.find("Cache-Control")->second, "no-store");
     EXPECT_FALSE(ctx.resolved);
 }
 

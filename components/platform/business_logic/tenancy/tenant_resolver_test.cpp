@@ -8,6 +8,8 @@
 #include <string>
 #include <string_view>
 
+#include <iostream>
+#include <sstream>
 #include <gtest/gtest.h>
 
 #include "tenant_context.h"
@@ -192,11 +194,13 @@ struct Lookup {
         explicit Provider(Transaction& transaction) : transaction_(transaction) {}
         void RunInTransaction(DatabaseFunc databaseFunc) override {
             ++asked;
+            if (meanwhile) meanwhile();
             if (down) throw std::runtime_error("connection refused");
             databaseFunc(transaction_);
         }
         bool down = false;
         int asked = 0;
+        std::function<void()> meanwhile;  // what else happens while it's asked
     private:
         Transaction& transaction_;
     };
@@ -328,6 +332,58 @@ TEST(TenantResolverTest, AnOutageIsAskedAboutNowAndThenAndEndsByItself) {
         lookup.now += ControlDbTenantResolver::kRetryAfterFailure;
         EXPECT_EQ(lookup.resolver.Resolve("acme")->siteKey, "acme");
         EXPECT_EQ(lookup.resolver.Resolve("birch")->siteKey, "birch");
+    });
+}
+
+// A connection can hang for longer than the wait between tries.
+TEST(TenantResolverTest, TheWaitAfterAFailureStartsWhenItFailed) {
+    WithLookup([](Lookup& lookup) {
+        lookup.provider->down = true;
+        lookup.provider->meanwhile = [&] { lookup.now += std::chrono::seconds(20); };
+        EXPECT_THROW(lookup.resolver.Resolve("acme"), TenantLookupUnavailable);
+        const int asked = lookup.provider->asked;
+        EXPECT_THROW(lookup.resolver.Resolve("acme"), TenantLookupUnavailable);
+        EXPECT_EQ(lookup.provider->asked, asked);
+    });
+}
+
+TEST(TenantResolverTest, AnOutageIsLoggedOnceAMinute) {
+    WithLookup([](Lookup& lookup) {
+        lookup.resolver.Resolve("acme");
+        lookup.provider->down = true;
+        lookup.now += std::chrono::seconds(30);
+        const auto warnings = [&](int tries) {
+            std::ostringstream log;
+            std::streambuf* const before = std::cout.rdbuf(log.rdbuf());
+            for (int i = 0; i < tries; ++i) {
+                lookup.resolver.Resolve("acme");
+                lookup.now += ControlDbTenantResolver::kRetryAfterFailure;
+            }
+            std::cout.rdbuf(before);
+            int count = 0;
+            const std::string text = log.str();
+            const std::string event = "event=control_database_unreachable using=last_answer";
+            for (size_t at = text.find(event); at != std::string::npos;
+                 at = text.find(event, at + 1)) {
+                ++count;
+            }
+            return count;
+        };
+        EXPECT_EQ(warnings(12), 1) << "a minute of failures";
+        EXPECT_EQ(warnings(1), 1) << "the next minute's";
+    });
+}
+
+// Whoever invalidates a site has just changed it, so an answer read before that
+// must not be kept after it.
+TEST(TenantResolverTest, AnAnswerReadWhileTheSiteWasInvalidatedIsNotKept) {
+    WithLookup([](Lookup& lookup) {
+        lookup.provider->meanwhile = [&] { lookup.resolver.Invalidate("acme"); };
+        ASSERT_EQ(lookup.resolver.Resolve("acme")->status, "active");
+        lookup.provider->meanwhile = nullptr;
+        lookup.tenants.SetStatus(
+            lookup.transaction, "acme", DbSchema::kTenantStatusSuspended);
+        EXPECT_EQ(lookup.resolver.Resolve("acme")->status, "suspended");
     });
 }
 

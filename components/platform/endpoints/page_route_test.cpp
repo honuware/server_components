@@ -725,6 +725,10 @@ TEST(PageRouteTest, APageAtAnotherOfTheSitesAddressesIsSentToThePrimary) {
             .get_header_value("Location"), "https://www.alpha.example//evil.example");
         EXPECT_EQ(get("/x", "http://evil.example/x", "alpha.example")
             .get_header_value("Location"), "https://www.alpha.example/");
+        EXPECT_EQ(get("/x", "/x\r\nSet-Cookie: a=b", "alpha.example")
+            .get_header_value("Location"), "https://www.alpha.example/");
+        EXPECT_EQ(get("/x", "", "alpha.example")
+            .get_header_value("Location"), "https://www.alpha.example/x");
 
         // Served where it is: the primary, a site with none, and one found by key.
         EXPECT_EQ(get("/classes", "/classes", "www.alpha.example").code, 200);
