@@ -399,10 +399,21 @@ bool EndpointAuthHelper::RequireSupportRule(
         !RequireNotSupport(transaction, resp)) {
         return false;
     }
-    if (tableName != DbSchema::kPeopleTable || write == TableWrite::Add) {
+    if (tableName != DbSchema::kPeopleTable) {
         return true;
     }
     const std::string email(DbSchema::kPeopleEmail);
+    const Json::Value* newEmail = nullptr;
+    if (rowValues != nullptr && rowValues->HasChild(email, &newEmail) &&
+        newEmail->Is<std::string>() &&
+        TableHelpers::IsSupportPersonEmail(newEmail->Get<std::string>())) {
+        resp = ErrorResponse::NotAuthorized(
+            "This address is the platform's support account's. Nobody else can have it.");
+        return false;
+    }
+    if (write == TableWrite::Add) {
+        return true;
+    }
     const bool isSupportRow = columnName == email
         ? TableHelpers::IsSupportPersonEmail(columnValue)
         : !DbCrud::GetRowsByValuesWithOrderBy(transaction, GetDatabaseHelper(), tableName,

@@ -191,6 +191,41 @@ TEST(SupportSignInLogicTest, TheSessionIsTheSupportPersonsWithTheAdministratorRo
     });
 }
 
+TEST(SupportSignInLogicTest, WhoeverHadTheAddressBeforeTheFirstVisitIsSignedOut) {
+    WithOffice("SupportAddressTaken", [](Office& office) {
+        if (office.txn.RunSqlStatementReturningOneValue(
+                "SELECT COUNT(*) FROM roles WHERE name = 'admin'") == "0") {
+            TableHelpers::Roles(office.db).AddRole(office.txn, "admin", "Administrator");
+        }
+        const std::string before = "11111111-2222-4333-8444-555555555555";
+        const std::string id = office.txn.RunSqlStatementReturningOneValue(
+            "INSERT INTO people (email, first_name, last_name, password_hash) "
+            "VALUES ($1, 'Desk', 'Person', 'known') RETURNING id", TableHelpers::kSupportPersonEmail);
+        office.txn.RunSqlStatement("INSERT INTO sessions (person_id, uuid, expires_at) "
+            "VALUES ($1::bigint, $2::uuid, now_us() + 60000000)", id, before);
+
+        const auto visit = [&] {
+            const SupportVisit made =
+                UseSupportToken(office.control, office.one, office.Token("sup-one"));
+            OpenSupportSession(office.txn, office.db, made, "", "");
+            return made.sessionToken;
+        };
+        const auto personOf = [&](const std::string& session) {
+            int64_t person = 0;
+            return Auth::PersonHelper(office.db).LookupPersonIdBySessionToken(
+                office.txn, session, person) ? std::to_string(person) : "";
+        };
+        ASSERT_EQ(personOf(before), id);
+        const std::string first = visit();
+        EXPECT_EQ(personOf(before), "");
+        EXPECT_EQ(personOf(first), id);
+        // Another operator's visit ends nobody's.
+        const std::string second = visit();
+        EXPECT_EQ(personOf(first), id);
+        EXPECT_EQ(personOf(second), id);
+    });
+}
+
 TEST(SupportSignInLogicTest, SigningOutIsRecordedOnceAndOnlyForThatSitesVisit) {
     WithOffice("SupportEnded", [](Office& office) {
         const SupportVisit visit =

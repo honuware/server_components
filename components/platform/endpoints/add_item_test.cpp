@@ -450,5 +450,20 @@ TEST(AddItemTest, SupportGivesNobodyARoleOrAnAccount) {
     });
 }
 
+TEST(AddItemTest, NobodyAddsAPersonWithSupportsAddress) {
+    WithConsole("add_itemSupportAddress", [](ConsoleDeployment& server) {
+        server.SignInAdmin("one", "owner@example.com");
+        for (const char* route : {"add_item", "add_item_fetch_primary_key"}) {
+            const auto reply = server.Post("one", route,
+                R"({"table_name":"people","primary_key_column_name":"id","value":{"email":")" +
+                std::string(TableHelpers::kSupportPersonEmail) +
+                R"(","first_name":"N","last_name":"N","password_hash":"h"}})");
+            EXPECT_EQ(reply.code, 403) << route << " " << reply.body;
+        }
+        EXPECT_EQ(server.clientTxn.RunSqlStatementReturningOneValue(
+            "SELECT COUNT(*) FROM people WHERE email LIKE 'platform-support@%'"), "0");
+    });
+}
+
     } // namespace
 }  // namespace Endpoints

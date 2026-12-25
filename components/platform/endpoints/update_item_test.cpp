@@ -603,5 +603,38 @@ TEST(UpdateItemTest, SupportChangesNamesAndNoPasswordOrKeyAndNobodyChangesSuppor
     });
 }
 
+// Before support's first visit nobody has its address, so whoever took it would be
+// made support, and an administrator, by that visit.
+TEST(UpdateItemTest, NobodyTakesSupportsAddressBeforeItsFirstVisit) {
+    WithConsole("update_itemSupportAddress", [](ConsoleDeployment& server) {
+        const auto rename = [&](int64_t id, const std::string& email) {
+            return server.Post("one", "update_item",
+                R"({"table_name":"people","column_name":"id","column_value":")" +
+                std::to_string(id) + R"(","value":{"email":")" + email + "\"}}");
+        };
+        const auto addressOf = [&](int64_t id) {
+            return server.clientTxn.RunSqlStatementReturningOneValue(
+                "SELECT email FROM people WHERE id = $1::bigint", std::to_string(id));
+        };
+        const std::string address(TableHelpers::kSupportPersonEmail);
+
+        // Not an administrator: their permission grants them the table.
+        server.SignIn("one", "desk@example.com");
+        const int64_t desk = server.person;
+        server.helper.GrantPermissionToPerson(server.clientTxn, desk, "author_things");
+        server.helper.AddAdminTablePermission(server.clientTxn, DbSchema::kPeopleTable,
+            std::stoll(TableHelpers::Permissions(server.clientDatabase)
+                           .GetPermission(server.clientTxn, "author_things").at("id")));
+        for (const std::string& email : {address, std::string(" Platform-Support@No-Sign-In.INVALID ")}) {
+            EXPECT_EQ(rename(desk, email).code, 403) << email;
+            EXPECT_EQ(addressOf(desk), "desk@example.com");
+        }
+
+        server.SignInAdmin("one", "owner@example.com");
+        EXPECT_EQ(rename(server.person, address).code, 403);
+        EXPECT_EQ(addressOf(server.person), "owner@example.com");
+    });
+}
+
     } // namespace
 }  // namespace Endpoints

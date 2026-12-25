@@ -162,7 +162,8 @@ public:
     // The same for the generic table writes, by the table and columns. It also
     // keeps everyone, the site's own administrators included, from changing or
     // removing the support person's row: with another address it would be an
-    // administrator's account that someone can sign in to. `columnName` and
+    // administrator's account that someone can sign in to. Nor may anyone give a
+    // row support's address, which would make it that person. `columnName` and
     // `columnValue` find the rows of an update or a delete.
     bool RequireSupportRule(
         Transaction& transaction,

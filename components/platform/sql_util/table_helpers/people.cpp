@@ -1,5 +1,6 @@
 #include "people.h"
 
+#include "db_schema/auth_events.h"
 #include "db_schema/device_tokens.h"
 #include "db_schema/email_verifications.h"
 #include "db_schema/password_reset_tokens.h"
@@ -92,6 +93,12 @@ int64_t People::EnsureSupportPerson(Transaction& transaction) {
         transaction.RunSqlStatement(
             "DELETE FROM " + std::string(table) + " WHERE person_id = $1::bigint", personId);
     }
+    // Before the first visit any session is of whoever had the address until now.
+    // After it they're other operators' visits, which go on.
+    transaction.RunSqlStatement(
+        "DELETE FROM sessions WHERE person_id = $1::bigint AND NOT EXISTS ("
+        "SELECT 1 FROM auth_events WHERE person_id = $1::bigint AND kind = $2)",
+        personId, DbSchema::kAuthEventsKindSupportSessionStarted);
     return std::stoll(personId);
 }
 

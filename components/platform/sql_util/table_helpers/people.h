@@ -68,7 +68,8 @@ public:
         std::string_view lastName);
     // Makes sure there's a support person, as they should be whatever was done to
     // the row: named, verified, with a password hash nothing verifies against, no
-    // lockout, and nothing left that signs in as them. Returns their id.
+    // lockout, and nothing left that signs in as them. Sessions from before the
+    // first visit (support_session_started) end too. Returns their id.
     int64_t EnsureSupportPerson(Transaction& transaction);
     bool IsSupportPerson(Transaction& transaction, int64_t personId) const;
     // Everyone but the support person.
