@@ -1,0 +1,8 @@
+{
+    "items": [
+        { "words": "sore wrists", "count": 5, "last_day": "2026-12-24" },
+        { "words": "splits", "count": 1, "last_day": "2026-12-20" }
+    ],
+    "total": 2,
+    "kept_days": 90
+}

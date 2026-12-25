@@ -7,6 +7,7 @@
 #include "endpoints/video_library.h"
 #include "endpoints/video_saved.h"
 #include "endpoints/video_templates.h"
+#include "endpoints/video_transcripts.h"
 #include "endpoints/watch_videos.h"
 #include "endpoints/web_app.h"
 
@@ -34,6 +35,7 @@ void RegisterVideoEndpoints() {
     RegisterVideoLibraryRoutes();
     RegisterVideoSavedRoutes();
     RegisterManageVideoLibraryRoutes();
+    RegisterVideoTranscriptRoutes();
     static VideoFilePolicy videoFilePolicy;
 }
 
