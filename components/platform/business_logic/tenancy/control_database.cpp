@@ -3,9 +3,12 @@
 #include <string>
 #include <string_view>
 
+#include "business_logic/migration/migration_runner.h"
+#include "business_logic/tenancy/control_migrations.h"
 #include "db_schema/make_control_database_info.h"
 #include "sql_util/database_access/database_util.h"
 #include "sql_util/database_access/db_and_table_operations.h"
+#include "sql_util/database_access/production_transaction_provider.h"
 #include "sql_util/schema/database_info.h"
 #include "sql_util/stored_procedures/now_us.h"
 #include "util/env.h"
@@ -27,7 +30,7 @@ std::string ControlDatabaseName() {
 }
 
 DatabaseHelper MakeControlDatabaseHelper() {
-    return MakeProductionDatabaseHelper(ControlDatabaseName());
+    return MakeNamedDatabaseHelper(ControlDatabaseName());
 }
 
 void EnsureControlDatabase() {
@@ -50,8 +53,7 @@ void EnsureControlDatabase() {
         });
 
     // 2. Create / refresh its tables. Idempotent via CREATE TABLE IF NOT EXISTS.
-    DatabaseHelper controlHelper =
-        MakeProductionDatabaseHelper(controlDatabaseName);
+    DatabaseHelper controlHelper = MakeNamedDatabaseHelper(controlDatabaseName);
     controlHelper.RunInTransaction(
         "EnsureControlDatabase.createTables", [&](Transaction& transaction) {
             // now_us() is the DEFAULT for the tenants / schema_migrations
@@ -64,6 +66,10 @@ void EnsureControlDatabase() {
             }
             DbOps::SetIfNotExistsMode(previousMode);
         });
+
+    // 3. What CREATE TABLE IF NOT EXISTS can't do: change what's already there.
+    Migration::MigrationRunner(controlHelper).ApplyPending(
+        *MakeProductionTransactionProvider(controlHelper), BuildControlMigrations());
 }
 
 }  // namespace Tenancy

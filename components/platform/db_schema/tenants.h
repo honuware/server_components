@@ -18,12 +18,17 @@ inline constexpr std::string_view kTenantsDatabaseName = "database_name";
 inline constexpr std::string_view kTenantsDisplayName = "display_name";
 inline constexpr std::string_view kTenantsStatus = "status";
 inline constexpr std::string_view kTenantsMaxConnections = "max_connections";
+// While a finished site is being remade, the status it goes back to. Otherwise ''.
+inline constexpr std::string_view kTenantsStatusBeforeSetup = "status_before_setup";
 inline constexpr std::string_view kTenantsCreatedUs = "created_us";
 inline constexpr std::string_view kTenantsUpdatedUs = "updated_us";
 
 // Allowed values for the `status` column.
 inline constexpr std::string_view kTenantStatusActive = "active";
 inline constexpr std::string_view kTenantStatusSuspended = "suspended";
+// Being set up, or its setup failed part way: the database this row names is
+// unfinished, isn't served, and is dropped when the setup is run again.
+inline constexpr std::string_view kTenantStatusProvisioning = "provisioning";
 
 void MakeTenantsTable(DatabaseInfo databaseInfo);
 

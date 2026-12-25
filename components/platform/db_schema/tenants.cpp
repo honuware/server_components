@@ -17,6 +17,8 @@ void MakeTenantsTable(DatabaseInfo databaseInfo) {
     databaseInfo.AddColumnNotNullableWithDefault(
         kTenantsTable, kTenantsMaxConnections, DB_TYPE_BIGINT, "1");
     databaseInfo.AddColumnNotNullableWithDefault(
+        kTenantsTable, kTenantsStatusBeforeSetup, DB_TYPE_STRING, "''");
+    databaseInfo.AddColumnNotNullableWithDefault(
         kTenantsTable, kTenantsCreatedUs, DB_TYPE_BIGINT, kDatabaseInfoDefaultNow);
     databaseInfo.AddColumnNotNullableWithDefault(
         kTenantsTable, kTenantsUpdatedUs, DB_TYPE_BIGINT, kDatabaseInfoDefaultNow);

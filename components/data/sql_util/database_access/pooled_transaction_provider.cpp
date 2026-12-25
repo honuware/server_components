@@ -66,7 +66,7 @@ TransactionProviderPtr PooledTransactionProvider::AcquireProvider() {
             // racing acquisitions can't over-create; connection setup is a
             // one-time per-slot cost.
             DatabaseHelper databaseHelper =
-                MakeProductionDatabaseHelper(databaseName_);
+                MakeNamedDatabaseHelper(databaseName_);
             TransactionProviderPtr provider =
                 MakeProductionTransactionProvider(databaseHelper);
             ++createdCount_;

@@ -1,13 +1,12 @@
 #include "tenant_resolution_guard.h"
 
-#include <optional>
 #include <string>
 #include <string_view>
 
 #include <crow/common.h>
 
 #include "business_logic/tenancy/tenant_resolver.h"
-#include "db_schema/tenants.h"
+#include "business_logic/tenancy/tenant_resources.h"
 #include "util/logging.h"
 
 namespace Endpoints {
@@ -33,6 +32,11 @@ void TenantResolutionGuard::SetResolver(
     mode_ = mode;
 }
 
+void TenantResolutionGuard::SetResourceRegistry(
+    std::shared_ptr<Tenancy::TenantResourceRegistry> registry) {
+    registry_ = std::move(registry);
+}
+
 void TenantResolutionGuard::before_handle(
     crow::request& req, crow::response& res, context& ctx) {
     // Inert until a resolver is installed (pre-tenancy / non-tenant WebApps).
@@ -42,29 +46,27 @@ void TenantResolutionGuard::before_handle(
     const std::string& url = req.url;
     if (IsHealthPath(url)) return;
 
-    std::string siteKey(
-        req.get_header_value(std::string(Tenancy::kSiteHeaderName)));
-    std::optional<Tenancy::TenantContext> resolved = resolver_->Resolve(siteKey);
-
-    const bool suspended =
-        resolved.has_value() &&
-        resolved->status == std::string(DbSchema::kTenantStatusSuspended);
-
-    if (resolved.has_value() && !suspended) {
+    RequestSite site = FindRequestSite(resolver_.get(), mode_, registry_.get(), req);
+    if (site.outcome == RequestSite::Outcome::Found) {
         // Success — stash the resolved tenant and leave the response untouched.
         ctx.resolved = true;
-        ctx.tenant = std::move(*resolved);
+        ctx.tenant = site.tenant;
+        ctx.site = std::move(site);
         return;
     }
 
     // Failure. Choose the status code + error per the mode.
     int code;
     std::string_view error;
-    if (mode_ == Tenancy::TenancyMode::Control) {
+    if (site.outcome == RequestSite::Outcome::Unavailable) {
+        code = 503;
+        error = "site_lookup_unavailable";
+        res.set_header("Retry-After", "10");
+    } else if (mode_ == Tenancy::TenancyMode::Control) {
         code = 421;  // Misdirected Request — reached the wrong site.
-        if (suspended) {
+        if (site.outcome == RequestSite::Outcome::Suspended) {
             error = "site_suspended";
-        } else if (siteKey.empty()) {
+        } else if (site.outcome == RequestSite::Outcome::MissingHeader) {
             error = "missing_site_header";
         } else {
             error = "unknown_site";
@@ -85,7 +87,7 @@ void TenantResolutionGuard::before_handle(
             LogWarning()
                 << "TenantResolutionGuard rejected request: "
                 << crow::method_name(req.method) << " " << url
-                << " site='" << siteKey << "' error=" << error
+                << " site='" << site.siteKey << "' host='" << site.domain << "' error=" << error
                 << " (further rejections suppressed for "
                 << kRejectLogThrottle.count() << " min)\n";
         }
@@ -93,6 +95,9 @@ void TenantResolutionGuard::before_handle(
 
     res.code = code;
     res.set_header("Content-Type", "application/json");
+    // The address may be this site's in a moment (its domain made active, the
+    // site resumed), so no cache may go on saying no.
+    res.set_header("Cache-Control", "no-store");
     res.write("{\"error\":\"" + std::string(error) + "\"}");
     res.end();
 }

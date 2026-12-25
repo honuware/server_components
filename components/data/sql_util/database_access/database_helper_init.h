@@ -49,8 +49,19 @@ inline constexpr std::string_view kConnectionLivenessOptions =
     "keepalives=1 keepalives_idle=60 keepalives_interval=10 "
     "keepalives_count=3 tcp_user_timeout=30000";
 
+// The name of the deployment's primary database: HONUWARE_DB_NAME when it's set,
+// otherwise `defaultDatabaseName`. One deployment has one, however many sites it
+// serves; a site's own database and the control database never go through this.
+std::string PrimaryDatabaseName(std::string_view defaultDatabaseName);
+
 struct DatabaseHelperInit {
     explicit DatabaseHelperInit(std::string_view defaultDatabaseName);
+
+    // Parameters for exactly `databaseName`: HONUWARE_DB_NAME is ignored, the
+    // other HONUWARE_DB_* variables apply. Throws std::invalid_argument when the
+    // name is empty: the connection would silently open the login user's
+    // database instead.
+    static DatabaseHelperInit ForNamedDatabase(std::string_view databaseName);
 
     std::string user;
     std::string host;

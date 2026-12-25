@@ -325,7 +325,7 @@ TEST(SiteInfoTest, HttpEndpointReturnsBrandingUnauthenticated) {
         EXPECT_EQ(resp.get_header_value("ETag"), Branding::MakeEtag(resp.body));
         // Tenant is chosen by request header in control mode, so a shared cache
         // must key on it or one studio gets another's branding.
-        EXPECT_EQ(resp.get_header_value("Vary"), "X-Honuware-Site");
+        EXPECT_EQ(resp.get_header_value("Vary"), "X-Honuware-Site, Host");
 
         Json::Value body = Json::Value::FromText(resp.body);
         EXPECT_TRUE(body.HasChild("display_name", nullptr));
@@ -417,7 +417,7 @@ TEST(SiteInfoTest, AMatchingETagIsAnsweredNotModified) {
         EXPECT_TRUE(again.body.empty());
         EXPECT_EQ(again.get_header_value("ETag"), etag);
         EXPECT_EQ(again.get_header_value("Cache-Control"), "public, max-age=60");
-        EXPECT_EQ(again.get_header_value("Vary"), "X-Honuware-Site");
+        EXPECT_EQ(again.get_header_value("Vary"), "X-Honuware-Site, Host");
 
         crow::response stale = GetSiteInfoOverHttp(
             endpointHelper, {{"If-None-Match", "\"0000000000000000\""}});

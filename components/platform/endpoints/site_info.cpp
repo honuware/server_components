@@ -6,6 +6,7 @@
 #include <string>
 #include <vector>
 
+#include "business_logic/tenancy/tenant_header.h"
 #include "endpoint_auth_helper.h"
 #include "web_app.h"
 #include "business_logic/branding/site_content_slots.h"
@@ -51,7 +52,7 @@ void HandleGet(WebApp* webApp, const crow::request& req, crow::response& resp) {
         // This body is tenant-specific and control mode picks the tenant from a
         // request header, which is NOT part of a shared cache's key by default.
         // Without this, one studio's branding could be served to another.
-        resp.set_header("Vary", "X-Honuware-Site");
+        resp.set_header("Vary", Tenancy::kSiteVary);
         resp.set_header("ETag", answer.etag);
         if (Branding::IfNoneMatchMatches(
                 req.get_header_value("If-None-Match"), answer.etag)) {

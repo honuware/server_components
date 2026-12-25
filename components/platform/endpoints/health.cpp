@@ -5,10 +5,9 @@
 #include <stdexcept>
 
 #include "web_app.h"
-#include "business_logic/tenancy/tenant_header.h"
 #include "business_logic/tenancy/tenant_resolver.h"
 #include "business_logic/tenancy/tenant_resources.h"
-#include "db_schema/tenants.h"
+#include "endpoints/request_site.h"
 #include "util/env.h"
 #include "util/error_response.h"
 #include "util/logging.h"
@@ -17,6 +16,32 @@ namespace Endpoints {
 namespace {
 
 constexpr std::string_view kGlobalTargetName = "global";
+
+// Drops the pools of sites that were suspended, removed or moved to another
+// database since they were built. Their next request would do it, but one may never
+// come, and a database nobody uses must not make this server unhealthy.
+void DropStaleResources(
+    Tenancy::TenantResolver* resolver, Tenancy::TenantResourceRegistry& registry) {
+    if (resolver == nullptr) {
+        return;
+    }
+    for (const Tenancy::TenantResourcesPtr& resources : registry.GetAll()) {
+        if (!resources || resources->context.siteKey.empty()) {
+            continue;
+        }
+        try {
+            const std::optional<Tenancy::TenantContext> now =
+                resolver->Resolve(resources->context.siteKey);
+            if (now && now->tenantId == resources->context.tenantId) {
+                registry.EvictIfStale(*now);
+            } else {
+                registry.Evict(resources->context.tenantId);
+            }
+        } catch (const std::exception&) {
+            // It can't be looked up now, so what's there stays.
+        }
+    }
+}
 
 void HandleGet(WebApp* webApp, const crow::request& req, crow::response& resp) {
     try {
@@ -94,20 +119,15 @@ std::vector<HealthProbeTarget> CollectHealthProbeTargets(
         return targets;  // tenancy inert: the global provider is all there is
     }
 
-    // This request's tenant, resolved the way EndpointAuthHelper::ResolveTenant
-    // does. Resolving builds the tenant's pool if no request has reached it yet,
-    // so a health check straight after a restart probes the pool too instead of
-    // reporting ok on the global connection alone.
-    std::shared_ptr<Tenancy::TenantResolver> resolver = webApp.GetTenantResolver();
-    if (resolver) {
-        std::string siteKey(
-            req.get_header_value(std::string(Tenancy::kSiteHeaderName)));
-        std::optional<Tenancy::TenantContext> resolved = resolver->Resolve(siteKey);
-        if (resolved.has_value() &&
-            resolved->status != std::string(DbSchema::kTenantStatusSuspended)) {
-            registry->GetOrCreate(*resolved);
-        }
+    // This request's tenant, found the way every request's is. Resolving builds the
+    // tenant's pool if no request has reached it yet, so a health check straight
+    // after a restart probes the pool too instead of reporting ok on the global
+    // connection alone.
+    const RequestSite site = RequestSiteFor(webApp, req);
+    if (site.outcome == RequestSite::Outcome::Found) {
+        registry->GetOrCreate(site.tenant);
     }
+    DropStaleResources(webApp.GetTenantResolver().get(), *registry);
 
     for (const Tenancy::TenantResourcesPtr& resources : registry->GetAll()) {
         if (resources && resources->transactionProvider) {

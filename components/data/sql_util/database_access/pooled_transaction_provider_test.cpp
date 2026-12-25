@@ -14,6 +14,7 @@
 
 #include "sql_util/database_access/transaction.h"
 #include "test/src/util/database_test_helper.h"
+#include "test/src/util/scoped_environment.h"
 
 namespace {
 
@@ -36,6 +37,19 @@ TEST(PooledTransactionProviderTest, LazyCreationAndReuse) {
     pool.RunInTransaction([](Transaction&) {});
     EXPECT_EQ(pool.GetCreatedConnectionCount(), 1);  // reused, not grown
     EXPECT_EQ(pool.GetAcquireWaitCount(), 0);        // never contended
+}
+
+// Each site has a pool of its own database: with the override applied, every
+// site's requests would run on one.
+TEST(PooledTransactionProviderTest, ReachesTheDatabaseItIsGivenWhateverTheOverrideSays) {
+    const std::string name = ActiveTestDbName();
+    ScopedEnvironment environment({{"HONUWARE_DB_NAME", "postgres"}});
+    PooledTransactionProvider pool(name, /*maxConnections=*/1);
+    std::string reached;
+    pool.RunInTransaction([&](Transaction& transaction) {
+        reached = transaction.RunSqlStatementReturningOneValue("SELECT current_database()");
+    });
+    EXPECT_EQ(reached, name);
 }
 
 TEST(PooledTransactionProviderTest, PoolOfOneSerializes) {

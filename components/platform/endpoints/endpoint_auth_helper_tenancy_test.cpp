@@ -1,5 +1,6 @@
 #include "endpoint_auth_helper.h"
 
+#include <stdexcept>
 #include <string>
 
 #include <gtest/gtest.h>
@@ -11,6 +12,9 @@
 #include "business_logic/tenancy/tenant_context.h"
 #include "business_logic/tenancy/tenant_header.h"
 #include "business_logic/tenancy/tenant_resources.h"
+#include "business_logic/tenancy/tenant_resolver.h"
+#include "db_schema/tenants.h"
+#include "sql_util/table_helpers/tenants.h"
 #include "test/src/util/database_test_helper.h"
 #include "util/json_value.h"
 #include "util/types.h"
@@ -164,6 +168,36 @@ TEST(EndpointAuthHelperTenancyTest, ControlModeRoutesDistinctTenants) {
                       beta["tenant_id"].Get<std::string>());
         });
 
+    Auth::ServerConfig::Shutdown();
+}
+
+// The guard lets /api/health* through, and a route's handler may be reached some
+// other way: the global database is one site's, so it must not be the answer.
+TEST(EndpointAuthHelperTenancyTest, ControlModeNeverFallsBackToTheGlobalDatabase) {
+    Auth::ServerConfig::Shutdown();
+    Auth::ServerConfig::InitializeTestMode();
+    TestDatabaseUtil testDb;
+    testDb.RunInTransaction("ControlModeNeverFallsBack", [&](Transaction& transaction) {
+        EndpointTestHelper endpointHelper(transaction, testDb);
+        endpointHelper.InstallControlModeTenants(transaction, "site-alpha", "site-beta");
+        TableHelpers::Tenants(testDb.GetDatabaseHelper())
+            .SetStatus(transaction, "site-beta", DbSchema::kTenantStatusSuspended);
+        WebApp& webApp = endpointHelper.GetWebApp();
+        webApp.GetTenantResolver()->InvalidateAll();
+        const auto initialize = [&](const std::string& siteKey) {
+            crow::request req;
+            req.url = "/api/health_form";
+            if (!siteKey.empty()) req.add_header(std::string(Tenancy::kSiteHeaderName), siteKey);
+            crow::response resp;
+            EndpointAuthHelper(webApp, req, resp).Initialize();
+        };
+        EXPECT_NO_THROW(initialize("site-alpha"));
+        EXPECT_THROW(initialize(""), std::runtime_error);
+        EXPECT_THROW(initialize("nobody"), std::runtime_error);
+        EXPECT_THROW(initialize("site-beta"), std::runtime_error);
+        webApp.SetTenantResourceRegistry(nullptr);
+        EXPECT_THROW(initialize("site-alpha"), std::runtime_error);
+    });
     Auth::ServerConfig::Shutdown();
 }
 

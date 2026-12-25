@@ -29,7 +29,7 @@ TransactionProviderPtr MakeTenantTransactionProvider(const TenantContext& contex
 TenantResourcesPtr MakeDefaultTenantResources(const TenantContext& context) {
     auto resources = std::make_shared<TenantResources>();
     resources->context = context;
-    resources->databaseHelper = MakeProductionDatabaseHelper(context.databaseName);
+    resources->databaseHelper = MakeNamedDatabaseHelper(context.databaseName);
     resources->transactionProvider = MakeTenantTransactionProvider(context);
     return resources;
 }
@@ -39,7 +39,7 @@ void PopulateBaseTenantResources(
     const TenantContext& context,
     Secrets::SecretsAtRestPtr secretsAtRest) {
     resources.context = context;
-    resources.databaseHelper = MakeProductionDatabaseHelper(context.databaseName);
+    resources.databaseHelper = MakeNamedDatabaseHelper(context.databaseName);
     resources.transactionProvider = MakeTenantTransactionProvider(context);
     resources.secretsHelper =
         Secrets::MakeSecretsHelper(*resources.databaseHelper, secretsAtRest);
@@ -67,27 +67,48 @@ TenantResourceRegistry::TenantResourceRegistry(Factory factory)
     : factory_(factory ? std::move(factory) : Factory(&DefaultFactory)) {}
 
 TenantResourcesPtr TenantResourceRegistry::GetOrCreate(const TenantContext& context) {
+    // Declared before the lock, so what's replaced is destroyed (and its
+    // connections closed) after the lock is let go.
+    TenantResourcesPtr replaced;
     std::lock_guard<std::mutex> lock(mutex_);
-    auto it = resources_.find(context.tenantId);
-    if (it != resources_.end()) {
-        return it->second;
+    const auto it = resources_.find(context.tenantId);
+    if (it != resources_.end() && it->second.IsFor(context)) {
+        return it->second.resources;
     }
-    TenantResourcesPtr resources = factory_(context);
-    resources_[context.tenantId] = resources;
-    return resources;
+    Entry built{context.databaseName, context.maxConnections, factory_(context)};
+    Entry& entry = resources_[context.tenantId];
+    replaced = std::move(entry.resources);
+    entry = std::move(built);
+    return entry.resources;
 }
 
 void TenantResourceRegistry::Evict(int64_t tenantId) {
+    TenantResourcesPtr evicted;
     std::lock_guard<std::mutex> lock(mutex_);
-    resources_.erase(tenantId);
+    const auto it = resources_.find(tenantId);
+    if (it != resources_.end()) {
+        evicted = std::move(it->second.resources);
+        resources_.erase(it);
+    }
+}
+
+void TenantResourceRegistry::EvictIfStale(const TenantContext& context) {
+    {
+        std::lock_guard<std::mutex> lock(mutex_);
+        const auto it = resources_.find(context.tenantId);
+        if (it == resources_.end() || (IsServed(context) && it->second.IsFor(context))) {
+            return;
+        }
+    }
+    Evict(context.tenantId);
 }
 
 std::vector<TenantResourcesPtr> TenantResourceRegistry::GetAll() const {
     std::lock_guard<std::mutex> lock(mutex_);
     std::vector<TenantResourcesPtr> all;
     all.reserve(resources_.size());
-    for (const auto& entry : resources_) {
-        all.push_back(entry.second);
+    for (const auto& [tenantId, entry] : resources_) {
+        all.push_back(entry.resources);
     }
     return all;
 }

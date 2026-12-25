@@ -15,6 +15,12 @@
 #include "business_logic/auth/server_config.h"
 #include "business_logic/tenancy/tenant_resources.h"
 #include "sql_util/database_access/transaction_provider.h"
+#include "business_logic/tenancy/tenant_resolver.h"
+#include "db_schema/tenant_domains.h"
+#include "db_schema/tenants.h"
+#include "sql_util/table_helpers/tenant_domains.h"
+#include "sql_util/table_helpers/tenants.h"
+#include "test/src/util/control_tables.h"
 #include "test/src/util/database_test_helper.h"
 #include "util/json_value.h"
 
@@ -408,6 +414,79 @@ TEST(HealthTest, HttpEndpointVersionFromEnv) {
         EXPECT_EQ(body["version"].Get<std::string>(), "v2026.04.27-test");
     });
 
+    Auth::ServerConfig::Shutdown();
+}
+
+// A suspended site's database may be gone; it mustn't make the server unhealthy.
+TEST(HealthTest, StopsProbingASiteThatWasSuspendedOrRemoved) {
+    Auth::ServerConfig::Shutdown();
+    Auth::ServerConfig::InitializeTestMode();
+    TestDatabaseUtil testDb;
+    testDb.RunInTransaction("HealthSuspended", [&](Transaction& transaction) {
+        EndpointTestHelper endpointHelper(transaction, testDb);
+        const auto sites =
+            endpointHelper.InstallControlModeTenants(transaction, "site-alpha", "site-beta");
+        WebApp& app = endpointHelper.GetWebApp();
+        app.SetTenantResourceRegistry(DeadPoolRegistry());
+        app.GetTenantResourceRegistry()->GetOrCreate(sites.a);
+        app.GetTenantResourceRegistry()->GetOrCreate(sites.b);
+        crow::request req;  // a probe names no site
+        EXPECT_EQ(CollectHealthProbeTargets(app, req).size(), 3u);
+
+        TableHelpers::Tenants(testDb.GetDatabaseHelper())
+            .SetStatus(transaction, "site-alpha", DbSchema::kTenantStatusSuspended);
+        transaction.RunSqlStatement("DELETE FROM tenants WHERE site_key = 'site-beta'");
+        app.GetTenantResolver()->InvalidateAll();
+        const auto targets = CollectHealthProbeTargets(app, req);
+        ASSERT_EQ(targets.size(), 1u);
+        EXPECT_EQ(targets[0].name, "global");
+    });
+    Auth::ServerConfig::Shutdown();
+}
+
+// Nobody can say the sites have changed, so they're still checked.
+TEST(HealthTest, KeepsProbingEverySiteWhenTheyCannotBeLookedUp) {
+    class Down : public TransactionProvider {
+        void RunInTransaction(DatabaseFunc) override { throw std::runtime_error("refused"); }
+    };
+    Auth::ServerConfig::Shutdown();
+    Auth::ServerConfig::InitializeTestMode();
+    TestDatabaseUtil testDb;
+    testDb.RunInTransaction("HealthOutage", [&](Transaction& transaction) {
+        EndpointTestHelper endpointHelper(transaction, testDb);
+        const auto sites =
+            endpointHelper.InstallControlModeTenants(transaction, "site-alpha", "site-beta");
+        WebApp& app = endpointHelper.GetWebApp();
+        app.GetTenantResourceRegistry()->GetOrCreate(sites.a);
+        app.GetTenantResourceRegistry()->GetOrCreate(sites.b);
+        app.SetTenantResolver(std::make_shared<Tenancy::ControlDbTenantResolver>(
+            std::make_shared<Down>(), testDb.GetDatabaseHelper()), Tenancy::TenancyMode::Control);
+        EXPECT_EQ(CollectHealthProbeTargets(app, crow::request()).size(), 3u);
+    });
+    Auth::ServerConfig::Shutdown();
+}
+
+TEST(HealthTest, FindsTheRequestsSiteByItsAddress) {
+    Auth::ServerConfig::Shutdown();
+    Auth::ServerConfig::InitializeTestMode();
+    TestDatabaseUtil testDb;
+    testDb.RunInTransaction("HealthByHost", [&](Transaction& transaction) {
+        EndpointTestHelper endpointHelper(transaction, testDb);
+        const auto sites =
+            endpointHelper.InstallControlModeTenants(transaction, "site-alpha", "site-beta");
+        CreateTenantDomainsTable(transaction);
+        TableHelpers::TenantDomainRow row;
+        row.tenantId = sites.b.tenantId;
+        row.domain = "beta.example";
+        row.status = std::string(DbSchema::kDomainStatusActive);
+        TableHelpers::TenantDomains(testDb.GetDatabaseHelper()).Insert(transaction, row);
+        crow::request req;
+        req.add_header("X-Honuware-Site", "by-host");
+        req.add_header("Host", "beta.example");
+        const auto targets = CollectHealthProbeTargets(endpointHelper.GetWebApp(), req);
+        ASSERT_EQ(targets.size(), 2u);
+        EXPECT_EQ(targets[1].name, sites.b.databaseName);
+    });
     Auth::ServerConfig::Shutdown();
 }
 

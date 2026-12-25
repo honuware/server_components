@@ -2,8 +2,6 @@
 
 #include <optional>
 
-#include "db_schema/tenants.h"
-
 namespace Tenancy {
 
 std::string ReadPlatformSiteKey(const Util::EnvironmentReader& environment) {
@@ -21,7 +19,7 @@ TenantResourcesPtr FindPlatformSite(
         return nullptr;
     }
     const std::optional<TenantContext> site = resolver->Resolve(platformSiteKey);
-    if (!site || site->status == DbSchema::kTenantStatusSuspended) {
+    if (!site || !IsServed(*site)) {
         return nullptr;
     }
     TenantResourcesPtr resources = registry->GetOrCreate(*site);

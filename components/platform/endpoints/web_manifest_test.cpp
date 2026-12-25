@@ -117,7 +117,7 @@ TEST(WebManifestEndpointTest, TheManifestNamesTheSiteAndTakesItsThemeColours) {
         EXPECT_EQ(resp.get_header_value("Content-Type"),
                   "application/manifest+json; charset=utf-8");
         EXPECT_EQ(resp.get_header_value("Cache-Control"), "public, max-age=3600");
-        EXPECT_EQ(resp.get_header_value("Vary"), "X-Honuware-Site");
+        EXPECT_EQ(resp.get_header_value("Vary"), "X-Honuware-Site, Host");
         EXPECT_EQ(resp.get_header_value("Set-Cookie"), "");
 
         Json::Value manifest = Json::Value::FromText(resp.body);
@@ -204,7 +204,7 @@ TEST(WebManifestEndpointTest, APngLogoGivesTheManifestItsTwoIconsAndEachIsTheRig
             ASSERT_EQ(icon.code, 200) << icon.body;
             EXPECT_EQ(icon.get_header_value("Content-Type"), "image/png");
             EXPECT_EQ(icon.get_header_value("Cache-Control"), "public, max-age=3600");
-            EXPECT_EQ(icon.get_header_value("Vary"), "X-Honuware-Site");
+            EXPECT_EQ(icon.get_header_value("Vary"), "X-Honuware-Site, Host");
             EXPECT_EQ(icon.get_header_value("Set-Cookie"), "");
 
             boost::gil::rgb8_image_t image = ReadPng(icon.body);

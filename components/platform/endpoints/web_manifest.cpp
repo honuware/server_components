@@ -6,6 +6,7 @@
 #include <string>
 #include <vector>
 
+#include "business_logic/tenancy/tenant_header.h"
 #include "endpoint_auth_helper.h"
 #include "site_info.h"
 #include "web_app.h"
@@ -74,7 +75,7 @@ void HandleManifest(WebApp* webApp, const crow::request& req, crow::response& re
         resp.code = 200;
         resp.set_header("Content-Type", "application/manifest+json; charset=utf-8");
         resp.set_header("Cache-Control", kCacheControl);
-        resp.set_header("Vary", "X-Honuware-Site");
+        resp.set_header("Vary", Tenancy::kSiteVary);
         resp.write(body);
     }
     catch (const std::exception& e) {
@@ -95,7 +96,7 @@ void HandleIcon(WebApp* webApp, const crow::request& req, crow::response& resp, 
         }
         const std::string etag = Branding::MakeEtag(png);
         resp.set_header("Cache-Control", kCacheControl);
-        resp.set_header("Vary", "X-Honuware-Site");
+        resp.set_header("Vary", Tenancy::kSiteVary);
         resp.set_header("ETag", etag);
         // Our own bytes, but the logo behind them was an admin's upload.
         resp.set_header("X-Content-Type-Options", "nosniff");

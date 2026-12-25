@@ -22,6 +22,9 @@
 #include "sql_util/table_helpers/people.h"
 #include "sql_util/table_helpers/role_assignments.h"
 #include "sql_util/table_helpers/roles.h"
+#include "db_schema/tenant_domains.h"
+#include "sql_util/table_helpers/tenant_domains.h"
+#include "test/src/util/control_tables.h"
 #include "test/src/util/database_test_helper.h"
 #include "util/http/http_client_test_util.h"
 #include "util/secrets/secret_keys.h"
@@ -176,7 +179,7 @@ TEST(PageRouteTest, ServesTheShellWithTheSitesOwnHead) {
         // The cache header CloudFront keeps it by, and nothing personal on it.
         EXPECT_EQ(page.get_header_value("Cache-Control"),
                   "public, s-maxage=60, stale-if-error=86400");
-        EXPECT_EQ(page.get_header_value("Vary"), "X-Honuware-Site");
+        EXPECT_EQ(page.get_header_value("Vary"), "X-Honuware-Site, Host");
         EXPECT_EQ(page.get_header_value("Set-Cookie"), "");
 
         // A matching tag is a 304.
@@ -461,7 +464,7 @@ TEST(PageRouteTest, AnAddressThatNamesNothingIsA404WithThePageInIt) {
         crow::response missing = Get(endpointHelper, "/events/9", {{"If-None-Match", "*"}});
         EXPECT_EQ(missing.code, 404);
         EXPECT_EQ(missing.get_header_value("Cache-Control"), "no-store");
-        EXPECT_EQ(missing.get_header_value("Vary"), "X-Honuware-Site");
+        EXPECT_EQ(missing.get_header_value("Vary"), "X-Honuware-Site, Host");
         EXPECT_EQ(missing.get_header_value("ETag"), "");
         EXPECT_EQ(missing.get_header_value("Content-Type"), "text/html; charset=utf-8");
         EXPECT_TRUE(Contains(missing.body, "<title>Event not found | Studio Q Yoga</title>"))
@@ -669,6 +672,74 @@ TEST(PageRouteTest, EachSiteGetsItsOwnHead) {
         EXPECT_TRUE(Contains(a.body, "<title>" + tenants.a.displayName + "</title>")) << a.body;
         EXPECT_TRUE(Contains(b.body, "<title>" + tenants.b.displayName + "</title>")) << b.body;
         EXPECT_NE(a.get_header_value("ETag"), b.get_header_value("ETag"));
+    });
+    Auth::ServerConfig::Shutdown();
+}
+
+TEST(PageRouteTest, APageAtAnotherOfTheSitesAddressesIsSentToThePrimary) {
+    Auth::ServerConfig::Shutdown();
+    Auth::ServerConfig::InitializeTestMode();
+    TestDatabaseUtil testDb;
+    testDb.RunInTransaction("PageRoutePrimary", [&](Transaction& transaction) {
+        ScopedPageTags noPageTags(nullptr);
+        EndpointTestHelper endpointHelper(transaction, testDb);
+        const auto sites =
+            endpointHelper.InstallControlModeTenants(transaction, "site-alpha", "site-beta");
+        CreateTenantDomainsTable(transaction);
+        TableHelpers::TenantDomains domains(testDb.GetDatabaseHelper());
+        const auto add = [&](int64_t tenantId, const std::string& domain, bool primary) {
+            TableHelpers::TenantDomainRow row;
+            row.tenantId = tenantId;
+            row.domain = domain;
+            row.isPrimary = primary;
+            row.status = std::string(DbSchema::kDomainStatusActive);
+            domains.Insert(transaction, row);
+        };
+        add(sites.a.tenantId, "www.alpha.example", true);
+        add(sites.a.tenantId, "alpha.example", false);
+        add(sites.b.tenantId, "beta.example", false);  // no primary
+        ShellServer shellServer;
+        endpointHelper.GetWebApp().SetPageShellSource(shellServer.MakeSource());
+        const auto get = [&](const std::string& url, const std::string& rawUrl,
+                             const std::string& host, const std::string& site = "by-host") {
+            crow::request req;
+            req.method = crow::HTTPMethod::Get;
+            req.url = url;
+            req.raw_url = rawUrl;
+            req.add_header("X-Honuware-Site", site);
+            req.add_header("Host", host);
+            crow::response resp;
+            endpointHelper.GetWebApp().GetApp().handle_full(req, resp);
+            ThreadPool::GetInstance().Shutdown();
+            return resp;
+        };
+
+        crow::response moved = get("/classes/7", "/classes/7?day=mon&x=%2F", "Alpha.example:443");
+        EXPECT_EQ(moved.code, 301);
+        EXPECT_EQ(moved.get_header_value("Location"),
+            "https://www.alpha.example/classes/7?day=mon&x=%2F");
+        EXPECT_EQ(moved.get_header_value("Vary"), "X-Honuware-Site, Host");
+        EXPECT_EQ(moved.get_header_value("Cache-Control"), "public, max-age=60");
+        // Whatever the path holds, the host is the site's own.
+        EXPECT_EQ(get("//evil.example", "//evil.example", "alpha.example")
+            .get_header_value("Location"), "https://www.alpha.example//evil.example");
+        EXPECT_EQ(get("/x", "http://evil.example/x", "alpha.example")
+            .get_header_value("Location"), "https://www.alpha.example/");
+        EXPECT_EQ(get("/x", "/x\r\nSet-Cookie: a=b", "alpha.example")
+            .get_header_value("Location"), "https://www.alpha.example/");
+        EXPECT_EQ(get("/x", "", "alpha.example")
+            .get_header_value("Location"), "https://www.alpha.example/x");
+
+        // Served where it is: the primary, a site with none, and one found by key.
+        EXPECT_EQ(get("/classes", "/classes", "www.alpha.example").code, 200);
+        EXPECT_EQ(get("/classes", "/classes", "beta.example").code, 200);
+        EXPECT_EQ(get("/classes", "/classes", "alpha.example", "site-alpha").code, 200);
+
+        // A payment processor's webhook to an old address still arrives.
+        EXPECT_EQ(get("/api/site_info", "/api/site_info", "alpha.example").code, 200);
+        EXPECT_EQ(get("/api/nothing", "/api/nothing", "alpha.example").code, 404);
+        EXPECT_EQ(get("/robots.txt", "/robots.txt", "alpha.example").code, 200);
+        EXPECT_EQ(get("/sitemap.xml", "/sitemap.xml", "alpha.example").code, 200);
     });
     Auth::ServerConfig::Shutdown();
 }

@@ -12,13 +12,16 @@
 #include "business_logic/auth/server_config.h"
 #include "business_logic/auth/stand_in_identity_provider.h"
 #include "business_logic/tenancy/tenant_header.h"
+#include "business_logic/tenancy/tenant_resolver.h"
 #include "db_schema/auth_events.h"
+#include "db_schema/tenants.h"
 #include "endpoints/endpoint_test_helper.h"
 #include "endpoints/registration_hooks.h"
 #include "endpoints/web_app.h"
 #include "sql_util/table_helpers/external_login_codes.h"
 #include "sql_util/table_helpers/people.h"
 #include "sql_util/table_helpers/person_external_logins.h"
+#include "sql_util/table_helpers/tenants.h"
 #include "util/http/http_client_test_util.h"
 #include "util/json_value.h"
 #include "util/mail/mail_helper_test_util.h"
@@ -453,6 +456,67 @@ TEST(ExternalSignInEndpointTest, StartAnswersTheSameWhateverWasWrong) {
         }
         EXPECT_EQ(f.Send(crow::HTTPMethod::Get, "/api/external_sign_in/start",
                          "?provider=google&site=" + site + binding).code, 302);
+    });
+}
+
+// The shared address looks the studio up by the key in the query, which the guard
+// never sees.
+TEST(ExternalSignInEndpointTest, StartIsRefusedForAStudioThatIsNotServed) {
+    WithFixture("ExternalStartNotServed", [](Fixture& f) {
+        f.UseTwoSites();
+        const std::string query = "?provider=google&site=" + std::string(kStudioSite) +
+            "&binding=" + f.Bind(kStudioSite);
+        const auto startWithStatus = [&](std::string_view status) {
+            TableHelpers::Tenants(f.testDb.GetDatabaseHelper())
+                .SetStatus(f.transaction, kStudioSite, status);
+            f.helper.GetWebApp().GetTenantResolver()->InvalidateAll();
+            return f.Send(
+                crow::HTTPMethod::Get, "/api/external_sign_in/start", query, "", kPlatformSite);
+        };
+        for (std::string_view status :
+                {DbSchema::kTenantStatusProvisioning, DbSchema::kTenantStatusSuspended}) {
+            crow::response resp = startWithStatus(status);
+            EXPECT_EQ(resp.code, 400) << status;
+            EXPECT_TRUE(resp.get_header_value("Location").empty()) << status;
+        }
+        EXPECT_EQ(startWithStatus(DbSchema::kTenantStatusActive).code, 302);
+    });
+}
+
+// The shared address's own record is kept, but the studio's has to be looked up.
+TEST(ExternalSignInEndpointTest, AStudioThatCannotBeLookedUpRightNowAnswers503) {
+    class Provider : public TransactionProvider {
+    public:
+        explicit Provider(Transaction& transaction) : transaction_(transaction) {}
+        void RunInTransaction(DatabaseFunc databaseFunc) override {
+            if (down) throw std::runtime_error("connection refused");
+            databaseFunc(transaction_);
+        }
+        bool down = false;
+    private:
+        Transaction& transaction_;
+    };
+    WithFixture("ExternalStudioLookupOutage", [](Fixture& f) {
+        f.UseTwoSites();
+        auto control = std::make_shared<Provider>(f.transaction);
+        auto resolver = std::make_shared<Tenancy::ControlDbTenantResolver>(
+            control, f.testDb.GetDatabaseHelper());
+        f.helper.GetWebApp().SetTenantResolver(resolver, Tenancy::TenancyMode::Control);
+        const std::string start = "?provider=google&site=" + std::string(kStudioSite) +
+            "&binding=" + f.Bind(kStudioSite);
+        const auto send = [&](const std::string& route, const std::string& query) {
+            return f.Send(crow::HTTPMethod::Get, "/api/external_sign_in/" + route, query, "",
+                kPlatformSite);
+        };
+        ASSERT_EQ(send("start", start).code, 302);  // which leaves a state cookie
+
+        resolver->Invalidate(kStudioSite);
+        control->down = true;
+        for (const crow::response& resp :
+                {send("start", start), send("return", "?code=abc&state=def")}) {
+            EXPECT_EQ(resp.code, 503) << resp.body;
+            EXPECT_THAT(resp.body, HasSubstr("temporarily unavailable"));
+        }
     });
 }
 

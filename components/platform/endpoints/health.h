@@ -46,7 +46,7 @@ struct HealthProbeTarget {
 // probed -- answered fine, so health said ok throughout the outage.
 //   - the deployment's global provider ("global")
 //   - every tenant pool built so far
-//   - this request's own tenant, resolved exactly as EndpointAuthHelper does,
+//   - this request's own tenant, found exactly as every other request's is,
 //     so a freshly started server's tenant pool is built and probed too
 std::vector<HealthProbeTarget> CollectHealthProbeTargets(
     WebApp& webApp, const crow::request& req);

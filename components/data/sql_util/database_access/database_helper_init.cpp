@@ -1,6 +1,7 @@
 #include "database_helper_init.h"
 
 #include <cstdlib>
+#include <stdexcept>
 #include <string>
 #include <string_view>
 
@@ -32,6 +33,19 @@ std::string DbEnvOr(const char* canonical, const char* legacy,
 
 }  // namespace
 
+std::string PrimaryDatabaseName(std::string_view defaultDatabaseName) {
+    return DbEnvOr("HONUWARE_DB_NAME", "KNOTTYYOGA_DB_NAME", defaultDatabaseName);
+}
+
+DatabaseHelperInit DatabaseHelperInit::ForNamedDatabase(std::string_view databaseName) {
+    if (databaseName.empty()) {
+        throw std::invalid_argument("A connection to a named database needs its name");
+    }
+    DatabaseHelperInit init(databaseName);
+    init.dbname = std::string(databaseName);
+    return init;
+}
+
 DatabaseHelperInit::DatabaseHelperInit(std::string_view defaultDatabaseName) {
 #ifdef _WIN32
     constexpr std::string_view kDefaultHost = "localhost";
@@ -54,7 +68,7 @@ DatabaseHelperInit::DatabaseHelperInit(std::string_view defaultDatabaseName) {
     host        = DbEnvOr("HONUWARE_DB_HOST",        "KNOTTYYOGA_DB_HOST",        kDefaultHost);
     password    = DbEnvOr("HONUWARE_DB_PASSWORD",    "KNOTTYYOGA_DB_PASSWORD",    "docker");
     port        = DbEnvOr("HONUWARE_DB_PORT",        "KNOTTYYOGA_DB_PORT",        "5432");
-    dbname      = DbEnvOr("HONUWARE_DB_NAME",        "KNOTTYYOGA_DB_NAME",        defaultDatabaseName);
+    dbname      = PrimaryDatabaseName(defaultDatabaseName);
     sslMode     = DbEnvOr("HONUWARE_DB_SSLMODE",     "KNOTTYYOGA_DB_SSLMODE",     kDefaultSslMode);
     sslRootCert = DbEnvOr("HONUWARE_DB_SSLROOTCERT", "KNOTTYYOGA_DB_SSLROOTCERT", "");
 }

@@ -103,11 +103,19 @@ void WebApp::SetTenantResolver(
     std::shared_ptr<Tenancy::TenantResolver> resolver,
     Tenancy::TenancyMode mode) {
     tenantResolver_ = resolver;
+    tenancyMode_ = mode;
     // Feed the request-edge middleware too, so a single call from the composition
     // root installs both the stored resolver (read by EndpointAuthHelper) and the
     // guard that rejects misdirected requests before any handler runs (Phase 3.2).
     app_.get_middleware<Endpoints::TenantResolutionGuard>().SetResolver(
         std::move(resolver), mode);
+}
+
+void WebApp::SetTenantResourceRegistry(
+    std::shared_ptr<Tenancy::TenantResourceRegistry> registry) {
+    tenantRegistry_ = registry;
+    app_.get_middleware<Endpoints::TenantResolutionGuard>().SetResourceRegistry(
+        std::move(registry));
 }
 
 // Private routing helpers

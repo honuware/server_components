@@ -1,5 +1,6 @@
 #include "page_route.h"
 
+#include <algorithm>
 #include <cstdint>
 #include <exception>
 #include <optional>
@@ -7,7 +8,9 @@
 #include <string>
 #include <utility>
 
+#include "business_logic/tenancy/tenant_header.h"
 #include "endpoint_auth_helper.h"
+#include "request_site.h"
 #include "site_info.h"
 #include "web_app.h"
 #include "sql_util/database_access/transaction.h"
@@ -36,6 +39,37 @@ const Json::Value* ChildAt(const Json::Value& object, std::string_view key) {
     return object.HasChild(key, &child) ? child : nullptr;
 }
 
+// A site has one address for each page (search engines, and sign-in cookies, which
+// belong to one domain): a page asked for at another of its domains is sent to the
+// primary. Only where the visitor's address found the site; a distribution that
+// names its site by key keeps whatever address it answers at.
+bool RedirectToPrimaryDomain(
+    WebApp& webApp, const crow::request& req, crow::response& resp, const std::string& path) {
+    // Files about the address they're at, for an app that has no route for them.
+    if (path == "/robots.txt" || path == "/sitemap.xml") {
+        return false;
+    }
+    const RequestSite site = RequestSiteFor(webApp, req);
+    if (site.outcome != RequestSite::Outcome::Found || !site.byHost ||
+        site.primaryDomain.empty() || site.primaryDomain == site.domain) {
+        return false;
+    }
+    // raw_url has the query. The host is ours, so whatever the visitor put in the
+    // path stays a path.
+    const std::string& asked = req.raw_url.empty() ? req.url : req.raw_url;
+    const bool usable = !asked.empty() && asked.front() == '/' &&
+        std::none_of(asked.begin(), asked.end(),
+            [](unsigned char c) { return c <= 0x20 || c == 0x7f; });
+    resp.code = 301;
+    resp.set_header("Location",
+        "https://" + site.primaryDomain + (usable ? asked : std::string("/")));
+    // Without a limit a browser keeps a 301 for good, and would go on leaving an
+    // address that has since become the primary.
+    resp.set_header("Cache-Control", "public, max-age=60");
+    resp.set_header("Vary", Tenancy::kSiteVary);
+    return true;
+}
+
 void HandlePage(WebApp* webApp, const crow::request& req, crow::response& resp) {
     // Crow has already set 404 (no route) or 405 (a route, but for another
     // method). Only an unanswered GET for a page address goes further.
@@ -44,6 +78,9 @@ void HandlePage(WebApp* webApp, const crow::request& req, crow::response& resp) 
     }
     const std::string path = PagePathFromUrl(req.url);
     if (!IsPagePath(path)) {
+        return;
+    }
+    if (RedirectToPrimaryDomain(*webApp, req, resp, path)) {
         return;
     }
     Branding::PageShellSourcePtr source = webApp->GetPageShellSource();
@@ -74,14 +111,14 @@ void HandlePage(WebApp* webApp, const crow::request& req, crow::response& resp) 
             // is there.
             resp.code = 404;
             resp.set_header("Cache-Control", "no-store");
-            resp.set_header("Vary", "X-Honuware-Site");
+            resp.set_header("Vary", Tenancy::kSiteVary);
             resp.set_header("Content-Type", "text/html; charset=utf-8");
             resp.write(page.body);
             return;
         }
 
         resp.set_header("Cache-Control", kPageCacheControl);
-        resp.set_header("Vary", "X-Honuware-Site");
+        resp.set_header("Vary", Tenancy::kSiteVary);
         resp.set_header("ETag", page.etag);
         if (Branding::IfNoneMatchMatches(req.get_header_value("If-None-Match"), page.etag)) {
             resp.code = 304;

@@ -5,6 +5,7 @@
 #include <memory>
 #include <mutex>
 #include <optional>
+#include <string>
 #include <unordered_map>
 #include <vector>
 
@@ -76,10 +77,9 @@ using TenantResourcesPtr = std::shared_ptr<TenantResources>;
 //     transaction on a shared connection. Swapping models stays a one-function
 //     change here.
 //
-// NOTE — HONUWARE_DB_NAME footgun: the pool creates connections via
-// MakeProductionDatabaseHelper, which honors the HONUWARE_DB_NAME override, so a
-// control-mode process MUST NOT set HONUWARE_DB_NAME (it would misroute every
-// tenant to one database). A name-forcing connection variant is a Phase 5.1 item.
+// The pool connects to exactly context.databaseName. HONUWARE_DB_NAME moves only
+// the deployment's primary database, which FixedTenantResolver has already
+// applied for a server with one site.
 TransactionProviderPtr MakeTenantTransactionProvider(const TenantContext& context);
 
 // The default framework factory: builds a base TenantResources for a tenant
@@ -117,11 +117,18 @@ public:
     explicit TenantResourceRegistry(Factory factory = nullptr);
 
     // Returns the tenant's resources, building them once on first request and
-    // caching them for reuse.
+    // caching them for reuse. When the tenant's database name or connection bound
+    // is no longer the one they were built for, they're replaced; a request still
+    // running keeps the old ones until it's done with them.
     TenantResourcesPtr GetOrCreate(const TenantContext& context);
 
-    // Drops a cached tenant's resources (e.g. on suspension / reconfiguration).
+    // Drops a cached tenant's resources (e.g. on suspension / reconfiguration). A
+    // request still running keeps them until it's done.
     void Evict(int64_t tenantId);
+
+    // Drops them when the site isn't served any more, or they were built for
+    // another database or connection bound than `context` now has.
+    void EvictIfStale(const TenantContext& context);
 
     // A snapshot of every tenant built so far, in no particular order. The
     // health check probes each one's connection pool: those pools, not the
@@ -129,9 +136,21 @@ public:
     std::vector<TenantResourcesPtr> GetAll() const;
 
 private:
+    struct Entry {
+        // What the resources were built for: a factory needn't copy the context.
+        std::string databaseName;
+        int64_t maxConnections = 1;
+        TenantResourcesPtr resources;
+
+        bool IsFor(const TenantContext& context) const {
+            return databaseName == context.databaseName &&
+                maxConnections == context.maxConnections;
+        }
+    };
+
     Factory factory_;
     mutable std::mutex mutex_;
-    std::unordered_map<int64_t, TenantResourcesPtr> resources_;
+    std::unordered_map<int64_t, Entry> resources_;
 };
 
 }  // namespace Tenancy

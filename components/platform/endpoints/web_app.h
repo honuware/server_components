@@ -171,13 +171,12 @@ public:
     void SetTenantResolver(
         std::shared_ptr<Tenancy::TenantResolver> resolver,
         Tenancy::TenancyMode mode = Tenancy::TenancyMode::Fixed);
+    Tenancy::TenancyMode GetTenancyMode() const { return tenancyMode_; }
     std::shared_ptr<Tenancy::TenantResolver> GetTenantResolver() const {
         return tenantResolver_;
     }
     void SetTenantResourceRegistry(
-        std::shared_ptr<Tenancy::TenantResourceRegistry> registry) {
-        tenantRegistry_ = std::move(registry);
-    }
+        std::shared_ptr<Tenancy::TenantResourceRegistry> registry);
     std::shared_ptr<Tenancy::TenantResourceRegistry> GetTenantResourceRegistry() const {
         return tenantRegistry_;
     }
@@ -224,6 +223,7 @@ private:
     std::unordered_map<std::type_index, std::shared_ptr<void>> services_;
     std::map<std::string, std::vector<ChoiceRule>, std::less<>> choiceRules_;
     std::shared_ptr<Tenancy::TenantResolver> tenantResolver_;
+    Tenancy::TenancyMode tenancyMode_ = Tenancy::TenancyMode::Fixed;
     std::shared_ptr<Tenancy::TenantResourceRegistry> tenantRegistry_;
     Util::LogThrottle requestSetupLogThrottle_{std::chrono::minutes(1)};
     Branding::SiteSettingsCache siteSettingsCache_;

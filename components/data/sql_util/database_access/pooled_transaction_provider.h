@@ -9,7 +9,8 @@
 #include "sql_util/database_access/transaction_provider.h"
 
 // A TransactionProvider backed by a bounded, lazily-grown pool of connections to
-// ONE database. `maxConnections` defaults to 1 at the tenant layer (Model C
+// ONE database: exactly the one named, whatever HONUWARE_DB_NAME says (each site
+// has a pool, and the override would send them all to one). `maxConnections` defaults to 1 at the tenant layer (Model C
 // launch), which reproduces ProductionTransactionProvider's
 // single-connection-plus-mutex serialization exactly. Each RunInTransaction
 // acquires a connection (creating one lazily up to the bound, otherwise waiting

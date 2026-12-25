@@ -13,6 +13,8 @@ target_sources(honuware_platform
     endpoint_auth_helper.cpp
     cloudfront_origin_guard.h
     cloudfront_origin_guard.cpp
+    request_site.h
+    request_site.cpp
     tenant_resolution_guard.h
     tenant_resolution_guard.cpp
     csrf_guard.h
@@ -201,6 +203,7 @@ target_sources(${HONUWARE_TESTS_TARGET}
     update_item_test.cpp
     endpoint_auth_helper_test.cpp
     cloudfront_origin_guard_test.cpp
+    request_site_test.cpp
     tenant_resolution_guard_test.cpp
     csrf_guard_test.cpp
     csv_response_test.cpp

@@ -60,6 +60,9 @@ TEST(PlatformRequestsSiteTest, OnlyASiteThisDeploymentServesIsFound) {
         context.status = std::string(DbSchema::kTenantStatusSuspended);
         FixedTenantResolver suspended(context);
         EXPECT_EQ(FindPlatformSite("platform", &suspended, &registry), nullptr);
+        context.status = std::string(DbSchema::kTenantStatusProvisioning);
+        FixedTenantResolver unfinished(context);
+        EXPECT_EQ(FindPlatformSite("platform", &unfinished, &registry), nullptr);
 
         complete = false;
         TenantResourceRegistry noDatabase = makeRegistry();

@@ -1,11 +1,12 @@
 #include "endpoint_auth_helper.h"
 
 #include <set>
+#include <stdexcept>
 #include <string>
 
 #include "business_logic/auth/cookie_manager.h"
-#include "business_logic/tenancy/tenant_header.h"
 #include "business_logic/tenancy/tenant_resolver.h"
+#include "endpoints/request_site.h"
 #include "util/error_response.h"
 #include "util/json_value.h"
 #include "sql_util/table_helpers/admin_table_permissions.h"
@@ -17,7 +18,6 @@
 #include "db_schema/permissions.h"
 #include "db_schema/role_assignments.h"
 #include "db_schema/role_permissions.h"
-#include "db_schema/tenants.h"
 #include "util/logging.h"
 
 EndpointAuthHelper::EndpointAuthHelper(
@@ -34,21 +34,20 @@ EndpointAuthHelper::EndpointAuthHelper(
 
 void EndpointAuthHelper::ResolveTenant() {
     // Route this request to its tenant, if tenancy is wired. TenantResolutionGuard
-    // has already rejected any unknown/suspended/contradicting site upstream, so a
-    // resolver hit here is a success; a miss means tenancy is inert (no resolver)
-    // and we stay on the deployment's global provider.
-    std::shared_ptr<Tenancy::TenantResolver> resolver = app_.GetTenantResolver();
-    std::shared_ptr<Tenancy::TenantResourceRegistry> registry =
+    // has already refused an unknown/suspended/contradicting site upstream, but not
+    // on every path (it lets anything under /api/health through), so a request
+    // whose site isn't found is refused here too. It must never go on to the
+    // deployment's global database, which is some other site's.
+    const std::shared_ptr<Tenancy::TenantResourceRegistry> registry =
         app_.GetTenantResourceRegistry();
-    if (resolver && registry) {
-        std::string siteKey(
-            request_.get_header_value(std::string(Tenancy::kSiteHeaderName)));
-        std::optional<Tenancy::TenantContext> resolved = resolver->Resolve(siteKey);
-        if (resolved.has_value() &&
-            resolved->status != std::string(DbSchema::kTenantStatusSuspended)) {
-            tenantContext_ = *resolved;
-            tenantResources_ = registry->GetOrCreate(tenantContext_);
+    const bool manySites = app_.GetTenancyMode() == Tenancy::TenancyMode::Control;
+    if (app_.GetTenantResolver() && (registry || manySites)) {
+        const Endpoints::RequestSite site = Endpoints::RequestSiteFor(app_, request_);
+        if (!registry || site.outcome != Endpoints::RequestSite::Outcome::Found) {
+            throw std::runtime_error("This request's site wasn't found");
         }
+        tenantContext_ = site.tenant;
+        tenantResources_ = registry->GetOrCreate(tenantContext_);
     }
 
     // (Re)bind the session to the effective database — the tenant's when resolved,
