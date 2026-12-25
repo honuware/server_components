@@ -19,6 +19,7 @@
 #include "sql_util/table_helpers/assistant_person_usage_daily.h"
 #include "sql_util/table_helpers/assistant_tool_usage_monthly.h"
 #include "sql_util/table_helpers/assistant_usage_monthly.h"
+#include "sql_util/table_helpers/people.h"
 #include "sql_util/table_helpers/role_assignments.h"
 #include "sql_util/table_helpers/roles.h"
 #include "test/src/util/database_test_helper.h"
@@ -322,6 +323,27 @@ TEST(AssistantReportsTest, ANewLimitForExtraMessagesIsSavedRecordedAndEmailedToE
         const size_t mails = to.size();
         EXPECT_EQ(site.PutLimit(R"({"cents":2000})").code, 200);
         EXPECT_EQ(site.helper.GetMailHelper()->GetMessages().size(), mails) << "nothing changed";
+    });
+}
+
+TEST(AssistantReportsTest, PlatformSupportIsntEmailedAboutANewLimit) {
+    WithSite("AssistantReportsLimitSupport", [](Site& site) {
+        site.Set(Secrets::kMailSenderName, "Studio One");
+        site.Set(Secrets::kMailSenderAddress, "studio@example.com");
+        site.Set(Secrets::kAssistantIncludedMessages, "10");
+        // As a visit leaves them: with the administrator role.
+        const int64_t support = TableHelpers::People(site.database).EnsureSupportPerson(site.txn);
+        TableHelpers::RoleAssignments(site.database).AddRoleAssignment(site.txn, support,
+            std::stoll(TableHelpers::Roles(site.database)
+                           .GetRole(site.txn, DbSchema::kRoleNameAdmin).at("id")));
+
+        ASSERT_EQ(site.PutLimit(R"({"cents":2000})").code, 200);
+        std::vector<std::string> to;
+        for (const auto& mail : site.helper.GetMailHelper()->GetMessages()) {
+            to.push_back(mail.GetTo().front().address);
+        }
+        EXPECT_THAT(to, ::testing::Contains("admin@example.com"));
+        EXPECT_THAT(to, Not(::testing::Contains(std::string(TableHelpers::kSupportPersonEmail))));
     });
 }
 

@@ -243,6 +243,8 @@ std::vector<::Mail::MailMessage> LimitMails(EndpointAuthHelper& helper, Transact
              .GetRoleAssignmentsForRole(transaction, adminRole)) {
         const KeyValueTable admin = people.GetPersonById(
             transaction, Number(assignment, DbSchema::kRoleAssignmentsPersonId));
+        // The platform's support has the role too, and is nobody to write to.
+        if (TableHelpers::IsSupportPersonEmail(Column(admin, DbSchema::kPeopleEmail))) continue;
         mails.push_back(MakeExtraChargeLimitMail(sender,
             {nameOf(admin), Column(admin, DbSchema::kPeopleEmail)}, changedBy, nowUs, timeZone,
             fromCents, toCents));
