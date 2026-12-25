@@ -40,7 +40,8 @@ namespace DbSchema {
 	}
 
 	std::string SearchableWords(std::string_view column) {
-		const std::string words(column);
+		// Postgres would read "hip/shoulder" as the path of a file, one word.
+		const std::string words = "translate(" + std::string(column) + ", '/', ' ')";
 		return "(to_tsvector('simple'::regconfig, " + words
 			+ ") || to_tsvector('english'::regconfig, " + words + "))";
 	}

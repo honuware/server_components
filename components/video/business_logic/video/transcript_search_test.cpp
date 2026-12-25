@@ -92,6 +92,23 @@ TEST(VideoTranscriptSearchTest, FindsEveryWordInALineWhateverItsForm) {
     });
 }
 
+// Postgres reads "hip/shoulder" as the path of a file: one word.
+TEST(VideoTranscriptSearchTest, WordsJoinedByASlashAreFoundOneAtATime) {
+    TestDatabaseUtil testDb;
+    testDb.RunInTransaction("TranscriptSearchSlash", [&](Transaction& transaction) {
+        Site site{ transaction, testDb };
+        site.Add("Class", { "Open the hip/shoulder", "Wrist and ankle", "Knees/toes/heels" });
+        for (const char* typed : { "hip", "shoulder", "shoulders", "hip/shoulder",
+                 "shoulder/hip", "/hip/" }) {
+            EXPECT_THAT(site.Places(typed), ElementsAre("Class@0")) << typed;
+        }
+        EXPECT_THAT(site.Places("wrist/ankle"), ElementsAre("Class@1000"));
+        EXPECT_THAT(site.Places("toe"), ElementsAre("Class@2000"));
+        EXPECT_THAT(site.NothingFoundFor(), IsEmpty());
+        EXPECT_THAT(site.Places("hip/ankle"), IsEmpty());
+    });
+}
+
 // What a search means to Postgres is never what somebody typed.
 TEST(VideoTranscriptSearchTest, TypedOperatorsAreOnlyCharacters) {
     TestDatabaseUtil testDb;

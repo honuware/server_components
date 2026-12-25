@@ -36,7 +36,7 @@ namespace DbSchema {
 	void MakeVideoSearchTotalsTable(DatabaseInfo databaseInfo);
 
 	// The SQL that turns a column of words into what a search is matched against:
-	// each word as it was said, and its English stem. The index is on this very
+	// each word as it was said, and its English stem. A slash parts words. The index is on this very
 	// expression, and Postgres uses it only for a query that repeats it exactly.
 	std::string SearchableWords(std::string_view column);
 

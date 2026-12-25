@@ -12,7 +12,7 @@ namespace Video {
 
 namespace {
 
-// The words, apart by white space, that hold something to look for. A character
+// The words, apart by white space or a slash as DbSchema::SearchableWords has them, that hold something to look for. A character
 // outside ASCII counts: it may be a letter of another alphabet.
 std::vector<std::string> WordsOf(std::string_view text) {
     std::vector<std::string> words;
@@ -26,7 +26,7 @@ std::vector<std::string> WordsOf(std::string_view text) {
         hasLetter = false;
     };
     for (char c : text) {
-        if (c == ' ' || c == '\t' || c == '\r' || c == '\n') {
+        if (c == ' ' || c == '\t' || c == '\r' || c == '\n' || c == '/') {
             finish();
             continue;
         }
