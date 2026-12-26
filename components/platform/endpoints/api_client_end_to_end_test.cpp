@@ -124,6 +124,8 @@ TEST(ApiClientEndToEndTest, SchedulerClientPassesTheCsrfGuardAfterARealLogin) {
         Http::HttpResponse recoveredResponse;
         std::string sessionBefore;
         std::string sessionAfter;
+        bool wrongPasswordLoggedIn = true;
+        Http::HttpResponse stillRefusedResponse;
         if (port != 0) {
             // 1. The guard is live on this path: a POST without the token is
             //    refused. (Through handle_full() it would not even run.)
@@ -160,6 +162,16 @@ TEST(ApiClientEndToEndTest, SchedulerClientPassesTheCsrfGuardAfterARealLogin) {
                 "POST", "/api/get_user_info", "{}");
             sessionAfter = client.GetCookieValue("session_token");
             ThreadPool::Shutdown();
+
+            // 6. After a failed sign-in the helper has no csrft cookie, so the
+            //    guard would answer 403. It signs in first instead: with a
+            //    password that is still wrong, the answer is the sign-in's 401.
+            Scheduler::ApiClient refusedClient(httpClient, baseUrl);
+            wrongPasswordLoggedIn = refusedClient.Login(info.email, "Wrong!");
+            ThreadPool::Shutdown();
+            stillRefusedResponse = refusedClient.CallEndpoint(
+                "POST", "/api/get_user_info", "{}");
+            ThreadPool::Shutdown();
         }
 
         app.stop();
@@ -190,6 +202,10 @@ TEST(ApiClientEndToEndTest, SchedulerClientPassesTheCsrfGuardAfterARealLogin) {
             << "body: " << recoveredResponse.body;
         Json::Value recovered = Json::Value::FromText(recoveredResponse.body);
         EXPECT_EQ(recovered["email"].Get<std::string>(), info.email);
+
+        EXPECT_FALSE(wrongPasswordLoggedIn);
+        EXPECT_EQ(stillRefusedResponse.statusCode, 401)
+            << "body: " << stillRefusedResponse.body;
     });
 
     Auth::ServerConfig::Shutdown();

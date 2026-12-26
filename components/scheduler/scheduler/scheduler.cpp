@@ -100,8 +100,9 @@ bool Scheduler::Refresh() {
     if (!jobScheduler_->AuthenticateTargets()) {
         // A new tenant failed to authenticate. Log and keep serving the tenants
         // that did — Start() below arms timers for every job whose target
-        // authenticated; the failed target's calls just 401 until the next
-        // refresh. (A hard exit would punish healthy tenants for one bad row.)
+        // authenticated; the failed target's jobs each try to sign in again
+        // when they run. (A hard exit would punish healthy tenants for one bad
+        // row.)
         LogError() << "[scheduler] event=refresh_authenticate_partial\n";
     }
     jobScheduler_->Start(ioContext_);

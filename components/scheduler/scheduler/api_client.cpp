@@ -65,9 +65,14 @@ ApiClient::ApiClient(
     }
 }
 
-bool ApiClient::Login(std::string_view emailView, std::string_view passwordView) {
-    // Copy BEFORE assigning the members. The 401 retry calls
-    // Login(email_, password_), so these views can point into the members'
+bool ApiClient::Login(std::string_view email, std::string_view password) {
+    return SignIn(email, password).statusCode == 200;
+}
+
+Http::HttpResponse ApiClient::SignIn(
+    std::string_view emailView, std::string_view passwordView) {
+    // Copy BEFORE assigning the members. CallEndpoint calls
+    // SignIn(email_, password_), so these views can point into the members'
     // own buffers, and assigning email_ frees the buffer its view reads. Until
     // Finishing website Phase 4.4 the re-login read freed memory and sent a
     // garbled email, so the helper could never recover from an expired
@@ -107,11 +112,11 @@ bool ApiClient::Login(std::string_view emailView, std::string_view passwordView)
         LogInfo() << "[api_client] event=login_success email=" << email
                   << " status=" << response.statusCode
                   << " cookies=" << cookies_.size() << "\n";
-        return true;
+        return response;
     }
     LogError() << "[api_client] event=login_failure email=" << email
                << " status=" << response.statusCode << "\n";
-    return false;
+    return response;
 }
 
 Http::HttpResponse ApiClient::CallEndpoint(
@@ -120,10 +125,26 @@ Http::HttpResponse ApiClient::CallEndpoint(
     std::string_view body,
     const std::vector<std::pair<std::string, std::string>>& extraHeaders) {
 
+    // No cookies means the last sign-in failed. Sign in before asking: without
+    // the csrft cookie a POST is answered 403, never the 401 handled below.
+    bool signedInForThisCall = false;
+    if (cookies_.empty() && HasCredentials()) {
+        LogInfo() << "[api_client] event=reauth_required path=" << path
+                  << " method=" << method << " reason=no_session\n";
+        Http::HttpResponse signInResponse = SignIn(email_, password_);
+        if (signInResponse.statusCode != 200) {
+            LogError() << "[api_client] event=reauth_failed path=" << path
+                       << " method=" << method << "\n";
+            return signInResponse;
+        }
+        signedInForThisCall = true;
+    }
+
     Http::HttpResponse response = ExecuteOnce(method, path, body, extraHeaders);
 
-    // Retry once on 401, but only if we have credentials we can re-use.
-    if (response.statusCode == 401 && !email_.empty() && !password_.empty()) {
+    // Retry once on 401, but only if we have credentials we can re-use and
+    // haven't just used them.
+    if (response.statusCode == 401 && HasCredentials() && !signedInForThisCall) {
         LogInfo() << "[api_client] event=reauth_required path=" << path
                   << " method=" << method << "\n";
         cookies_.clear();

@@ -223,6 +223,36 @@ TEST(JobSchedulerTest, RunJobOnceReusesAuthenticatedSession) {
     EXPECT_EQ(cookie->second, "session_token=abc");
 }
 
+// One failed sign-in costs one run of a job, not every run until a restart.
+TEST(JobSchedulerTest, JobsRecoverAfterAFailedSignIn) {
+    auto httpClient = Http::Test::MakeTestHttpClient();
+    Http::HttpResponse loginResp;
+    loginResp.statusCode = 200;
+    loginResp.setCookies = {"session_token=abc; Path=/", "csrft=xyz; Path=/"};
+    httpClient->QueueResponse(loginResp);
+    httpClient->QueueResponse(401, "");  // the session ended
+    httpClient->QueueResponse(503, "");  // and the new sign-in failed
+    httpClient->QueueResponse(503, "");  // as did the next run's
+    httpClient->QueueResponse(loginResp);
+    httpClient->QueueResponse(200, "");
+
+    JobScheduler scheduler(httpClient);
+    scheduler.RegisterJob(MakeJob("billing", "/api/admin/run_billing"));
+    ASSERT_TRUE(scheduler.AuthenticateTargets());
+
+    EXPECT_EQ(scheduler.RunJobOnce("billing").statusCode, 401);
+
+    auto stillDown = scheduler.RunJobOnce("billing");
+    EXPECT_FALSE(stillDown.success);
+    EXPECT_EQ(stillDown.statusCode, 503);
+
+    auto recovered = scheduler.RunJobOnce("billing");
+    EXPECT_TRUE(recovered.success);
+    EXPECT_EQ(recovered.statusCode, 200);
+    ASSERT_EQ(httpClient->GetRequestCount(), 6u);
+    EXPECT_EQ(httpClient->GetRequests()[5].headers.at("X-CSRF-Token"), "xyz");
+}
+
 // --- Per-tenant sessions (control mode: same origin/creds, different site) ---
 
 namespace {
