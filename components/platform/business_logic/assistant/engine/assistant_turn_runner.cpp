@@ -651,12 +651,13 @@ TurnRunner::ToolsRun TurnRunner::RunTools(
             LogError() << "[assistant] event=card_from_unconfirmed_tool tool=" << tool->name << "\n";
             outcome = ToolOutcome::Refused("failed", "Something went wrong on the website.");
         }
-        run.used.emplace_back(tool->name, outcome.kind == ToolOutcome::Kind::Refused);
         if (outcome.kind == ToolOutcome::Kind::PendingConfirm) {
+            // Nothing is done yet: it's counted when the person confirms.
             run.cardCall = &call;
             run.card = std::move(outcome.card);
             continue;
         }
+        run.used.emplace_back(tool->name, outcome.kind == ToolOutcome::Kind::Refused);
         if (outcome.kind != ToolOutcome::Kind::Refused && !confirm) {
             turn.reply.steps.push_back(tool->stepLabel);
         }

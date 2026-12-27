@@ -120,6 +120,10 @@ struct TurnBench {
         return txn.RunSqlStatementReturningOneValue(
             "SELECT calls || ' ' || refusals FROM assistant_tool_usage_monthly WHERE tool_name = $1", tool);
     }
+    // How many tools have a row, in any month.
+    std::string UseRows() {
+        return txn.RunSqlStatementReturningOneValue("SELECT COUNT(*) FROM assistant_tool_usage_monthly");
+    }
     std::string LastContent() { return LastRequest().messages.back().contentJson; }
     std::string Status() { return Field(DbSchema::kAssistantConversationsStatus); }
     std::string Field(std::string_view column) {
@@ -320,6 +324,8 @@ TEST(AssistantTurnRunnerTest, NothingRunsAfterACardAndNothingChangesUntilConfirm
         EXPECT_EQ(asked.card->card.ToString(), R"({"title":"Change a"})");
         EXPECT_THAT(bench.log->calls, ElementsAre("things_find a", "card a"));
         EXPECT_EQ(bench.claude->GetRequests().size(), 1u);
+        EXPECT_EQ(bench.Uses("things_find"), "1 0");
+        EXPECT_EQ(bench.UseRows(), "1") << "the card isn't counted";
 
         bench.claude->QueueText("Done, it's changed.");
         const TurnReply done = bench.Answer(asked.card->actionId, true);
@@ -329,7 +335,7 @@ TEST(AssistantTurnRunnerTest, NothingRunsAfterACardAndNothingChangesUntilConfirm
         EXPECT_THAT(done.steps, ElementsAre("Changed it"));
         EXPECT_THAT(bench.log->calls, Contains("thing_change a").Times(1));
         EXPECT_EQ(bench.ActionStatus(asked.card->actionId), "done");
-        EXPECT_EQ(bench.Uses("thing_change"), "2 0") << "its card, then the change";
+        EXPECT_EQ(bench.Uses("thing_change"), "1 0") << "once, not for its card too";
         // Every call has its result, in one message.
         const std::string results = bench.LastContent();
         for (const char* id : {"t1", "t2", "t3"}) {
@@ -353,7 +359,7 @@ TEST(AssistantTurnRunnerTest, ACancelledCardChangesNothingAndTheTurnGoesOn) {
         EXPECT_EQ(reply.cardStatus, "cancelled");
         EXPECT_THAT(bench.log->calls, Not(Contains("thing_change a")));
         EXPECT_THAT(bench.LastContent(), HasSubstr("pressed Cancel"));
-        EXPECT_EQ(bench.Uses("thing_change"), "1 0") << "only its card";
+        EXPECT_EQ(bench.UseRows(), "0") << "nothing was done";
     });
 }
 
@@ -402,7 +408,7 @@ TEST(AssistantTurnRunnerTest, APermissionTakenAwayBeforeConfirmStopsIt) {
         EXPECT_FALSE(reply.cardMessage.empty());
         EXPECT_THAT(bench.log->calls, Not(Contains("thing_change a")));
         EXPECT_EQ(bench.ActionStatus(asked.card->actionId), "failed");
-        EXPECT_EQ(bench.Uses("thing_change"), "2 1");
+        EXPECT_EQ(bench.Uses("thing_change"), "1 1");
     });
 }
 
@@ -413,7 +419,7 @@ TEST(AssistantTurnRunnerTest, ARefusedConfirmSaysWhy) {
         const TurnReply reply = bench.Answer(asked.card->actionId, true);
         EXPECT_EQ(reply.cardStatus, "failed");
         EXPECT_EQ(reply.cardMessage, "It closed.");
-        EXPECT_EQ(bench.Uses("thing_change"), "2 1");
+        EXPECT_EQ(bench.Uses("thing_change"), "1 1");
     });
 }
 
@@ -424,6 +430,7 @@ TEST(AssistantTurnRunnerTest, AConfirmToolWithNothingToConfirmAnswersAtOnce) {
         const TurnReply reply = bench.Say("Change nothing");
         EXPECT_FALSE(reply.card);
         EXPECT_THAT(bench.LastContent(), HasSubstr("already"));
+        EXPECT_EQ(bench.Uses("thing_change"), "1 0") << "no Confirm will come to count it";
     });
 }
 
