@@ -61,7 +61,9 @@ public:
 
     // Logs in to every distinct (serverUrl, email, password) target used by a
     // registered job, caching one authenticated ApiClient per target. Returns
-    // false if ANY target's login fails — callers (Scheduler::Initialize)
+    // false if ANY target's login fails, whether the server refused it or
+    // couldn't be reached (the HTTP client's exception is logged, not passed
+    // on), after trying every target — callers (Scheduler::Initialize)
     // should treat that as fatal so the process exits non-zero and gets
     // retried. Idempotent: a target already cached is not re-logged-in.
     bool AuthenticateTargets();

@@ -3,6 +3,7 @@
 #include <algorithm>
 #include <atomic>
 #include <chrono>
+#include <stdexcept>
 #include <string>
 #include <utility>
 #include <vector>
@@ -196,6 +197,30 @@ TEST(JobSchedulerTest, AuthenticateTargetsReturnsFalseIfAnyLoginFails) {
     EXPECT_FALSE(scheduler.AuthenticateTargets());
     // Both targets were attempted.
     EXPECT_EQ(httpClient->GetRequestCount(), 2u);
+}
+
+// The HTTP client throws when a server can't be reached. That is a failed
+// login too: it doesn't escape, and the targets after it still get theirs.
+TEST(JobSchedulerTest, AuthenticateTargetsReturnsFalseIfAServerCannotBeReached) {
+    auto httpClient = Http::Test::MakeTestHttpClient();
+    httpClient->SetResponseHandler([](const Http::HttpRequest& req) {
+        if (req.url.find("a.example") != std::string::npos) {
+            throw std::runtime_error("CURL error: connection refused");
+        }
+        Http::HttpResponse resp;
+        resp.statusCode = 200;
+        resp.headers["Set-Cookie"] = "session_token=tok";
+        return resp;
+    });
+
+    JobScheduler scheduler(httpClient);
+    scheduler.RegisterJob(MakeJob("a1", "/api/admin/run_billing", 60, "https://a.example"));
+    scheduler.RegisterJob(MakeJob("b1", "/api/admin/run_billing", 60, "https://b.example"));
+
+    EXPECT_FALSE(scheduler.AuthenticateTargets());
+    auto clientB = scheduler.GetClientForTarget("https://b.example", kEmail, kPassword);
+    ASSERT_NE(clientB, nullptr);
+    EXPECT_TRUE(clientB->HasCookie("session_token"));
 }
 
 // After AuthenticateTargets, RunJobOnce reuses the logged-in client and sends
