@@ -137,7 +137,7 @@ private:
     };
     struct ToolsRun {
         std::vector<ToolResultText> results;
-        std::vector<std::pair<std::string, bool>> used;  // name, and whether refused
+        std::vector<std::pair<std::string, bool>> used;  // name, and whether refused; not the card's
         const Claude::ToolCall* cardCall = nullptr;
         Json::Value card;
         bool onlyActed = false;  // every call did something in the browser
