@@ -2,6 +2,7 @@
 
 #include <iostream>
 #include <sstream>
+#include <stdexcept>
 #include <streambuf>
 #include <string>
 
@@ -583,6 +584,131 @@ TEST(ApiClientTest, ReloginReplacesBothCookies) {
     EXPECT_EQ(retried.headers.at("Cookie"), "csrft=newtoken; session_token=new");
     EXPECT_EQ(retried.headers.at("X-CSRF-Token"), "newtoken");
     EXPECT_EQ(client.GetCookieCount(), 2u);
+}
+
+// --- Recovering from a failed sign-in ---
+//
+// A failed sign-in leaves no cookies, and CsrfGuard answers a POST without the
+// csrft cookie with 403, not 401. The client signed in again only on a 401, so
+// one failed sign-in stopped every scheduled job until a restart.
+
+// A server with one site: refuses a POST without the current csrft pair (403)
+// before it looks at the session (401), as CsrfGuard does.
+struct OneSiteServer {
+    int loginStatus = 200;
+    int logins = 0;
+    std::string session;  // the live session's number; "" when there is none
+
+    Http::HttpResponse Answer(const Http::HttpRequest& request) {
+        Http::HttpResponse response;
+        if (request.url == "http://localhost:80/api/login") {
+            ++logins;
+            if (loginStatus == 200) {
+                session = std::to_string(logins);
+                return TwoCookieLoginResponse(session, "token" + session);
+            }
+            response.statusCode = loginStatus;
+            return response;
+        }
+        auto cookie = request.headers.find("Cookie");
+        auto csrf = request.headers.find("X-CSRF-Token");
+        if (cookie == request.headers.end() || csrf == request.headers.end() ||
+            cookie->second.find("csrft=" + csrf->second) == std::string::npos) {
+            response.statusCode = 403;
+            return response;
+        }
+        const bool signedIn = !session.empty() &&
+            cookie->second.find("session_token=" + session) != std::string::npos;
+        response.statusCode = signedIn ? 200 : 401;
+        return response;
+    }
+};
+
+TEST(ApiClientTest, SignsInAgainOnTheCallAfterAFailedRelogin) {
+    OneSiteServer server;
+    auto httpClient = Http::Test::MakeTestHttpClient();
+    httpClient->SetResponseHandler(
+        [&server](const Http::HttpRequest& request) { return server.Answer(request); });
+
+    ApiClient client(httpClient, "http://localhost:80");
+    ASSERT_TRUE(client.Login("scheduler@knottyyoga.local", "secret"));
+
+    // The session ends, and the one new sign-in fails.
+    server.session.clear();
+    server.loginStatus = 503;
+    EXPECT_EQ(client.CallEndpoint("POST", "/api/admin/run_billing").statusCode, 401);
+    EXPECT_EQ(server.logins, 2);
+
+    // The server is well again: the next call signs in and gets through.
+    server.loginStatus = 200;
+    EXPECT_EQ(client.CallEndpoint("POST", "/api/admin/run_billing").statusCode, 200);
+    EXPECT_EQ(server.logins, 3);
+
+    // And the one after uses that session.
+    EXPECT_EQ(client.CallEndpoint("POST", "/api/admin/run_billing").statusCode, 200);
+    EXPECT_EQ(server.logins, 3);
+}
+
+// The HTTP client throws when the server can't be reached at all.
+TEST(ApiClientTest, SignsInAgainAfterAReloginThatThrew) {
+    auto httpClient = Http::Test::MakeTestHttpClient();
+    httpClient->QueueResponse(TwoCookieLoginResponse("old", "oldtoken"));
+    httpClient->QueueResponse(401, "");
+    httpClient->QueueError("connection refused");
+    httpClient->QueueResponse(TwoCookieLoginResponse("new", "newtoken"));
+    httpClient->QueueResponse(200, "");
+
+    ApiClient client(httpClient, "http://localhost:80");
+    ASSERT_TRUE(client.Login("u@example.com", "p"));
+    EXPECT_THROW(client.CallEndpoint("POST", "/api/admin/run_billing"),
+                 std::runtime_error);
+
+    EXPECT_EQ(client.CallEndpoint("POST", "/api/admin/run_billing").statusCode, 200);
+    ASSERT_EQ(httpClient->GetRequestCount(), 5u);
+    EXPECT_EQ(httpClient->GetRequests()[3].url, "http://localhost:80/api/login");
+    EXPECT_EQ(httpClient->GetRequests()[4].headers.at("Cookie"),
+              "csrft=newtoken; session_token=new");
+    EXPECT_EQ(httpClient->GetRequests()[4].headers.at("X-CSRF-Token"), "newtoken");
+}
+
+// While sign-in keeps failing, each call tries it once, doesn't send the
+// request, and returns the sign-in's own answer rather than CsrfGuard's 403.
+TEST(ApiClientTest, ReturnsTheSignInsAnswerWhileSignInFails) {
+    auto httpClient = Http::Test::MakeTestHttpClient();
+    httpClient->QueueResponse(503, "");
+    httpClient->QueueResponse(429, "too many attempts");
+    httpClient->QueueResponse(503, "");
+
+    ApiClient client(httpClient, "http://localhost:80",
+        {{"X-Honuware-Site", "tenant-a"}});
+    ASSERT_FALSE(client.Login("scheduler@knottyyoga.local", "secret"));
+
+    Http::HttpResponse refused = client.CallEndpoint("POST", "/api/admin/run_billing");
+    EXPECT_EQ(refused.statusCode, 429);
+    EXPECT_EQ(refused.body, "too many attempts");
+    EXPECT_EQ(client.CallEndpoint("POST", "/api/admin/run_billing").statusCode, 503);
+
+    ASSERT_EQ(httpClient->GetRequestCount(), 3u);
+    for (const auto& request : httpClient->GetRequests()) {
+        EXPECT_EQ(request.url, "http://localhost:80/api/login");
+        EXPECT_EQ(request.headers.at("X-Honuware-Site"), "tenant-a");
+        Json::Value body = Json::Value::FromText(request.body);
+        EXPECT_EQ(body["email"].Get<std::string>(), "scheduler@knottyyoga.local");
+        EXPECT_EQ(body["password"].Get<std::string>(), "secret");
+    }
+}
+
+TEST(ApiClientTest, ACallSignsInAtMostOnce) {
+    auto httpClient = Http::Test::MakeTestHttpClient();
+    httpClient->QueueResponse(503, "");
+    httpClient->QueueResponse(TwoCookieLoginResponse("new", "newtoken"));
+    httpClient->QueueResponse(401, "");
+
+    ApiClient client(httpClient, "http://localhost:80");
+    ASSERT_FALSE(client.Login("u@example.com", "p"));
+
+    EXPECT_EQ(client.CallEndpoint("POST", "/api/admin/run_billing").statusCode, 401);
+    EXPECT_EQ(httpClient->GetRequestCount(), 3u);
 }
 
 // --- Phase 11 logging ---

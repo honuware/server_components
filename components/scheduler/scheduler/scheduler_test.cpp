@@ -2,6 +2,8 @@
 
 #include <atomic>
 #include <chrono>
+#include <functional>
+#include <map>
 #include <memory>
 #include <stdexcept>
 #include <string>
@@ -375,6 +377,63 @@ TEST(SchedulerTest, RefreshKeepsCurrentJobsWhenProviderThrows) {
     // not tear the scheduler down; it keeps serving the current tenants.
     EXPECT_FALSE(scheduler.Refresh());  // call 2 throws → caught
     EXPECT_EQ(scheduler.GetJobScheduler().GetJobs().size(), 1u);
+}
+
+// Sign-in fails for every site during a refresh, then the server is well again.
+// The refresh must still arm the timers, and every site's job sign in and run.
+void ExpectJobsRunAfterSignInFailsDuringRefresh(
+    const std::function<Http::HttpResponse()>& failSignIn) {
+    bool signInFails = false;
+    std::map<std::string, int> jobRunsBySite;
+    auto httpClient = Http::Test::MakeTestHttpClient();
+    httpClient->SetResponseHandler([&](const Http::HttpRequest& request) {
+        const bool isSignIn = request.url.find("/api/login") != std::string::npos;
+        if (isSignIn && signInFails) return failSignIn();
+        if (!isSignIn) ++jobRunsBySite[request.headers.at("X-Honuware-Site")];
+        Http::HttpResponse response;
+        response.statusCode = 200;
+        response.headers["Set-Cookie"] = "session_token=tok";
+        return response;
+    });
+
+    std::vector<std::string> sites = {"tenant-a"};
+    JobListProvider provider = [&sites]() {
+        std::vector<ScheduledJob> jobs = JobsForTenants(sites);
+        for (size_t i = 0; i < jobs.size(); ++i) {
+            jobs[i].name += "_" + sites[i];
+            jobs[i].intervalSeconds = 1;
+        }
+        return jobs;
+    };
+    Scheduler scheduler(provider, std::chrono::seconds(0), httpClient);
+    ASSERT_TRUE(scheduler.Initialize());
+
+    sites.push_back("tenant-b");
+    signInFails = true;
+    bool reloaded = false;
+    EXPECT_NO_THROW(reloaded = scheduler.Refresh());
+    EXPECT_TRUE(reloaded);
+
+    signInFails = false;
+    scheduler.RunFor(std::chrono::milliseconds(1500));
+    EXPECT_GE(jobRunsBySite["tenant-a"], 1);
+    EXPECT_GE(jobRunsBySite["tenant-b"], 1);
+}
+
+TEST(SchedulerTest, RefreshKeepsJobsRunningWhenSignInIsRefused) {
+    ExpectJobsRunAfterSignInFailsDuringRefresh([]() {
+        Http::HttpResponse response;
+        response.statusCode = 503;
+        return response;
+    });
+}
+
+// The HTTP client throws when the server can't be reached. Out of the refresh
+// timer's handler, that exception would end the event loop.
+TEST(SchedulerTest, RefreshKeepsJobsRunningWhenTheServerCannotBeReached) {
+    ExpectJobsRunAfterSignInFailsDuringRefresh([]() -> Http::HttpResponse {
+        throw std::runtime_error("CURL error: connection refused");
+    });
 }
 
 }  // namespace

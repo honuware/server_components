@@ -21,6 +21,10 @@ namespace Scheduler {
 //     accepts it.
 //   - On 401, CallEndpoint() clears the cookies, re-invokes Login() with the
 //     cached credentials, and retries the original request once.
+//   - When the last sign-in failed there are no cookies, and CallEndpoint()
+//     signs in before it asks. It can't wait for a 401: CsrfGuard answers a
+//     POST that has no csrft cookie with 403, before anything looks at the
+//     session, so one failed sign-in used to stop every job until a restart.
 //
 // Cookie parsing here is intentionally minimal (single origin, no full RFC
 // 6265): we extract name=value before the first ';' from each Set-Cookie
@@ -48,7 +52,9 @@ public:
     // headers from the response, stores name=value pairs internally, and
     // caches the credentials for use in CallEndpoint's 401-retry path. The
     // client's loginHeaders (see the constructor) are attached to the request.
-    // Returns true on a 200 response, false otherwise.
+    // Returns true on a 200 response, false otherwise. After a failure (or an
+    // exception from the HTTP client) the client has no cookies but keeps the
+    // credentials, so the next CallEndpoint signs in again.
     bool Login(std::string_view email, std::string_view password);
 
     // Performs an authenticated HTTP call to baseUrl + path. Attaches a
@@ -57,6 +63,11 @@ public:
     // and credentials have been cached, clears the cookies, calls Login()
     // again, and retries the original request once. The retried response
     // is returned regardless of status — the caller decides what to do.
+    //
+    // With credentials but no cookies (the last sign-in failed), it signs in
+    // first. If that fails too, the request isn't sent and the sign-in's own
+    // response is returned; the next call tries again. A call signs in at most
+    // once, so a 401 straight after signing in is returned as it is.
     //
     // method:       "GET", "POST", "PUT", "DELETE", "PATCH"
     // path:         path beginning with "/", e.g. "/api/admin/run_billing"
@@ -80,6 +91,13 @@ private:
     // Builds an absolute URL by joining baseUrl_ and the supplied path,
     // trimming any redundant slash between them.
     std::string BuildUrl(std::string_view path) const;
+
+    // Whether Login() has been called, so there is something to sign in with.
+    bool HasCredentials() const { return !email_.empty() && !password_.empty(); }
+
+    // Login()'s work, returning the server's response: 200 when signed in.
+    Http::HttpResponse SignIn(
+        std::string_view emailView, std::string_view passwordView);
 
     // Parses a Set-Cookie header value (name=value plus optional attributes)
     // and stores name → value. Anything after the first ';' is discarded.

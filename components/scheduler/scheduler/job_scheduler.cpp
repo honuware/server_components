@@ -1,6 +1,7 @@
 #include "job_scheduler.h"
 
 #include <chrono>
+#include <exception>
 #include <set>
 #include <stdexcept>
 #include <utility>
@@ -94,10 +95,22 @@ bool JobScheduler::AuthenticateTargets() {
             job.headers);
         if (!attempted.insert(key).second) continue;  // already handled this target
         ApiClientPtr client = EnsureClient(job);
-        if (!client->Login(job.serviceAccountEmail, job.serviceAccountPassword)) {
+        // The HTTP client throws when the server can't be reached. That is a
+        // failed sign-in like any other: let out of here during a refresh, it
+        // would end the event loop and stop every target's jobs.
+        bool signedIn = false;
+        std::string error;
+        try {
+            signedIn = client->Login(
+                job.serviceAccountEmail, job.serviceAccountPassword);
+        } catch (const std::exception& e) {
+            error = std::string(" error=\"") + e.what() + "\"";
+        }
+        if (!signedIn) {
             LogError() << "[scheduler] event=authenticate_failed"
                        << " server_url=" << job.serverUrl
-                       << " email=" << job.serviceAccountEmail << "\n";
+                       << " email=" << job.serviceAccountEmail
+                       << error << "\n";
             allOk = false;
         }
     }
