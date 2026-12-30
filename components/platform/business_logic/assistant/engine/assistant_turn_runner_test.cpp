@@ -1245,6 +1245,40 @@ TEST(TurnWordsTest, OnlyTheLastPartWrittenAgainIsShownOnce) {
     });
 }
 
+TEST(TurnWordsTest, AnEmptyReplyAfterALookupGetsASecondTryWhateverWasSaidBefore) {
+    WithBench("WordsLookupSince", [](TurnBench& bench) {
+        const LogCapture log;
+        const std::string before = "Let me open Caleb's page.";
+        bench.claude->QueueResponse(RefusedPage("t1", before));
+        bench.claude->QueueToolUse("t2", "things_find", R"({"text":"a"})");
+        bench.claude->QueueResponse(kEmptyReply);
+        bench.claude->QueueText("He has openings on Thursday.");
+        EXPECT_EQ(bench.Say("Can you show me Caleb's availability?").text,
+            before + "\n\nHe has openings on Thursday.");
+        EXPECT_EQ(bench.LastRequest().toolChoice, Claude::ToolChoice::None);
+        EXPECT_THAT(bench.LastContent(), HasSubstr("only what you wrote before your last tool calls"));
+        EXPECT_EQ(log.Count("event=no_words"), 0);
+
+        // Empty twice: the person hears that it went wrong, and the log counts it.
+        bench.claude->QueueResponse(RefusedPage("t3", before));
+        bench.claude->QueueToolUse("t4", "things_find", R"({"text":"a"})");
+        bench.claude->QueueResponse(kEmptyReply);
+        bench.claude->QueueResponse(kEmptyReply);
+        const TurnReply nothing = bench.Say("And now?");
+        EXPECT_THAT(nothing.text, StartsWith(before + "\n\nSomething went wrong"));
+        EXPECT_EQ(log.Count("event=no_words"), 1);
+
+        // Words after the lookup are its answer: nothing more to ask for.
+        const size_t sent = bench.claude->GetRequests().size();
+        bench.claude->QueueResponse(RefusedPage("t5", before));
+        bench.claude->QueueToolUse("t6", "things_find", R"({"text":"a"})");
+        bench.claude->QueueResponse(RefusedPage("t7", "Thursday is open."));
+        bench.claude->QueueResponse(kEmptyReply);
+        EXPECT_EQ(bench.Say("Which day?").text, before + "\n\nThursday is open.");
+        EXPECT_EQ(bench.claude->GetRequests().size(), sent + 4);
+    });
+}
+
 TEST(TurnWordsTest, WordsWrittenAgainAreOneMessageWhenTheChatIsLoadedAgain) {
     WithBench("WordsStoredOnce", [](TurnBench& bench) {
         const std::string words = "Yes, Caleb has openings.";

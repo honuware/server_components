@@ -44,6 +44,10 @@ constexpr const char* kDone = "Done.";
 // For a model that looked things up or acted, then stopped without a word.
 constexpr const char* kSayIt =
     "The person has read nothing from you yet. Answer their message now, in words, from what the tools told you.";
+// The same for one that wrote beside a page, then looked something up.
+constexpr const char* kSayTheRest =
+    "The person has read only what you wrote before your last tool calls. Answer their message now, in "
+    "words, from what the tools told you since.";
 // Between the site's own message and a note asking for words: the API takes one
 // system message in a place, and no user message straight after it.
 constexpr const char* kWroteNothing = "(No answer was written.)";
@@ -521,17 +525,18 @@ void TurnRunner::EndWith(Turn& turn, const std::string& text, const Claude::Resp
 
 void TurnRunner::AskForWords(Turn& turn, const Claude::Response& response) {
     const Claude::Role last = turn.messages.back().role;
+    const std::string ask = turn.said.empty() ? kSayIt : kSayTheRest;
     parts_.transactions->RunInTransaction([&](Transaction& transaction) {
         if (last == Claude::Role::User) {
             // After tools' results.
-            Add(transaction, turn, DbSchema::kAssistantMessagesRoleSystem, TextContent({kSayIt}), "");
+            Add(transaction, turn, DbSchema::kAssistantMessagesRoleSystem, TextContent({ask}), "");
         } else {
             if (last == Claude::Role::System) {
                 Add(transaction, turn, DbSchema::kAssistantMessagesRoleAssistant,
                     TextContent({kWroteNothing}), "", &response);
             }
             Add(transaction, turn, DbSchema::kAssistantMessagesRoleUser,
-                UserContent({}, std::string(kFromTheWebsite) + kSayIt), "");
+                UserContent({}, kFromTheWebsite + ask), "");
         }
         RecordCall(transaction, turn, response, Claude::CostMicros(response.usage, parts_.prices));
         LoadConversation(transaction, turn);
@@ -615,7 +620,7 @@ void TurnRunner::Loop(Turn& turn) {
             break;
         default:
             const bool blank = IsBlank(response.text);
-            if (blank && turn.said.empty()) {
+            if (blank && (turn.said.empty() || turn.lookedUpSince)) {
                 if (!askedForWords) {
                     askedForWords = true;
                     AskForWords(turn, response);
@@ -685,6 +690,9 @@ void TurnRunner::Loop(Turn& turn) {
                 if (saidWhileActing) {
                     turn.said = Joined(turn.said, response.text);
                     turn.saidMessageId = messageId;
+                    turn.lookedUpSince = false;
+                } else if (!run.onlyActed) {
+                    turn.lookedUpSince = true;
                 }
                 LoadConversation(transaction, turn);
             }

@@ -142,6 +142,9 @@ private:
         // refused. Words beside a lookup aren't the answer.
         std::string said;
         int64_t saidMessageId = 0;
+        // A lookup, or anything else that isn't only acting, came after `said`, so
+        // what it found hasn't been answered yet.
+        bool lookedUpSince = false;
         std::string studioName;
         std::string timeZone;
         AssistantSettings settings;
