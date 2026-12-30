@@ -1,5 +1,6 @@
 #include "framework_migrations.h"
 
+#include <algorithm>
 #include <set>
 #include <string>
 #include <string_view>
@@ -28,6 +29,7 @@
 #include "sql_util/database_access/database_metadata.h"
 #include "sql_util/database_access/db_and_table_operations.h"
 #include "sql_util/schema/database_info.h"
+#include "util/secrets/secret_keys.h"
 #include "util/secrets/secret_values.h"
 
 namespace Migration {
@@ -447,6 +449,33 @@ std::vector<Migration> BuildFrameworkMigrations() {
                     "ALTER TABLE " + conversations + " ADD CONSTRAINT " + check
                     + " CHECK ((" + person + " IS NULL) <> (" + visitor + " IS NULL))");
                 DbSchema::CreateAssistantVisitorIndexes(transaction);
+            },
+        },
+        // Helpdesk useful 3a: how a conversation went wrong, and the house rules'
+        // row. A new database gets both when it's built (as does one that 0012
+        // has just given the assistant's tables); this brings them to one
+        // installed before. The table is skipped when present, and house rules
+        // already saved are kept.
+        Migration{
+            NamespacedMigrationId(kFrameworkMigrationNamespace,
+                                  "0014_assistant_conversation_troubles"),
+            [](Transaction& transaction) {
+                const auto present = DbMeta::ListTables(transaction);
+                if (std::find(present.begin(), present.end(),
+                              DbSchema::kAssistantConversationTroublesTable) == present.end()) {
+                    DbSchema::DatabaseInfo databaseInfo("");
+                    DbSchema::MakeFrameworkTables(databaseInfo);
+                    DbOps::CreateTable(transaction, databaseInfo,
+                                       DbSchema::kAssistantConversationTroublesTable);
+                }
+                const std::string secrets(DbSchema::kConfigSecretsTable);
+                const std::string name(DbSchema::kConfigSecretsName);
+                transaction.RunSqlStatement(
+                    "INSERT INTO " + secrets + " (" + name + ", "
+                        + std::string(DbSchema::kConfigSecretsValue)
+                        + ") SELECT $1::varchar, '' WHERE NOT EXISTS (SELECT 1 FROM " + secrets
+                        + " WHERE " + name + " = $1)",
+                    std::string(Secrets::kAssistantHouseRules));
             },
         },
     };

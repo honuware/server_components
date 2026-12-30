@@ -33,6 +33,7 @@
 #include "sql_util/table_helpers/person_merges.h"
 #include "sql_util/schema/database_info.h"
 #include "sql_util/table_helpers/admin_column_data_info.h"
+#include "sql_util/table_helpers/assistant_conversation_troubles.h"
 #include "sql_util/table_helpers/assistant_conversations.h"
 #include "sql_util/table_helpers/assistant_messages.h"
 #include "sql_util/table_helpers/assistant_visitors.h"
@@ -651,7 +652,7 @@ TEST(FrameworkMigrationsTest, AssistantMigrationCreatesTheTablesAndSeedsTheSetti
         EXPECT_NO_THROW(assistant->apply(transaction));
         EXPECT_EQ(messages.GetMessages(transaction, conversation).size(), 1u);
         EXPECT_EQ(transaction.RunSqlStatementReturningOneValue(
-                      "SELECT count(*) FROM config_secrets"), "25");
+                      "SELECT count(*) FROM config_secrets"), "26");
 
         people.DeletePerson(transaction, person);
         EXPECT_TRUE(messages.GetMessages(transaction, conversation).empty());
@@ -733,6 +734,50 @@ TEST(FrameworkMigrationsTest, AssistantVisitorsMigrationLetsAConversationHaveAVi
         EXPECT_THROW(transaction.RunSqlStatement(
                          "UPDATE assistant_conversations SET visitor_id = NULL"), std::exception)
             << "a conversation is always somebody's";
+    });
+}
+
+// Helpdesk useful 3a: a database made before it gets the table and the house
+// rules' row, keeps what it had, and the next deploy's run changes nothing.
+TEST(FrameworkMigrationsTest, AssistantConversationTroublesMigrationAddsTheTableAndTheSetting) {
+    TestDatabaseUtil testDb;
+    testDb.RunInTransaction("AssistantTroublesMigration", [&](Transaction& transaction) {
+        // As it was before.
+        DbOps::DropTable(transaction, DbSchema::kAssistantConversationTroublesTable);
+        transaction.RunSqlStatement("DELETE FROM config_secrets");
+        Secrets::SecretsHelperPtr secrets = Secrets::MakeSecretsHelper(testDb.GetDatabaseHelper());
+        secrets->AddSecret(transaction, Secrets::kAssistantStudioNotes, "Park behind the building.");
+        const int64_t person = testDb.AddPerson(transaction, "asks@example.com", "A", "B", "hash");
+        TableHelpers::AssistantConversations conversations(testDb.GetDatabaseHelper());
+        const int64_t before = conversations.AddConversation(
+            transaction, person, DbSchema::kAssistantTierMember, "t", "s");
+
+        const std::vector<Migration> migrations = BuildFrameworkMigrations();
+        const Migration* troubles = nullptr;
+        for (const Migration& migration : migrations) {
+            if (migration.id == NamespacedMigrationId(
+                    kFrameworkMigrationNamespace, "0014_assistant_conversation_troubles")) {
+                troubles = &migration;
+            }
+        }
+        ASSERT_NE(troubles, nullptr) << "the migration is missing from the chain";
+        troubles->apply(transaction);
+
+        TableHelpers::AssistantConversationTroubles helper;
+        helper.AddTrouble(transaction, before, DbSchema::kAssistantTroubleNoWords);
+        const std::string rows = "SELECT string_agg(name || '=' || value, ',' ORDER BY name) FROM config_secrets";
+        EXPECT_EQ(transaction.RunSqlStatementReturningOneValue(rows),
+            "assistant_house_rules=,assistant_studio_notes=Park behind the building.");
+
+        secrets->AddSecret(transaction, Secrets::kAssistantHouseRules, "Workshops are in Main Gym.");
+        EXPECT_NO_THROW(troubles->apply(transaction)) << "the next deploy runs it again";
+        EXPECT_EQ(helper.GetTroubles(transaction, before), std::vector<std::string>{"no_words"});
+        EXPECT_EQ(transaction.RunSqlStatementReturningOneValue(rows),
+            "assistant_house_rules=Workshops are in Main Gym.,"
+            "assistant_studio_notes=Park behind the building.");
+
+        transaction.RunSqlStatement("DELETE FROM assistant_conversations");
+        EXPECT_TRUE(helper.GetTroubles(transaction, before).empty()) << "it goes with the conversation";
     });
 }
 

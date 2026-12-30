@@ -269,6 +269,9 @@ inline constexpr std::string_view kAssistantRetentionDays = "assistant_retention
 inline constexpr std::string_view kAssistantDisplayName = "assistant_display_name";
 // What the studio wants it to know: parking, what to bring, who to ask.
 inline constexpr std::string_view kAssistantStudioNotes = "assistant_studio_notes";
+// How the studio does things, for staff and admins only. The notes above may be
+// repeated to anyone; never put this in a member's or a visitor's prompt.
+inline constexpr std::string_view kAssistantHouseRules = "assistant_house_rules";
 // Whether admins may read a conversation someone gave a thumbs-down.
 inline constexpr std::string_view kAssistantShareFlagged = "assistant_share_flagged";
 //

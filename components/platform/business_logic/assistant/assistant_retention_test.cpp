@@ -7,6 +7,7 @@
 #include "business_logic/person_merge/person_merge_helper.h"
 #include "db_schema/assistant_tables.h"
 #include "sql_util/table_helpers/assistant_actions.h"
+#include "sql_util/table_helpers/assistant_conversation_troubles.h"
 #include "sql_util/table_helpers/assistant_conversations.h"
 #include "sql_util/table_helpers/assistant_messages.h"
 #include "sql_util/table_helpers/assistant_notice_acknowledgements.h"
@@ -232,6 +233,28 @@ TEST(AssistantRetentionTest, MergingTwoPeopleDeletesTheDuplicatesConversations) 
         // see all of them.
         EXPECT_EQ(daily.GetCounts(transaction, kept, 100, 0).day, 2);
         EXPECT_EQ(daily.GetCounts(transaction, kept, 200, 0).month, 3);
+    });
+}
+
+TEST(AssistantRetentionTest, HowAConversationWentWrongIsKeptAsLongAsItIs) {
+    TestDatabaseUtil testDb;
+    testDb.RunInTransaction("RetentionTroubles", [&](Transaction& transaction) {
+        DatabaseHelper db = testDb.GetDatabaseHelper();
+        auto secrets = Secrets::Test::MakeTestSecretsHelper();
+        secrets->AddSecret(transaction, Secrets::kAssistantRetentionDays, "9");
+        const int64_t person = testDb.AddPerson(transaction, "a@example.com", "A", "A", "h");
+        const int64_t nowUs = NowUs(transaction);
+        const int64_t old = AddConversation(transaction, db, person, "t", nowUs - 10 * kDayUs);
+        const int64_t recent = AddConversation(transaction, db, person, "t", nowUs - 8 * kDayUs);
+        TableHelpers::AssistantConversationTroubles troubles;
+        troubles.AddTrouble(transaction, old, DbSchema::kAssistantTroubleNoWords);
+        troubles.AddTrouble(transaction, recent, DbSchema::kAssistantTroubleNoWords);
+
+        RunAssistantRetention(transaction, db, *secrets);
+
+        EXPECT_TRUE(troubles.GetTroubles(transaction, old).empty());
+        EXPECT_EQ(troubles.GetTroubles(transaction, recent).size(), 1u);
+        EXPECT_EQ(CountRows(transaction, DbSchema::kAssistantConversationTroublesTable), 1);
     });
 }
 

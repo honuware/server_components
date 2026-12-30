@@ -134,6 +134,7 @@ const std::vector<std::string_view>& FrameworkTableCreationOrder() {
         DbSchema::kAssistantPromptSnapshotsTable,
         DbSchema::kAssistantMessagesTable,
         DbSchema::kAssistantActionsTable,
+        DbSchema::kAssistantConversationTroublesTable,
         DbSchema::kAssistantUsageMonthlyTable,
         DbSchema::kAssistantToolUsageMonthlyTable,
         DbSchema::kAssistantPersonUsageDailyTable,

@@ -51,6 +51,7 @@ const std::vector<Rule>& Rules() {
             { Secrets::kAssistantRetentionDays, Kind::Number, 1, 365 },
             { Secrets::kAssistantDisplayName, Kind::Text, 1, 40 },
             { Secrets::kAssistantStudioNotes, Kind::Text, 0, 2'000 },
+            { Secrets::kAssistantHouseRules, Kind::Text, 0, 4'000 },
             { Secrets::kAssistantShareFlagged, Kind::Switch },
         };
         for (const TierKeys& keys : kTierKeys) {
@@ -234,6 +235,7 @@ AssistantSettings LoadAssistantSettings(
     settings.retentionDays = number(Secrets::kAssistantRetentionDays).value();
     settings.displayName = text(Secrets::kAssistantDisplayName);
     settings.studioNotes = text(Secrets::kAssistantStudioNotes);
+    settings.houseRules = text(Secrets::kAssistantHouseRules);
     settings.shareFlagged = isOn(Secrets::kAssistantShareFlagged);
     settings.userProfileId = text(Secrets::kAssistantUserProfileId);
     settings.allowance = AllowanceFrom(values);

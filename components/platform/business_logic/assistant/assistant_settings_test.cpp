@@ -62,7 +62,7 @@ TEST(AssistantSettingsTest, EveryDefaultPassesItsOwnCheck) {
         EXPECT_NE(studio, platform) << key << " is one or the other's";
         ++(studio ? studios : platforms);
     });
-    EXPECT_EQ(studios, 21);
+    EXPECT_EQ(studios, 22);
     EXPECT_EQ(platforms, 4);
 }
 
@@ -278,6 +278,46 @@ TEST(AssistantSettingsTest, AStoredEmptyValueIsNoLimitWhereItMayBeAndLoggedWhere
         EXPECT_THAT(log, HasSubstr("assistant_display_name"));
         EXPECT_THAT(log, Not(HasSubstr("assistant_monthly_messages_member")));
         EXPECT_THAT(log, Not(HasSubstr("assistant_group_monthly_messages_visitor")));
+    });
+}
+
+TEST(HouseRulesSettingTest, ItIsEmptyUntilTheStudioWritesSomeAndApartFromTheNotes) {
+    TestDatabaseUtil testDb;
+    testDb.RunInTransaction("HouseRulesStored", [&](Transaction& transaction) {
+        auto secrets = Secrets::Test::MakeTestSecretsHelper();
+        EXPECT_EQ(LoadAssistantSettings(transaction, *secrets).houseRules, "");
+
+        secrets->AddSecret(transaction, Secrets::kAssistantHouseRules, "Workshops are in Main Gym.");
+        const AssistantSettings settings = LoadAssistantSettings(transaction, *secrets);
+        EXPECT_EQ(settings.houseRules, "Workshops are in Main Gym.");
+        EXPECT_EQ(settings.studioNotes, "") << "the notes may be repeated to anyone";
+    });
+}
+
+TEST(HouseRulesSettingTest, UpToFourThousandCharactersAreTaken) {
+    const auto problem = [](const std::string& value) {
+        return AssistantSettingProblem(Secrets::kAssistantHouseRules, value);
+    };
+    EXPECT_EQ(problem(""), "");
+    EXPECT_EQ(problem(std::string(4000, 'n')), "");
+    EXPECT_EQ(problem(std::string(4001, 'n')), "Can't be longer than 4,000 characters");
+    std::string accented;
+    for (int i = 0; i < 4000; ++i) accented += "\xC3\xA9";
+    EXPECT_EQ(problem(accented), "") << "characters, not bytes";
+}
+
+// Through the database, as a settings page saves it, with no row to begin with.
+TEST(HouseRulesSettingTest, AStudioThatHasNoRowForItCanSaveIt) {
+    TestDatabaseUtil testDb;
+    testDb.RunInTransaction("HouseRulesNoRow", [&](Transaction& transaction) {
+        transaction.RunSqlStatement("DELETE FROM config_secrets");
+        const Secrets::SecretsHelperPtr secrets = Secrets::MakeSecretsHelper(testDb.GetDatabaseHelper());
+        EXPECT_EQ(LoadAssistantSettings(transaction, *secrets).houseRules, "");
+        std::string longest;
+        for (int i = 0; i < 1000; ++i) longest += "\xC3\xA9'\n;";
+        ASSERT_EQ(AssistantSettingProblem(Secrets::kAssistantHouseRules, longest), "");
+        secrets->AddSecret(transaction, Secrets::kAssistantHouseRules, longest);
+        EXPECT_EQ(LoadAssistantSettings(transaction, *secrets).houseRules, longest);
     });
 }
 

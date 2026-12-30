@@ -152,6 +152,24 @@ void MakeActions(DatabaseInfo& databaseInfo) {
 			kAssistantActionsStatusDone, kAssistantActionsStatusFailed }));
 }
 
+void MakeConversationTroubles(DatabaseInfo& databaseInfo) {
+	constexpr std::string_view table = kAssistantConversationTroublesTable;
+	databaseInfo.AddTable(table);
+	databaseInfo.AddColumnPrimaryKey(table, kAssistantConversationTroublesId, DB_TYPE_BIGSERIAL);
+	databaseInfo.AddColumnForeignKeyRef(
+		kAssistantConversationsTable, kAssistantConversationsId,
+		table, kAssistantConversationTroublesConversationId);
+	databaseInfo.AddColumnSimple(table, kAssistantConversationTroublesTrouble, DB_TYPE_STRING);
+	AddCreatedNow(databaseInfo, table, kAssistantConversationTroublesCreatedUs);
+	databaseInfo.AddUniqueConstraint(
+		table, kAssistantConversationTroublesConversationId, kAssistantConversationTroublesTrouble);
+	databaseInfo.AddCheckConstraint(
+		table, kAssistantConversationTroublesTroubleCheck,
+		OneOf(kAssistantConversationTroublesTrouble, {
+			kAssistantTroubleNoWords, kAssistantTroubleLostTools, kAssistantTroubleOutOfSteps,
+			kAssistantTroubleOutOfTime, kAssistantTroubleTooLong, kAssistantTroubleAskedAgain }));
+}
+
 void MakeUsageMonthly(DatabaseInfo& databaseInfo) {
 	constexpr std::string_view table = kAssistantUsageMonthlyTable;
 	databaseInfo.AddTable(table);
@@ -241,6 +259,7 @@ const std::vector<std::string_view>& AssistantTables() {
 		kAssistantPromptSnapshotsTable,
 		kAssistantMessagesTable,
 		kAssistantActionsTable,
+		kAssistantConversationTroublesTable,
 		kAssistantUsageMonthlyTable,
 		kAssistantToolUsageMonthlyTable,
 		kAssistantPersonUsageDailyTable,
@@ -256,6 +275,7 @@ void MakeAssistantTables(DatabaseInfo databaseInfo) {
 	MakePromptSnapshots(databaseInfo);
 	MakeMessages(databaseInfo);
 	MakeActions(databaseInfo);
+	MakeConversationTroubles(databaseInfo);
 	MakeUsageMonthly(databaseInfo);
 	MakeToolUsageMonthly(databaseInfo);
 	MakePersonUsageDaily(databaseInfo);
