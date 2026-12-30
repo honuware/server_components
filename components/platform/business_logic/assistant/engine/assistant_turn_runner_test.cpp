@@ -1098,6 +1098,22 @@ TEST(TurnLimitTest, NoRequestHasToolsOnceThePromptIsAtTheCeiling) {
         ASSERT_EQ(requests.size(), 3u);
         EXPECT_EQ(requests[1].toolChoice, Claude::ToolChoice::Auto);
         EXPECT_EQ(requests[2].toolChoice, Claude::ToolChoice::None);
+        // There is no room left, but it's shorter than the words that would replace it.
+        EXPECT_EQ(requests[2].messages.back().contentJson, UserContent({{"t2", R"({"found":"b"})", false}}, ""));
+    });
+}
+
+TEST(TurnLimitTest, ARefusalIsSentWholeWhateverRoomIsLeft) {
+    WithBench("LimitLongRefusal", [](TurnBench& bench) {
+        bench.page.route = "booking";
+        const std::string field(2'000, 'x');
+        bench.claude->QueueResponse(ResponseJson("[" + ToolUse("t1", "page_fill_form",
+            R"({"form":"booking_note","values":[{"field":")" + field + R"(","value":"a"}]})") + "]",
+            "tool_use", kPromptCeilingTokens - 100));
+        bench.claude->QueueText("I couldn't fill that in.");
+        EXPECT_EQ(bench.Say("Fill it in").text, "I couldn't fill that in.");
+        EXPECT_THAT(bench.LastContent(), HasSubstr("The form has no field " + field));
+        EXPECT_THAT(bench.LastContent(), Not(HasSubstr("too long to read")));
     });
 }
 
@@ -1213,6 +1229,19 @@ TEST(TurnWordsTest, WordsBesideARefusedPageAreTheAnswerOnce) {
         bench.claude->QueueResponse(RefusedPage("t4", words));
         bench.claude->QueueText("Which day?");
         EXPECT_EQ(bench.Say("Hm").text, words + "\n\nWhich day?");
+    });
+}
+
+TEST(TurnWordsTest, OnlyTheLastPartWrittenAgainIsShownOnce) {
+    WithBench("WordsLastPartAgain", [](TurnBench& bench) {
+        bench.claude->QueueResponse(RefusedPage("t1", "It opens at 9."));
+        bench.claude->QueueResponse(RefusedPage("t2", "Bring a mat."));
+        bench.claude->QueueText("Bring a mat.");
+        EXPECT_EQ(bench.Say("When?").text, "It opens at 9.\n\nBring a mat.");
+        // The end of a part isn't the part: this one is new.
+        bench.claude->QueueResponse(RefusedPage("t3", "It opens at 9."));
+        bench.claude->QueueText("at 9.");
+        EXPECT_EQ(bench.Say("When?").text, "It opens at 9.\n\nat 9.");
     });
 }
 
