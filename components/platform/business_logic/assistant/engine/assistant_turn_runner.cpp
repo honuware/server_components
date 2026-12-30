@@ -6,13 +6,16 @@
 #include <stdexcept>
 #include <utility>
 
+#include "business_logic/assistant/engine/assistant_same_question.h"
 #include "business_logic/assistant/engine/assistant_text.h"
 #include "db_schema/assistant_tables.h"
 #include "sql_util/database_access/database_crud_helpers.h"
 #include "sql_util/table_helpers/assistant_actions.h"
+#include "sql_util/table_helpers/assistant_conversation_troubles.h"
 #include "sql_util/table_helpers/assistant_conversations.h"
 #include "sql_util/table_helpers/assistant_messages.h"
 #include "sql_util/table_helpers/assistant_prompt_snapshots.h"
+#include "sql_util/table_helpers/assistant_reads.h"
 #include "util/aws/aws_signature.h"
 #include "util/claude/raw_json.h"
 #include "util/logging.h"
@@ -286,6 +289,27 @@ std::vector<ToolResultText> TurnRunner::SettleUnanswered(
     return results;
 }
 
+void TurnRunner::NoteAskedAgain(Transaction& transaction, const Turn& turn,
+    const KeyValueTableArray& rows, const std::string& text) const {
+    // A visitor's conversation begins with a message that isn't theirs, with no words to show.
+    const bool startsConversation = std::none_of(rows.begin(), rows.end(), [](const KeyValueTable& row) {
+        return Column(row, DbSchema::kAssistantMessagesRole) == DbSchema::kAssistantMessagesRoleUser
+            && !Column(row, DbSchema::kAssistantMessagesDisplayText).empty();
+    });
+    const std::string here = StringFromInt(turn.conversationId);
+    // The newest first, so it's the last answer that is noted.
+    for (const KeyValueTable& earlier : TableHelpers::AssistantReads().GetWordsSince(
+             transaction, person_.id, NowUs(transaction) - kAskedAgainWithinUs)) {
+        const std::string& conversationId = Column(earlier, DbSchema::kAssistantMessagesConversationId);
+        if ((startsConversation || conversationId == here)
+            && SameQuestion(Column(earlier, DbSchema::kAssistantMessagesDisplayText), text)) {
+            TableHelpers::AssistantConversationTroubles().AddTrouble(
+                transaction, std::stoll(conversationId), DbSchema::kAssistantTroubleAskedAgain);
+            return;
+        }
+    }
+}
+
 TurnReply TurnRunner::AnswerMessage(
     int64_t conversationId, const std::string& text, const PageContext& page) {
     Turn turn;
@@ -346,6 +370,7 @@ TurnReply TurnRunner::AnswerMessage(
                 .GetMessages(transaction, turn.conversationId);
             turn.nextPosition = rows.empty()
                 ? 0 : std::stoi(Column(rows.back(), DbSchema::kAssistantMessagesPosition)) + 1;
+            NoteAskedAgain(transaction, turn, rows, text);
             // A server that stopped mid-turn left words nobody answered. The API
             // takes no user message straight after a system one.
             if (!rows.empty()
@@ -489,6 +514,10 @@ void TurnRunner::RecordCall(Transaction& transaction, const Turn& turn,
 }
 
 void TurnRunner::Finish(Transaction& transaction, Turn& turn) {
+    for (std::string_view trouble : turn.troubles) {
+        TableHelpers::AssistantConversationTroubles().AddTrouble(
+            transaction, turn.conversationId, trouble);
+    }
     Limits(turn).FinishTurn(transaction, turn.conversationId, turn.startedUs);
 }
 
@@ -550,13 +579,27 @@ void TurnRunner::Loop(Turn& turn) {
     const std::string userId = Aws::Sha256Hex(
         "assistant-user:" + parts_.studioKey + ":" + StringFromInt(person_.id));
     bool askedForWords = false;
+    const auto outOfTime = [&] {
+        turn.troubles.push_back(DbSchema::kAssistantTroubleOutOfTime);
+        EndWith(turn, kNoTime);
+    };
     for (int call = 1;; ++call) {
-        if (parts_.steadyNow() + kShortestCall >= deadline_) return EndWith(turn, kNoTime);
+        if (parts_.steadyNow() + kShortestCall >= deadline_) return outOfTime();
 
         // The last call the caps allow is for an answer, not another tool. Only an
         // answer that came back empty gets one more, for its words.
-        const bool answerNow = call >= kMostModelCalls || toolCalls >= kMostToolCalls
-            || turn.promptTokens >= kPromptCeilingTokens || askedForWords;
+        const bool outOfSteps = call >= kMostModelCalls || toolCalls >= kMostToolCalls;
+        const bool outOfRoom = turn.promptTokens >= kPromptCeilingTokens;
+        const bool answerNow = outOfSteps || outOfRoom || askedForWords;
+        // A second try for words goes without tools whatever is left.
+        if (outOfSteps && !askedForWords) {
+            turn.troubles.push_back(DbSchema::kAssistantTroubleOutOfSteps);
+        }
+        if (outOfRoom && !askedForWords) turn.troubles.push_back(DbSchema::kAssistantTroubleLostTools);
+        const auto tooManySteps = [&](const Claude::Response& response) {
+            if (!outOfRoom) turn.troubles.push_back(DbSchema::kAssistantTroubleOutOfSteps);
+            EndWith(turn, kTooManySteps, &response);
+        };
         Claude::MessagesRequest request;
         request.toolsJson = turn.toolsJson;
         request.toolChoice = answerNow ? Claude::ToolChoice::None : Claude::ToolChoice::Auto;
@@ -573,7 +616,8 @@ void TurnRunner::Loop(Turn& turn) {
                        << " attempts=" << sent.attempts << " conversation=" << turn.conversationId << "\n";
             const bool late = sent.failure == Claude::Failure::DeadlinePassed
                 || parts_.steadyNow() + kShortestCall >= deadline_;
-            return EndWith(turn, late ? kNoTime : kUnavailable);
+            if (late) return outOfTime();
+            return EndWith(turn, kUnavailable);
         }
         const Claude::Response& response = *sent.response;
         if (response.toolSearches > 0) {
@@ -601,11 +645,12 @@ void TurnRunner::Loop(Turn& turn) {
                 &response);
         case Claude::StopReason::MaxTokens:
             // Cut short, so what came may not be fit to send back: only its words.
+            turn.troubles.push_back(DbSchema::kAssistantTroubleTooLong);
             return EndWith(turn,
                 IsBlank(response.text) ? kNoRoom : response.text + "\n\n" + kNoRoom, &response);
         case Claude::StopReason::PauseTurn:
             // Claude's own tools need another call to go on.
-            if (answerNow || response.blocks.empty()) return EndWith(turn, kTooManySteps, &response);
+            if (answerNow || response.blocks.empty()) return tooManySteps(response);
             parts_.transactions->RunInTransaction([&](Transaction& transaction) {
                 Add(transaction, turn, DbSchema::kAssistantMessagesRoleAssistant,
                     response.contentJson, shown, &response);
@@ -615,9 +660,7 @@ void TurnRunner::Loop(Turn& turn) {
             });
             continue;
         case Claude::StopReason::ToolUse:
-            if (answerNow || response.toolCalls.empty()) {
-                return EndWith(turn, kTooManySteps, &response);
-            }
+            if (answerNow || response.toolCalls.empty()) return tooManySteps(response);
             break;
         default:
             const bool blank = IsBlank(response.text);
@@ -630,6 +673,7 @@ void TurnRunner::Loop(Turn& turn) {
                 LogWarning() << "[assistant] event=no_words conversation=" << turn.conversationId
                              << " calls=" << call << " prompt_tokens=" << response.usage.PromptTokens()
                              << "\n";
+                turn.troubles.push_back(DbSchema::kAssistantTroubleNoWords);
                 const bool didSomething = !turn.reply.actions.empty()
                     || turn.reply.cardStatus == DbSchema::kAssistantActionsStatusDone;
                 return EndWith(turn, didSomething ? kDidButNoWords : kNoWords, &response);

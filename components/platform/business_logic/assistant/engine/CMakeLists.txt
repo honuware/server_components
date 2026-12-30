@@ -3,6 +3,8 @@
 target_sources(honuware_platform PRIVATE
     assistant_text.h
     assistant_text.cpp
+    assistant_same_question.h
+    assistant_same_question.cpp
     assistant_tool.h
     assistant_tool.cpp
     assistant_catalogs.h
@@ -23,6 +25,7 @@ target_sources(${HONUWARE_TESTS_TARGET} PUBLIC
     assistant_engine_test_util.h
     assistant_engine_test_util.cpp
     assistant_text_test.cpp
+    assistant_same_question_test.cpp
     assistant_tool_test.cpp
     assistant_catalogs_test.cpp
     assistant_page_tools_test.cpp

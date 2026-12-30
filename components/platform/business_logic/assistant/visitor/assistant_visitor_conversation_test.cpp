@@ -11,6 +11,7 @@
 
 #include "business_logic/assistant/engine/assistant_engine_test_util.h"
 #include "business_logic/assistant/visitor/assistant_visitor_tools.h"
+#include "sql_util/table_helpers/assistant_conversation_troubles.h"
 #include "sql_util/table_helpers/assistant_conversations.h"
 #include "sql_util/table_helpers/assistant_visitors.h"
 #include "test/src/util/database_test_helper.h"
@@ -63,8 +64,8 @@ struct Visit {
             return VisitorTurns::Prompt{"The rules.", "The facts."};
         }, asker);
     }
-    TurnReply Say(int64_t conversation) {
-        return Turns().AnswerMessage(conversation, "Hi", {}, std::chrono::steady_clock::now() + kLongestTurn);
+    TurnReply Say(int64_t conversation, const std::string& text = "Hi") {
+        return Turns().AnswerMessage(conversation, text, {}, std::chrono::steady_clock::now() + kLongestTurn);
     }
     std::string Status(int64_t conversation) {
         return TableHelpers::AssistantConversations(db).GetConversation(txn, conversation).at("status");
@@ -179,6 +180,24 @@ TEST(AssistantVisitorConversationTest, TheRunnerCantStartOneOfItsOwnForAVisitor)
         Visit visit(transaction, testDb);
         TurnRunner runner(visit.parts, VisitorAsPerson(visit.asker), {});
         EXPECT_THROW(runner.StartConversation(transaction), std::logic_error);
+    });
+}
+
+// Their conversation begins with a message of ours, which isn't their first words.
+TEST(ChatTroubleTest, AVisitorsQuestionAskedAgainInANewChatIsNotedOnTheFirst) {
+    TestDatabaseUtil testDb;
+    testDb.RunInTransaction("VisitorAskedAgain", [&](Transaction& transaction) {
+        Visit visit(transaction, testDb);
+        const TableHelpers::AssistantConversationTroubles troubles;
+        const int64_t first = visit.Turns().StartConversation(transaction);
+        visit.claude->QueueText("I can't say.");
+        visit.Say(first, "When is yoga on Saturday?");
+        EXPECT_TRUE(troubles.GetTroubles(transaction, first).empty());
+        const int64_t second = visit.Turns().StartConversation(transaction);
+        visit.claude->QueueText("At 9.");
+        visit.Say(second, "when is yoga on saturday");
+        EXPECT_EQ(troubles.GetTroubles(transaction, first), std::vector<std::string>{"asked_again"});
+        EXPECT_TRUE(troubles.GetTroubles(transaction, second).empty());
     });
 }
 
