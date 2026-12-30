@@ -6,6 +6,7 @@
 #include <iterator>
 #include <set>
 #include <string>
+#include <utility>
 #include <vector>
 
 namespace Assistant {
@@ -24,7 +25,7 @@ const std::set<std::string, std::less<>> kSaysNothing = {
     "need", "no", "now", "of", "ok", "okay", "on", "or", "our", "please", "see", "she", "should",
     "show", "so", "some", "still", "tell", "than", "thank", "thanks", "that", "the", "their", "them",
     "then", "there", "these", "they", "this", "those", "to", "up", "us", "want", "was", "we", "were",
-    "what", "whats", "which", "will", "with", "wont", "would", "wouldnt", "yes", "you", "your", "youre",
+    "what", "which", "will", "with", "wont", "would", "wouldnt", "yes", "you", "your", "youre",
 };
 
 // Before what a question or a request begins with.
@@ -34,18 +35,33 @@ const std::set<std::string, std::less<>> kGreetings = {
 
 const std::set<std::string, std::less<>> kAsks = {
     "add", "are", "book", "can", "cancel", "change", "could", "create", "did", "do", "does", "find",
-    "give", "how", "is", "list", "look", "make", "move", "open", "show", "tell", "what", "whats",
-    "when", "where", "which", "who", "whos", "why", "will", "would",
+    "give", "how", "is", "list", "look", "make", "move", "open", "show", "tell", "what",
+    "when", "where", "which", "who", "why", "will", "would",
+};
+
+// Between two things that can't change places: "from Monday to Tuesday".
+const std::set<std::string, std::less<>> kOneToAnother = {
+    "after", "before", "for", "from", "instead", "into", "than", "to", "until", "with",
+};
+
+// These ask for another time wherever they are, as a number does.
+const std::set<std::string, std::less<>> kWhen = {
+    "monday", "tuesday", "wednesday", "thursday", "friday", "saturday", "sunday", "mondays",
+    "tuesdays", "wednesdays", "thursdays", "fridays", "saturdays", "sundays", "weekday", "weekdays",
+    "weekend", "weekends", "today", "tomorrow", "tonight", "morning", "mornings", "noon", "afternoon",
+    "afternoons", "evening", "evenings", "daily", "weekly", "monthly", "january", "february", "march",
+    "april", "may", "june", "july", "august", "september", "october", "november", "december",
 };
 
 // In lower case (English letters only), without punctuation or a possessive "'s".
+// "Whats" is what people write for "what's".
 Words WordsOf(std::string_view text) {
     Words words;
     std::string word;
     bool possessive = false;  // an apostrophe, then an s, and nothing after yet
     bool apostrophe = false;  // the last character was one
     const auto end = [&] {
-        if (possessive) word.pop_back();
+        if (possessive || word == "whats" || word == "whos") word.pop_back();
         if (!word.empty()) words.push_back(word);
         word.clear();
         possessive = apostrophe = false;
@@ -81,25 +97,108 @@ Words WordsOf(std::string_view text) {
     return words;
 }
 
-// The ones that say what it's about, sorted; one written twice is there twice.
+bool SaysNothing(const std::string& word) {
+    return kSaysNothing.count(word) > 0;
+}
+
+// The ones that say what it's about, in order; one written twice is there twice.
 Words Telling(const Words& words) {
     Words telling;
     std::copy_if(words.begin(), words.end(), std::back_inserter(telling),
-        [](const std::string& word) { return kSaysNothing.count(word) == 0; });
-    std::sort(telling.begin(), telling.end());
+        [](const std::string& word) { return !SaysNothing(word); });
     return telling;
+}
+
+Words Sorted(Words words) {
+    std::sort(words.begin(), words.end());
+    return words;
 }
 
 bool HasQuestionMark(std::string_view text) {
     return text.find('?') != std::string_view::npos;
 }
 
+Words WithoutGreeting(const Words& words) {
+    return Words(std::find_if(words.begin(), words.end(),
+        [](const std::string& word) { return kGreetings.count(word) == 0; }), words.end());
+}
+
 bool Asks(std::string_view text, const Words& words) {
     if (HasQuestionMark(text)) return true;
-    for (const std::string& word : words) {
-        if (kGreetings.count(word) == 0) return kAsks.count(word) > 0;
+    const Words rest = WithoutGreeting(words);
+    return !rest.empty() && kAsks.count(rest.front()) > 0;
+}
+
+// Each with the mark it ends with.
+std::vector<std::string_view> Sentences(std::string_view text) {
+    std::vector<std::string_view> sentences;
+    size_t start = 0;
+    for (size_t i = 0; i < text.size(); ++i) {
+        const bool mark = text[i] == '.' || text[i] == '!' || text[i] == '?';
+        const bool last = i + 1 == text.size() || text[i + 1] == ' ' || text[i + 1] == '\n'
+            || text[i + 1] == '\r';
+        if (text[i] == '\n' || (mark && last)) {
+            sentences.push_back(text.substr(start, i + 1 - start));
+            start = i + 1;
+        }
     }
-    return false;
+    sentences.push_back(text.substr(start));
+    return sentences;
+}
+
+bool SaysWhen(const std::string& word) {
+    return kWhen.count(word) > 0
+        || std::any_of(word.begin(), word.end(), [](char c) { return c >= '0' && c <= '9'; });
+}
+
+// What someone or something is said to be: "massage" and "therapist" in "Caleb is a
+// massage therapist." Not in a question, and not when more is said after it, as
+// in "Yoga is a class on Saturday."
+Words Descriptions(std::string_view text) {
+    Words descriptions;
+    for (std::string_view sentence : Sentences(text)) {
+        const Words words = WordsOf(sentence);
+        if (Asks(sentence, words)) continue;
+        const auto article = std::find_if(words.begin(), words.end(),
+            [](const std::string& word) { return word == "a" || word == "an"; });
+        // "Caleb's a" has lost its "is".
+        const auto before = article - words.begin();
+        if (article == words.end() || before == 0
+            || (before != 1 && words[before - 1] != "is" && words[before - 1] != "are")
+            || std::any_of(article + 1, words.end(),
+                [](const std::string& word) { return SaysNothing(word) || SaysWhen(word); })) {
+            continue;
+        }
+        descriptions.insert(descriptions.end(), article + 1, words.end());
+    }
+    return Sorted(std::move(descriptions));
+}
+
+// Whether the longer one asks no more than the shorter one: up to a quarter of its
+// words may be new, and those only say what something is.
+bool AddsNothing(const Words& shorter, const Words& longer, std::string_view longerText) {
+    if (shorter.size() * 4 < longer.size() * 3) return false;
+    const Words few = Sorted(shorter);
+    const Words many = Sorted(longer);
+    if (!std::includes(many.begin(), many.end(), few.begin(), few.end())) return false;
+    Words added;
+    std::set_difference(many.begin(), many.end(), few.begin(), few.end(), std::back_inserter(added));
+    const Words descriptions = Descriptions(longerText);
+    return std::includes(descriptions.begin(), descriptions.end(), added.begin(), added.end());
+}
+
+bool OrderMatters(const Words& words) {
+    return std::any_of(words.begin(), words.end(),
+        [](const std::string& word) { return kOneToAnother.count(word) > 0; });
+}
+
+// Whether the words of `shorter` come in the same order in `longer`.
+bool InOrder(const Words& shorter, const Words& longer) {
+    auto next = shorter.begin();
+    for (const std::string& word : longer) {
+        if (next != shorter.end() && *next == word) ++next;
+    }
+    return next == shorter.end();
 }
 
 }  // namespace
@@ -107,16 +206,24 @@ bool Asks(std::string_view text, const Words& words) {
 bool SameQuestion(std::string_view before, std::string_view now) {
     const Words beforeWords = WordsOf(before);
     const Words nowWords = WordsOf(now);
-    Words shorter = Telling(beforeWords);
-    Words longer = Telling(nowWords);
-    if (shorter.size() > longer.size()) std::swap(shorter, longer);
-    if (shorter.empty() || shorter.size() * 4 < longer.size() * 3
-        || !std::includes(longer.begin(), longer.end(), shorter.begin(), shorter.end())) {
-        return false;
+    const bool bothAsk = Asks(before, beforeWords) && Asks(now, nowWords);
+    const Words beforeTelling = Telling(beforeWords);
+    const Words nowTelling = Telling(nowWords);
+    if (beforeTelling.empty() && nowTelling.empty()) {
+        // "What's on?" has only its common words to go by, so all of them count.
+        // One alone ("Yes?") asks nothing.
+        const Words words = WithoutGreeting(beforeWords);
+        return bothAsk && words.size() >= 2 && words == WithoutGreeting(nowWords);
     }
+    const bool nowIsLonger = nowTelling.size() >= beforeTelling.size();
+    const Words& shorter = nowIsLonger ? beforeTelling : nowTelling;
+    const Words& longer = nowIsLonger ? nowTelling : beforeTelling;
+    if (shorter.empty() || !AddsNothing(shorter, longer, nowIsLonger ? now : before)) return false;
+    if ((OrderMatters(beforeWords) || OrderMatters(nowWords)) && !InOrder(shorter, longer)) return false;
     // One or two words may be an answer to the helpdesk's own question.
     if (shorter.size() >= 3 || (HasQuestionMark(before) && HasQuestionMark(now))) return true;
-    return shorter.size() == 2 && Asks(before, beforeWords) && Asks(now, nowWords);
+    // So may "Book it", which has nothing but what to do.
+    return bothAsk && (shorter.size() == 2 || kAsks.count(shorter.front()) == 0);
 }
 
 }  // namespace Assistant

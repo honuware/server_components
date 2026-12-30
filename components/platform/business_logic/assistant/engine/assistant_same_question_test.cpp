@@ -46,6 +46,64 @@ TEST(SameQuestionTest, AnotherDayRoomNameOrThingIsAnother) {
     });
 }
 
+// A chat that was answered well goes on like this.
+TEST(SameQuestionTest, AQuestionThatOnlyAddsSomethingIsAnother) {
+    Expect(false, {
+        {"When are yoga classes?", "When are yoga classes on Saturday?"},
+        {"When are yoga classes on Saturday?", "When are yoga classes on Saturday and Sunday?"},
+        {"Can you show me Caleb's massage availability?",
+            "Can you show me Caleb's massage availability on Friday?"},
+        {"Is room 1 free from 1 to 2?", "Is room 1 free from 1 to 2 tomorrow?"},
+        {"Show me yoga class prices", "Show me yoga class prices for members"},
+        // Nor when the new word is in a sentence of its own.
+        {"When are yoga classes?", "When are yoga classes? Saturday."},
+        {"When are yoga classes?", "I mean yoga on Saturday. When are the classes?"},
+        {"When are yoga classes?", "Yoga is a Saturday thing. When are the classes?"},
+        {"When are yoga classes in room 1?", "Yoga is a room 1 class at 10. When are classes?"},
+        {"Is Caleb's massage free?", "Is Caleb a massage therapist? Is he free?"},
+    });
+}
+
+TEST(SameQuestionTest, SayingWhoOrWhatItIsAboutAddsNothing) {
+    Expect(true, {
+        {"Can you show me Caleb's massage availability?",
+            "Caleb's a massage therapist. Show me his availability"},
+        {"When does Flow yoga start?", "Flow is a yoga class! When does it start?"},
+    });
+}
+
+TEST(SameQuestionTest, FromOneToAnotherIsntTheOtherWayRound) {
+    Expect(false, {
+        {"Move my class from Monday to Tuesday", "Move my class from Tuesday to Monday"},
+        {"Is yoga after pilates today?", "Is pilates after yoga today?"},
+        {"Swap Caleb for Maria tomorrow", "Swap Maria for Caleb tomorrow"},
+    });
+    Expect(true, {
+        {"Move my class from Monday to Tuesday", "Please move the class from Monday to Tuesday"},
+        {"Is yoga full on Saturday?", "Is Saturday yoga full?"},
+    });
+}
+
+TEST(SameQuestionTest, AQuestionOfOnlyCommonWordsIsTheSameWordForWord) {
+    Expect(true, {
+        {"What's on?", "What's on?"},
+        {"What's on?", "hi, whats on"},
+        {"What can you do?", "What can you do?"},
+        {"Any for me?", "any for me?"},
+        {"Show me my bookings", "Show me my bookings"},
+        {"Show me the schedule", "Can you show me the schedule?"},
+    });
+    Expect(false, {
+        {"What's on?", "What can you do?"},
+        {"What can you do?", "What can I do?"},
+        {"Show me my bookings", "Show me my classes"},
+        {"Hi?", "Hi?"},
+        {"Yes?", "Yes?"},
+        {"Book it", "Book it"},
+        {"Cancel", "Cancel"},
+    });
+}
+
 TEST(SameQuestionTest, WhatPeopleRepeatWithoutAskingIsnt) {
     Expect(false, {
         {"Yes", "Yes"},
