@@ -292,9 +292,8 @@ std::vector<ToolResultText> TurnRunner::SettleUnanswered(
 void TurnRunner::NoteAskedAgain(Transaction& transaction, const Turn& turn,
     const KeyValueTableArray& rows, const std::string& text) const {
     // A visitor's conversation begins with a message that isn't theirs, with no words to show.
-    const bool startsConversation = std::none_of(rows.begin(), rows.end(), [](const KeyValueTable& row) {
-        return Column(row, DbSchema::kAssistantMessagesRole) == DbSchema::kAssistantMessagesRoleUser
-            && !Column(row, DbSchema::kAssistantMessagesDisplayText).empty();
+    const bool startsConversation = std::all_of(rows.begin(), rows.end(), [](const KeyValueTable& row) {
+        return Column(row, DbSchema::kAssistantMessagesDisplayText).empty();
     });
     const std::string here = StringFromInt(turn.conversationId);
     // The newest first, so it's the last answer that is noted.

@@ -462,7 +462,8 @@ int64_t Trouble(Site& site, int64_t asker, const std::string& tier,
         .contentJson = R"([{"type":"text","text":"A secret look"},)"
                        R"({"type":"tool_use","id":"t1","name":"things_find","input":{"text":"secret"}},)"
                        R"({"type":"tool_use","id":"t2","name":"secret_refund_for_ann","input":{}},)"
-                       R"({"type":"tool_use","id":"t3","name":"things_find","input":{"text":"a"}}])"});
+                       R"({"type":"tool_use","id":"t3","name":"things_find","input":{"text":"a"}},)"
+                       R"({"type":"tool_use","id":"t4","name":"cart_add","input":{"text":"a"}}])"});
     const int64_t reply = messages.AddMessage(site.txn, {.conversationId = id, .position = 2,
         .role = "assistant", .contentJson = "[]", .displayText = "A secret answer"});
     messages.SetFeedback(site.txn, reply, thumb, thumb.empty() ? "" : "A secret note");
@@ -500,6 +501,8 @@ TEST(TroubledChatsEndpointTest, TheListSaysWhatWentWrongWithNobodysWordsOrName) 
     WithSite("TroubledList", [](Site& site) {
         TableHelpers::AssistantToolUsageMonthly(site.database)
             .AddCall(site.txn, site.month, "things_find", false);
+        TableHelpers::AssistantToolUsageMonthly(site.database)
+            .AddCall(site.txn, site.month, "cart_add", false);
         TableHelpers::People people(site.database);
         const int64_t member = people.AddPerson(site.txn, "marta@example.com", "Marta", "Quill", "h");
         const int64_t staff = people.AddPerson(site.txn, "stefan@example.com", "Stefan", "Quill", "h");
@@ -512,13 +515,15 @@ TEST(TroubledChatsEndpointTest, TheListSaysWhatWentWrongWithNobodysWordsOrName) 
         const int64_t admins = Trouble(site, otherAdmin, "admin", {"out_of_steps", "out_of_time"});
         const int64_t visitors = Trouble(site, visitor, "visitor", {"too_long"});
         const int64_t mine = Trouble(site, site.person, "admin", {"no_words"});
+        const int64_t toolless = site.Converse("Another secret", "");
+        TableHelpers::AssistantConversationTroubles().AddTrouble(site.txn, toolless, "no_words");
 
         const Reply list = site.Get("troubled");
         ASSERT_EQ(list.code, 200) << list.body;
         const Json::Value& chats = list.json["conversations"];
         std::vector<int64_t> ids;
         for (const Json::Value& chat : chats.GetArray()) ids.push_back(chat["id"].Get<int64_t>());
-        EXPECT_EQ(ids, (std::vector<int64_t>{mine, visitors, admins, staffs, members})) << "newest first";
+        EXPECT_EQ(ids, (std::vector<int64_t>{toolless, mine, visitors, admins, staffs, members})) << "newest first";
         EXPECT_FALSE(list.json["more"].Get<bool>());
 
         const auto expect = [&](int64_t id, const std::string& tier, const std::string& troubles, bool readable) {
@@ -526,7 +531,8 @@ TEST(TroubledChatsEndpointTest, TheListSaysWhatWentWrongWithNobodysWordsOrName) 
             EXPECT_EQ(chat["tier"].Get<std::string>(), tier);
             EXPECT_EQ(chat["troubles"].ToString(), troubles);
             EXPECT_EQ(chat["readable"].Get<bool>(), readable) << tier;
-            EXPECT_EQ(chat["tools"].ToString(), R"(["things_find"])") << "once, and only one the site has";
+            EXPECT_EQ(chat["tools"].ToString(), R"(["things_find","cart_add"])")
+                << "each once, and only ones the site has";
             EXPECT_GT(chat["created_us"].Get<int64_t>(), 0);
             EXPECT_GT(chat["last_message_us"].Get<int64_t>(), 0);
         };
@@ -535,6 +541,7 @@ TEST(TroubledChatsEndpointTest, TheListSaysWhatWentWrongWithNobodysWordsOrName) 
         expect(admins, "admin", R"(["out_of_steps","out_of_time"])", false);
         expect(visitors, "visitor", R"(["too_long"])", false);
         expect(mine, "admin", R"(["no_words"])", true);
+        EXPECT_EQ(WithId(chats, toolless)["tools"].ToString(), "[]");
 
         for (const char* hidden : {"secret", "Marta", "Stefan", "Adele", "Quill", "example.com", "person",
                  "visitor_id", "visitorkey", "addresskey"}) {

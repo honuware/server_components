@@ -28,6 +28,7 @@ TEST(SameQuestionTest, TheSameWordsOrNearlySoAreTheSameQuestion) {
         {"Do you have parking?", "Is there parking?"},
         {"Book yoga tomorrow", "please book yoga tomorrow"},
         {"Show me yoga prices", "yoga\xE2\x80\x94prices?"},
+        {"Show me yoga prices", "Hi, please show me yoga prices"},
         {"\xC2\xBF""Cu\xC3\xA1nto cuesta la clase?", "cu\xC3\xA1nto cuesta la clase"},
     });
 }
@@ -41,6 +42,7 @@ TEST(SameQuestionTest, AnotherDayRoomNameOrThingIsAnother) {
         {"How do I check in?", "How do I check out?"},
         {"Is there parking?", "What does parking for the workshop on Saturday cost?"},
         {"Show me Caleb's massages", "Show me Maria's massages"},
+        {"Is Jos\xC3\xA9 teaching?", "Is Jos\xC3\xA1 teaching?"},
     });
 }
 
@@ -50,6 +52,8 @@ TEST(SameQuestionTest, WhatPeopleRepeatWithoutAskingIsnt) {
         {"Yes please", "yes, please"},
         {"Thank you!", "Thank you!"},
         {"Main Gym", "Main Gym"},
+        {"Main Gym", "Show me Main Gym"},
+        {"Hi, Main Gym", "Hi, Main Gym"},
         {"Saturday at 10am", "Saturday at 10am"},
         {"Saturday", "Saturday?"},
         {"yes, book it", "yes, book it"},
@@ -60,7 +64,9 @@ TEST(SameQuestionTest, WhatPeopleRepeatWithoutAskingIsnt) {
 }
 
 TEST(SameQuestionTest, AnApostropheInsideANameStaysOut) {
-    EXPECT_TRUE(SameQuestion("Is O'Shea teaching?", "is oshea teaching?"));
+    for (const char* name : {"O'Shea", "O\xE2\x80\x98Shea", "O\xE2\x80\x99Shea"}) {
+        EXPECT_TRUE(SameQuestion(std::string("Is ") + name + " teaching?", "is oshea teaching?")) << name;
+    }
     EXPECT_FALSE(SameQuestion("Is O'Shea teaching?", "Is O'Hara teaching?"));
 }
 

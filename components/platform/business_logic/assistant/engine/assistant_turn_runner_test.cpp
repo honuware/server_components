@@ -1604,6 +1604,13 @@ TEST(ChatTroubleTest, AnAnswerThatRanOutOfTimeIsRecordedAndAnOutageIsnt) {
         bench.claude->QueueFailure(Claude::Failure::ConnectionFailed);
         EXPECT_THAT(bench.Say("Anyone there").text, HasSubstr("can't answer right now"));
         EXPECT_THAT(bench.Troubles(), IsEmpty());
+
+        // One that used up the time is what the person was told: it took too long.
+        bench.conversation = bench.Runner().StartConversation(bench.txn);
+        bench.claude->onSend = [&] { bench.now += std::chrono::seconds(24); };
+        bench.claude->QueueFailure(Claude::Failure::ConnectionFailed);
+        EXPECT_THAT(bench.Say("Still nobody").text, HasSubstr("took too long"));
+        EXPECT_THAT(bench.Troubles(), ElementsAre("out_of_time"));
     });
 }
 

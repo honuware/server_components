@@ -54,8 +54,7 @@ Words WordsOf(std::string_view text) {
         const std::string_view three = text.substr(i, 3);
         if (text[i] == '\'' || three == "\xE2\x80\x98" || three == "\xE2\x80\x99") {
             if (text[i] != '\'') i += 2;
-            apostrophe = !word.empty();
-            possessive = false;
+            apostrophe = true;
             continue;
         }
         if (three.starts_with("\xE2\x80")) {  // dashes, curly quotes, an ellipsis
@@ -96,9 +95,11 @@ bool HasQuestionMark(std::string_view text) {
 }
 
 bool Asks(std::string_view text, const Words& words) {
-    const auto first = std::find_if(words.begin(), words.end(),
-        [](const std::string& word) { return kGreetings.count(word) == 0; });
-    return HasQuestionMark(text) || (first != words.end() && kAsks.count(*first) > 0);
+    if (HasQuestionMark(text)) return true;
+    for (const std::string& word : words) {
+        if (kGreetings.count(word) == 0) return kAsks.count(word) > 0;
+    }
+    return false;
 }
 
 }  // namespace
