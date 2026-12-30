@@ -25,7 +25,7 @@ const std::set<std::string, std::less<>> kSaysNothing = {
     "need", "no", "now", "of", "ok", "okay", "on", "or", "our", "please", "see", "she", "should",
     "show", "so", "some", "still", "tell", "than", "thank", "thanks", "that", "the", "their", "them",
     "then", "there", "these", "they", "this", "those", "to", "up", "us", "want", "was", "we", "were",
-    "what", "which", "will", "with", "wont", "would", "wouldnt", "yes", "you", "your", "youre",
+    "what", "whats", "which", "will", "with", "wont", "would", "wouldnt", "yes", "you", "your", "youre",
 };
 
 // Before what a question or a request begins with.
@@ -35,8 +35,8 @@ const std::set<std::string, std::less<>> kGreetings = {
 
 const std::set<std::string, std::less<>> kAsks = {
     "add", "are", "book", "can", "cancel", "change", "could", "create", "did", "do", "does", "find",
-    "give", "how", "is", "list", "look", "make", "move", "open", "show", "tell", "what",
-    "when", "where", "which", "who", "why", "will", "would",
+    "give", "how", "is", "list", "look", "make", "move", "open", "show", "tell", "what", "whats",
+    "when", "where", "which", "who", "whos", "why", "will", "would",
 };
 
 // Between two things that can't change places: "from Monday to Tuesday".
@@ -54,14 +54,13 @@ const std::set<std::string, std::less<>> kWhen = {
 };
 
 // In lower case (English letters only), without punctuation or a possessive "'s".
-// "Whats" is what people write for "what's".
 Words WordsOf(std::string_view text) {
     Words words;
     std::string word;
     bool possessive = false;  // an apostrophe, then an s, and nothing after yet
     bool apostrophe = false;  // the last character was one
     const auto end = [&] {
-        if (possessive || word == "whats" || word == "whos") word.pop_back();
+        if (possessive) word.pop_back();
         if (!word.empty()) words.push_back(word);
         word.clear();
         possessive = apostrophe = false;

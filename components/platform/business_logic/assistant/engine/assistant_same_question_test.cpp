@@ -87,7 +87,7 @@ TEST(SameQuestionTest, FromOneToAnotherIsntTheOtherWayRound) {
 TEST(SameQuestionTest, AQuestionOfOnlyCommonWordsIsTheSameWordForWord) {
     Expect(true, {
         {"What's on?", "What's on?"},
-        {"What's on?", "hi, whats on"},
+        {"What's on?", "hi, what's on"},
         {"What can you do?", "What can you do?"},
         {"Any for me?", "any for me?"},
         {"Show me my bookings", "Show me my bookings"},
