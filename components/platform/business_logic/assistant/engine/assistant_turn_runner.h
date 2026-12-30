@@ -24,7 +24,19 @@ namespace Assistant {
 inline constexpr int kMostModelCalls = 8;
 inline constexpr int kMostToolCalls = 12;
 inline constexpr std::chrono::seconds kLongestTurn{25};
-inline constexpr int64_t kLongestConversationTokens = 80'000;
+// A conversation whose prompt has passed this ends after the answer, which still
+// has its tools: the person's next message starts a new one.
+inline constexpr int64_t kLongestConversationTokens = 95'000;
+// Claude Haiku 5.5 costs five times as much on a prompt over 100,000 tokens
+// (Claude::kLongPromptTokens). A request that could reach this many goes without
+// tools, so the answer comes now, and a result that would pass it isn't sent.
+// What's left over is for the answer before it, up to 2,048 tokens, and the short
+// notes that go with refused or unread results.
+inline constexpr int64_t kPromptCeilingTokens = 96'000;
+// What a message has to find free under the ceiling for what its tools return, or
+// it starts a new conversation. The lookups of one answer have measured up to 4,800
+// tokens, which MostTokens, counting 2 bytes a token and not 2.75, makes 6,600.
+inline constexpr int64_t kLookupRoomTokens = 8'000;
 inline constexpr int64_t kCardLifeUs = 10LL * 60 * 1'000'000;
 
 // What the browser gets back.
@@ -127,10 +139,16 @@ private:
         std::vector<Claude::Message> messages;
         ToolSet tools;
         TurnReply reply;
+        // The most tokens the next request's prompt could have (NextPromptTokens).
+        int64_t promptTokens = 0;
         // The answer so far: words said beside calls that only acted for the
-        // person, as opening a page does. Words beside a lookup aren't the answer.
+        // person, as opening a page does, or that tried to open one and were
+        // refused. Words beside a lookup aren't the answer.
         std::string said;
         int64_t saidMessageId = 0;
+        // A lookup, or anything else that isn't only acting, came after `said`, so
+        // what it found hasn't been answered yet.
+        bool lookedUpSince = false;
         std::string studioName;
         std::string timeZone;
         AssistantSettings settings;
@@ -140,7 +158,10 @@ private:
         std::vector<std::pair<std::string, bool>> used;  // name, and whether refused; not the card's
         const Claude::ToolCall* cardCall = nullptr;
         Json::Value card;
-        bool onlyActed = false;  // every call did something in the browser
+        // Every call did something in the browser, or was for a page tool, which
+        // may have been refused.
+        bool onlyActed = false;
+        bool pageRefused = false;  // one of the page tools' calls did nothing
     };
 
     AssistantContextProvider::Studio Studio(Transaction& transaction) const;
@@ -162,6 +183,8 @@ private:
     TurnReply RunGuarded(Turn& turn, const std::function<void(Transaction&)>& first = {});
     void Loop(Turn& turn);
     ToolsRun RunTools(Turn& turn, const Claude::Response& response, int& toolCalls);
+    // Asks once more, without tools, a model that stopped without a word.
+    void AskForWords(Turn& turn, const Claude::Response& response);
     void RecordCall(Transaction& transaction, const Turn& turn, const Claude::Response& response,
         int64_t costMicros);
     // Ends the turn with words that aren't the model's, after any it said while

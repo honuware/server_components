@@ -104,6 +104,19 @@ const CatalogParameter* FindParameter(const CatalogRoute& route, std::string_vie
     return nullptr;
 }
 
+// Where the model gets a value it left out or got wrong, as a sentence to follow
+// the problem.
+std::string WhereFrom(const CatalogParameter& parameter) {
+    std::string text;
+    if (!parameter.what.empty()) text += ": " + parameter.what;
+    if (!parameter.from.empty()) {
+        text += ". Call " + parameter.from + " to get it, then open the page again";
+    } else if (parameter.value.type == ValueType::Id) {
+        text += ". Look it up with a tool, then open the page again";
+    }
+    return text + ".";
+}
+
 }  // namespace
 
 bool FitsType(const CatalogValue& value, std::string_view text) {
@@ -156,8 +169,7 @@ Json::Value AssistantCatalogs::ToJson() const {
             json["in"] = parameter.place == CatalogParameter::Place::Path ? "path"
                 : parameter.place == CatalogParameter::Place::Query       ? "query"
                                                                           : "state";
-            json["required"] =
-                parameter.required || parameter.place == CatalogParameter::Place::Path;
+            json["required"] = parameter.Needed();
             parameters.push_back(Json::Value(std::move(json)));
         }
         Json::JsonArray anchors;
@@ -181,6 +193,18 @@ Json::Value AssistantCatalogs::ToJson() const {
         {"routes", Json::Value(std::move(routesJson))}, {"forms", Json::Value(std::move(formsJson))}});
 }
 
+std::string NeedsText(const CatalogRoute& route) {
+    std::string text;
+    for (const CatalogParameter& parameter : route.parameters) {
+        if (!parameter.Needed()) continue;
+        text += (text.empty() ? route.name + " needs " : " and ") + parameter.value.name;
+        std::string about = parameter.what;
+        if (!parameter.from.empty()) about += (about.empty() ? "from " : ", from ") + parameter.from;
+        if (!about.empty()) text += " (" + about + ")";
+    }
+    return text;
+}
+
 std::optional<std::string> BuildPath(
     const CatalogRoute& route, const std::map<std::string, std::string>& values,
     std::string* problem) {
@@ -188,12 +212,29 @@ std::optional<std::string> BuildPath(
         if (problem) *problem = what;
         return std::nullopt;
     };
+    // The first value the page needs and wasn't given, as a sentence, or empty.
+    const auto missing = [&]() -> std::string {
+        for (const CatalogParameter& parameter : route.parameters) {
+            const auto value = values.find(parameter.value.name);
+            if (parameter.Needed() && (value == values.end() || value->second.empty())) {
+                return route.name + " needs " + parameter.value.name + WhereFrom(parameter);
+            }
+        }
+        return "";
+    };
     for (const auto& [name, text] : values) {
         const CatalogParameter* parameter = FindParameter(route, name);
-        if (parameter == nullptr) return fail(route.name + " doesn't take " + name);
-        if (!FitsType(parameter->value, text)) {
-            return fail(name + " isn't a " + TypeName(parameter->value.type) + " " + route.name + " takes");
+        std::string wrong;
+        if (parameter == nullptr) {
+            wrong = route.name + " doesn't take " + name;
+        } else if (!FitsType(parameter->value, text)) {
+            wrong = name + " isn't a " + TypeName(parameter->value.type) + " " + route.name + " takes";
+            if (parameter->Needed()) return fail(wrong + WhereFrom(*parameter));
         }
+        if (wrong.empty()) continue;
+        // An id under a wrong name is an id left out, so both are said.
+        const std::string needs = missing();
+        return fail(needs.empty() ? wrong : wrong + ". " + needs);
     }
     std::string path;
     for (const std::string& segment : Segments(route.path)) {
@@ -204,7 +245,9 @@ std::optional<std::string> BuildPath(
         }
         const auto value = values.find(segment.substr(1));
         if (value == values.end() || value->second.empty()) {
-            return fail(route.name + " needs " + segment.substr(1));
+            const CatalogParameter* parameter = FindParameter(route, segment.substr(1));
+            return fail(route.name + " needs " + segment.substr(1)
+                + (parameter != nullptr ? WhereFrom(*parameter) : ""));
         }
         // The browser would read these as steps up the address.
         if (value->second == "." || value->second == "..") {
@@ -217,7 +260,9 @@ std::optional<std::string> BuildPath(
     for (const CatalogParameter& parameter : route.parameters) {
         const auto value = values.find(parameter.value.name);
         if (value == values.end()) {
-            if (parameter.required) return fail(route.name + " needs " + parameter.value.name);
+            if (parameter.required) {
+                return fail(route.name + " needs " + parameter.value.name + WhereFrom(parameter));
+            }
             continue;
         }
         if (parameter.place != CatalogParameter::Place::Query) continue;

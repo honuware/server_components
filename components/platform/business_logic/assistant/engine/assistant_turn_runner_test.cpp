@@ -526,25 +526,6 @@ TEST(AssistantTurnRunnerTest, AnAnswerCutShortSaysSoAndItsToolIsntRun) {
     });
 }
 
-TEST(AssistantTurnRunnerTest, PastEightyThousandTokensTheNextMessageStartsAgain) {
-    WithBench("TurnLong", [](TurnBench& bench) {
-        bench.claude->QueueResponse(
-            ResponseJson(R"([{"type":"text","text":"Fine."}])", "end_turn", 80'000));
-        EXPECT_FALSE(bench.Say("At the limit").conversationOver);
-        bench.claude->QueueResponse(ResponseJson(
-            "[" + ToolUse("t1", "things_find", R"({"text":"a"})") + "]", "tool_use", 80'001));
-        bench.claude->QueueText("Found it.");
-        const TurnReply reply = bench.Say("Past it");
-        EXPECT_EQ(reply.text, "Found it.") << "the turn itself is finished";
-        EXPECT_EQ(bench.LastRequest().toolChoice, Claude::ToolChoice::None);
-        EXPECT_TRUE(reply.conversationOver);
-        EXPECT_EQ(bench.Status(), "capped");
-        bench.claude->QueueText("Hello again.");
-        EXPECT_TRUE(bench.Say("Hello").newConversation);
-        EXPECT_EQ(bench.LastRequest().messages.size(), 2u) << "nothing is carried over";
-    });
-}
-
 TEST(AssistantTurnRunnerTest, AChangedToolListStartsANewConversationAndAChangedStudioDoesnt) {
     WithBench("TurnTools", [](TurnBench& bench) {
         bench.context->knowledge = "The studio opens at 10.";
@@ -761,11 +742,13 @@ TEST(AssistantTurnRunnerTest, ATurnThatDiedIsClosedByTheNextMessage) {
 TEST(AssistantTurnRunnerTest, AnEmptyAnswerIsNeverStoredAsOne) {
     WithBench("TurnEmpty", [](TurnBench& bench) {
         bench.claude->QueueResponse(ResponseJson("[]", "end_turn"));
+        bench.claude->QueueResponse(ResponseJson("[]", "end_turn"));
         EXPECT_FALSE(bench.Say("Hi").text.empty());
         bench.claude->QueueToolUse("t1", "cart_add", R"({"text":"a"})");
         bench.claude->QueueResponse(ResponseJson("[]", "end_turn"));
         bench.claude->QueueResponse(ResponseJson("[]", "end_turn"));
-        EXPECT_EQ(bench.Say("Book a").text, "Done.") << "asked for words once, and no more";
+        EXPECT_THAT(bench.Say("Book a").text, HasSubstr("something went wrong"))
+            << "asked for words once, and no more";
         bench.claude->QueueText("Yes.");
         bench.Say("Really?");
         EXPECT_THAT(BodyStart(bench.LastRequest()), Not(HasSubstr(R"("content":[])")));
@@ -1053,6 +1036,433 @@ TEST(AssistantTurnRunnerTest, AnExtraMessageThatFailsIsntCharged) {
         EXPECT_THAT(bench.secrets->LookupSecretTest(Secrets::kAssistantExtraUsage),
             HasSubstr(R"("charge_millicents":100000)"));
         EXPECT_EQ(bench.Say("Hi").limit.limit, Limit::Allowance);
+    });
+}
+
+// The chat limit and the ceiling.
+
+const std::string kEmptyReply = ResponseJson("[]", "end_turn");
+
+std::string Words(const std::string& words, int64_t promptTokens) {
+    return ResponseJson(R"([{"type":"text","text":")" + words + R"("}])", "end_turn", promptTokens);
+}
+
+std::string Call(const std::string& id, const std::string& tool, const std::string& text, int64_t promptTokens) {
+    return ResponseJson("[" + ToolUse(id, tool, R"({"text":")" + text + R"("})") + "]", "tool_use", promptTokens);
+}
+
+TEST(TurnLimitTest, TheCeilingIsUnderThePriceStepAndOverTheChatLimit) {
+    EXPECT_EQ(kLongestConversationTokens, 95'000);
+    EXPECT_LT(kLongestConversationTokens, kPromptCeilingTokens);
+    // With room for the longest answer before the last request.
+    EXPECT_LT(kPromptCeilingTokens + Claude::MessagesRequest().maxTokens, Claude::kLongPromptTokens);
+}
+
+TEST(TurnLimitTest, AnAnswerThatPassesTheChatLimitKeepsItsToolsAndTheNextMessageStartsAgain) {
+    WithBench("LimitPartway", [](TurnBench& bench) {
+        bench.claude->QueueResponse(Words("Fine.", 80'000));
+        EXPECT_FALSE(bench.Say("Under the limit").conversationOver);
+        const int64_t first = bench.conversation;
+
+        bench.claude->QueueResponse(Call("t1", "things_find", "a", kLongestConversationTokens + 1));
+        bench.claude->QueueResponse(Call("t2", "cart_add", "a", kLongestConversationTokens + 100));
+        bench.claude->QueueResponse(Words("It's in your cart.", kLongestConversationTokens + 200));
+        const TurnReply reply = bench.Say("Past it");
+        EXPECT_FALSE(reply.newConversation);
+        EXPECT_EQ(reply.text, "It's in your cart.");
+        EXPECT_THAT(bench.log->calls, ElementsAre("things_find a", "cart_add a"));
+        const std::vector<Claude::MessagesRequest> requests = bench.claude->GetRequests();
+        ASSERT_EQ(requests.size(), 4u);
+        for (const Claude::MessagesRequest& request : requests) {
+            EXPECT_EQ(request.toolChoice, Claude::ToolChoice::Auto);
+        }
+        EXPECT_TRUE(reply.conversationOver);
+        EXPECT_EQ(bench.Status(), "capped");
+
+        bench.claude->QueueText("Hello again.");
+        const TurnReply next = bench.Say("Hello");
+        EXPECT_TRUE(next.newConversation);
+        EXPECT_NE(next.conversationId, first);
+        EXPECT_EQ(bench.LastRequest().messages.size(), 2u) << "nothing is carried over";
+    });
+}
+
+TEST(TurnLimitTest, NoRequestHasToolsOnceThePromptIsAtTheCeiling) {
+    WithBench("LimitCeiling", [](TurnBench& bench) {
+        bench.claude->QueueResponse(Call("t1", "things_find", "a", kPromptCeilingTokens - 1'000));
+        // Its own words and its call count too: at the ceiling with the ten tokens of the answer.
+        bench.claude->QueueResponse(Call("t2", "things_find", "b", kPromptCeilingTokens - 10));
+        bench.claude->QueueResponse(Words("Two things.", kPromptCeilingTokens + 100));
+        EXPECT_EQ(bench.Say("Look").text, "Two things.");
+        const std::vector<Claude::MessagesRequest> requests = bench.claude->GetRequests();
+        ASSERT_EQ(requests.size(), 3u);
+        EXPECT_EQ(requests[1].toolChoice, Claude::ToolChoice::Auto);
+        EXPECT_EQ(requests[2].toolChoice, Claude::ToolChoice::None);
+        // There is no room left, but it's shorter than the words that would replace it.
+        EXPECT_EQ(requests[2].messages.back().contentJson, UserContent({{"t2", R"({"found":"b"})", false}}, ""));
+    });
+}
+
+TEST(TurnLimitTest, ARefusalIsSentWholeWhateverRoomIsLeft) {
+    WithBench("LimitLongRefusal", [](TurnBench& bench) {
+        bench.page.route = "booking";
+        const std::string field(2'000, 'x');
+        bench.claude->QueueResponse(ResponseJson("[" + ToolUse("t1", "page_fill_form",
+            R"({"form":"booking_note","values":[{"field":")" + field + R"(","value":"a"}]})") + "]",
+            "tool_use", kPromptCeilingTokens - 100));
+        bench.claude->QueueText("I couldn't fill that in.");
+        EXPECT_EQ(bench.Say("Fill it in").text, "I couldn't fill that in.");
+        EXPECT_THAT(bench.LastContent(), HasSubstr("The form has no field " + field));
+        EXPECT_THAT(bench.LastContent(), Not(HasSubstr("too long to read")));
+    });
+}
+
+TEST(TurnLimitTest, AResultThatWouldPassTheCeilingIsntSentAndASmallerOneCanBeAskedFor) {
+    WithBench("LimitLongResult", [](TurnBench& bench) {
+        const std::string longText(20'000, 'x');  // 10,000 tokens, counted at two bytes each
+        bench.claude->QueueResponse(Call("t1", "things_find", longText, kPromptCeilingTokens - 5'000));
+        bench.claude->QueueResponse(Call("t2", "things_find", "a", kPromptCeilingTokens - 4'000));
+        bench.claude->QueueText("Found a.");
+        EXPECT_EQ(bench.Say("Look").text, "Found a.");
+        const std::vector<Claude::MessagesRequest> requests = bench.claude->GetRequests();
+        ASSERT_EQ(requests.size(), 3u);
+        EXPECT_THAT(requests[1].messages.back().contentJson, HasSubstr("too long to read"));
+        EXPECT_THAT(requests[1].messages.back().contentJson, Not(HasSubstr("xxx")));
+        EXPECT_EQ(requests[1].toolChoice, Claude::ToolChoice::Auto);
+        EXPECT_THAT(requests[2].messages.back().contentJson, HasSubstr("found"));
+
+        // Results in one step share the room, and one that fits is sent whole.
+        const std::string half(6'000, 'y');
+        bench.claude->QueueResponse(ResponseJson("[" + ToolUse("t3", "things_find", R"({"text":")" + half + R"("})")
+            + "," + ToolUse("t4", "things_find", R"({"text":")" + half + R"("})") + "]",
+            "tool_use", kPromptCeilingTokens - 5'000));
+        bench.claude->QueueText("One of them.");
+        bench.Say("Look at both");
+        const std::string results = bench.LastContent();
+        const auto blocks = Claude::RawElements(results);
+        ASSERT_TRUE(blocks);
+        ASSERT_EQ(blocks->size(), 2u);
+        EXPECT_THAT(std::string((*blocks)[0]), HasSubstr(half));
+        EXPECT_THAT(std::string((*blocks)[1]), HasSubstr("too long to read"));
+    });
+}
+
+TEST(TurnLimitTest, AConfirmedCardsAnswerHasItsToolsAndItsLongResultIsKeptOutOfTheChat) {
+    WithBench("LimitCard", [](TurnBench& bench) {
+        bench.claude->QueueResponse(Call("t1", "thing_change", "a", kLongestConversationTokens + 1));
+        const TurnReply asked = bench.Say("Change a");
+        ASSERT_TRUE(asked.card);
+        EXPECT_TRUE(asked.conversationOver);
+        bench.claude->QueueResponse(Call("t2", "things_find", "a", kLongestConversationTokens + 200));
+        bench.claude->QueueText("Changed, and here it is.");
+        const TurnReply done = bench.Answer(asked.card->actionId, true);
+        EXPECT_EQ(done.text, "Changed, and here it is.");
+        EXPECT_THAT(bench.log->calls, Contains("things_find a"));
+
+        const std::string longText(20'000, 'x');
+        bench.claude->QueueResponse(Call("t3", "thing_change", longText, kPromptCeilingTokens - 5'000));
+        const TurnReply longer = bench.Say("Change x");
+        ASSERT_TRUE(longer.card);
+        bench.claude->QueueText("Changed.");
+        EXPECT_EQ(bench.Answer(longer.card->actionId, true).cardStatus, "done");
+        EXPECT_THAT(bench.LastContent(), HasSubstr("This ran, but its result is too long to read"));
+        EXPECT_THAT(bench.LastContent(), Not(HasSubstr("xxx")));
+        EXPECT_THAT(TableHelpers::AssistantActions(bench.db.GetDatabaseHelper())
+                        .GetAction(bench.txn, longer.card->actionId)
+                        .at(std::string(DbSchema::kAssistantActionsResultJson)),
+            HasSubstr("xxx")) << "the record has all of it";
+    });
+}
+
+TEST(TurnLimitTest, AMessageThereIsNoRoomForStartsAgain) {
+    WithBench("LimitNoRoom", [](TurnBench& bench) {
+        bench.claude->QueueResponse(Words("Fine.", kLongestConversationTokens));
+        EXPECT_FALSE(bench.Say("At the limit").conversationOver);
+        const int64_t first = bench.conversation;
+        bench.claude->QueueText("Hello.");
+        const TurnReply reply = bench.Say(std::string(2'000, 'a'));
+        EXPECT_TRUE(reply.newConversation);
+        EXPECT_NE(reply.conversationId, first);
+        EXPECT_EQ(bench.LastRequest().messages.size(), 2u);
+        EXPECT_EQ(bench.LastRequest().toolChoice, Claude::ToolChoice::Auto);
+        bench.conversation = first;
+        EXPECT_EQ(bench.Status(), "capped");
+    });
+}
+
+TEST(TurnLimitTest, AMessageStartsAgainWhenAnOrdinaryResultWouldntFit) {
+    WithBench("LimitLookupRoom", [](TurnBench& bench) {
+        const std::string openings(13'000, 'x');  // what a real answer's lookups came to
+        // Room for the words, but not for what they need looked up.
+        bench.claude->QueueResponse(Words("Fine.", 94'500));
+        EXPECT_FALSE(bench.Say("Hi").conversationOver);
+        const int64_t first = bench.conversation;
+        bench.claude->QueueResponse(Call("t1", "things_find", openings, 60'000));
+        bench.claude->QueueResponse(Words("At 9.", 65'000));
+        const TurnReply reply = bench.Say("When is yoga on Saturday?");
+        EXPECT_TRUE(reply.newConversation);
+        EXPECT_NE(reply.conversationId, first);
+        EXPECT_THAT(bench.LastContent(), HasSubstr(openings));
+
+        // The fullest chat that goes on has room for it.
+        bench.claude->QueueResponse(Words("Fine.", 87'500));
+        bench.Say("Thanks");
+        bench.claude->QueueResponse(Call("t2", "things_find", openings, 87'900));
+        bench.claude->QueueResponse(Words("At 10.", 93'000));
+        const TurnReply next = bench.Say("And on Sunday?");
+        EXPECT_FALSE(next.newConversation);
+        EXPECT_THAT(bench.LastContent(), HasSubstr(openings));
+        EXPECT_THAT(bench.LastContent(), Not(HasSubstr("too long to read")));
+    });
+}
+
+// Words that are never thrown away.
+
+// The good answer, and a page_open that forgot which booking.
+std::string RefusedPage(const std::string& id, const std::string& words) {
+    return ResponseJson(R"([{"type":"text","text":")" + words + R"("},)"
+        + ToolUse(id, "page_open", R"({"route":"booking","params":[]})") + "]", "tool_use");
+}
+
+TEST(TurnWordsTest, WordsBesideARefusedPageAreTheAnswerOnce) {
+    WithBench("WordsRefusedPage", [](TurnBench& bench) {
+        const std::string words = "Yes, Caleb has openings Thu Dec 31 at 11:00 AM.";
+        bench.claude->QueueResponse(RefusedPage("t1", words));
+        bench.claude->QueueResponse(kEmptyReply);
+        const TurnReply reply = bench.Say("You can't look up his availability?");
+        EXPECT_EQ(reply.text, words);
+        EXPECT_THAT(reply.actions, IsEmpty());
+        EXPECT_EQ(bench.txn.RunSqlStatementReturningOneValue(
+            "SELECT display_text FROM assistant_messages WHERE id = $1", std::to_string(reply.messageId)), words);
+        EXPECT_EQ(bench.claude->GetRequests().size(), 2u) << "it has its answer: nothing more to ask for";
+        const std::string results = bench.LastContent();
+        EXPECT_THAT(results, HasSubstr("Call things_find to get it"));
+        EXPECT_THAT(results, HasSubstr("already part of your reply"));
+        EXPECT_THAT(results, HasSubstr("One of these calls did nothing"));
+
+        // It opens the page after all, writing the same again beside it and after.
+        bench.claude->QueueResponse(RefusedPage("t2", words));
+        bench.claude->QueueResponse(ResponseJson(R"([{"type":"text","text":")" + words + R"("},)"
+            + ToolUse("t3", "page_open", R"({"route":"booking","params":[{"name":"id","value":"7"}]})") + "]",
+            "tool_use"));
+        bench.claude->QueueText(words);
+        const TurnReply again = bench.Say("And now?");
+        EXPECT_EQ(again.text, words);
+        EXPECT_EQ(again.actions.size(), 1u);
+        EXPECT_THAT(bench.LastContent(), Not(HasSubstr("One of these calls did nothing")));
+
+        // What is new still comes after.
+        bench.claude->QueueResponse(RefusedPage("t4", words));
+        bench.claude->QueueText("Which day?");
+        EXPECT_EQ(bench.Say("Hm").text, words + "\n\nWhich day?");
+    });
+}
+
+TEST(TurnWordsTest, OnlyTheLastPartWrittenAgainIsShownOnce) {
+    WithBench("WordsLastPartAgain", [](TurnBench& bench) {
+        bench.claude->QueueResponse(RefusedPage("t1", "It opens at 9."));
+        bench.claude->QueueResponse(RefusedPage("t2", "Bring a mat."));
+        bench.claude->QueueText("Bring a mat.");
+        EXPECT_EQ(bench.Say("When?").text, "It opens at 9.\n\nBring a mat.");
+        // The end of a part isn't the part: this one is new.
+        bench.claude->QueueResponse(RefusedPage("t3", "It opens at 9."));
+        bench.claude->QueueText("at 9.");
+        EXPECT_EQ(bench.Say("When?").text, "It opens at 9.\n\nat 9.");
+    });
+}
+
+TEST(TurnWordsTest, AnEmptyReplyAfterALookupGetsASecondTryWhateverWasSaidBefore) {
+    WithBench("WordsLookupSince", [](TurnBench& bench) {
+        const LogCapture log;
+        const std::string before = "Let me open Caleb's page.";
+        bench.claude->QueueResponse(RefusedPage("t1", before));
+        bench.claude->QueueToolUse("t2", "things_find", R"({"text":"a"})");
+        bench.claude->QueueResponse(kEmptyReply);
+        bench.claude->QueueText("He has openings on Thursday.");
+        EXPECT_EQ(bench.Say("Can you show me Caleb's availability?").text,
+            before + "\n\nHe has openings on Thursday.");
+        EXPECT_EQ(bench.LastRequest().toolChoice, Claude::ToolChoice::None);
+        EXPECT_THAT(bench.LastContent(), HasSubstr("only what you wrote before your last tool calls"));
+        EXPECT_EQ(log.Count("event=no_words"), 0);
+
+        // Empty twice: the person hears that it went wrong, and the log counts it.
+        bench.claude->QueueResponse(RefusedPage("t3", before));
+        bench.claude->QueueToolUse("t4", "things_find", R"({"text":"a"})");
+        bench.claude->QueueResponse(kEmptyReply);
+        bench.claude->QueueResponse(kEmptyReply);
+        const TurnReply nothing = bench.Say("And now?");
+        EXPECT_THAT(nothing.text, StartsWith(before + "\n\nSomething went wrong"));
+        EXPECT_EQ(log.Count("event=no_words"), 1);
+
+        // Words after the lookup are its answer: nothing more to ask for.
+        const size_t sent = bench.claude->GetRequests().size();
+        bench.claude->QueueResponse(RefusedPage("t5", before));
+        bench.claude->QueueToolUse("t6", "things_find", R"({"text":"a"})");
+        bench.claude->QueueResponse(RefusedPage("t7", "Thursday is open."));
+        bench.claude->QueueResponse(kEmptyReply);
+        EXPECT_EQ(bench.Say("Which day?").text, before + "\n\nThursday is open.");
+        EXPECT_EQ(bench.claude->GetRequests().size(), sent + 4);
+    });
+}
+
+TEST(TurnWordsTest, WordsWrittenAgainAreOneMessageWhenTheChatIsLoadedAgain) {
+    WithBench("WordsStoredOnce", [](TurnBench& bench) {
+        const std::string words = "Yes, Caleb has openings.";
+        // The assistant's messages as loading the chat lists them: every row with text.
+        const auto listed = [&bench] {
+            return bench.txn.RunSqlStatementReturningOneValue(
+                "SELECT string_agg(display_text, '|' ORDER BY position) FROM assistant_messages "
+                "WHERE role = 'assistant' AND display_text <> '' AND conversation_id = $1",
+                std::to_string(bench.conversation));
+        };
+        const auto textOf = [&bench](int64_t messageId) {
+            return bench.txn.RunSqlStatementReturningOneValue(
+                "SELECT display_text FROM assistant_messages WHERE id = $1", std::to_string(messageId));
+        };
+        bench.claude->QueueResponse(RefusedPage("t1", words));
+        bench.claude->QueueText(words);
+        const TurnReply reply = bench.Say("Is Caleb free?");
+        EXPECT_EQ(reply.text, words);
+        EXPECT_EQ(listed(), words);
+        EXPECT_EQ(textOf(reply.messageId), words) << "a thumb goes to the words";
+
+        // Beside a second page and a lookup too, and beside a card.
+        bench.claude->QueueResponse(RefusedPage("t2", "Which day?"));
+        bench.claude->QueueResponse(RefusedPage("t3", "Which day?"));
+        bench.claude->QueueResponse(WordsBeside("t4", "Which day?", {"things_find"}));
+        bench.claude->QueueResponse(WordsBeside("t5", "Which day?", {"thing_change"}));
+        const TurnReply card = bench.Say("Book it");
+        ASSERT_TRUE(card.card);
+        EXPECT_EQ(card.text, "Which day?");
+        EXPECT_EQ(listed(), words + "|Which day?");
+        EXPECT_EQ(textOf(card.messageId), "Which day?");
+        EXPECT_THAT(BodyStart(bench.LastRequest()), HasSubstr("Which day?")) << "the model still has them";
+    });
+}
+
+TEST(TurnWordsTest, WordsBesideAPageThatWasNeverTriedAreKeptToo) {
+    WithBench("WordsSkippedPage", [](TurnBench& bench) {
+        std::string calls = "[";
+        for (int i = 1; i < kMostToolCalls; ++i) {
+            calls += (i > 1 ? "," : "") + ToolUse("t" + std::to_string(i), "things_find", R"({"text":"a"})");
+        }
+        // The last call of the turn's twelve is a page, and one more is past them.
+        bench.claude->QueueResponse(ResponseJson(calls + "]", "tool_use"));
+        const std::string home = R"({"route":"home","params":[]})";
+        bench.claude->QueueResponse(ResponseJson(R"([{"type":"text","text":"It opens at 9."},)"
+            + ToolUse("p1", "page_open", home) + "," + ToolUse("p2", "page_open", home) + "]", "tool_use"));
+        bench.claude->QueueResponse(kEmptyReply);
+        const TurnReply reply = bench.Say("When?");
+        EXPECT_EQ(reply.text, "It opens at 9.");
+        EXPECT_EQ(reply.actions.size(), 1u);
+        EXPECT_THAT(bench.LastContent(), HasSubstr("Too many tool calls"));
+    });
+}
+
+TEST(TurnWordsTest, WordsBesideARefusedCartArentTheAnswer) {
+    WithBench("WordsRefusedCart", [](TurnBench& bench) {
+        bench.claude->QueueResponse(ResponseJson(R"([{"type":"text","text":"It's in your cart."},)"
+            + ToolUse("t1", "cart_add", R"({"wrong":"a"})") + "]", "tool_use"));
+        bench.claude->QueueText("I couldn't add it.");
+        EXPECT_EQ(bench.Say("Book a").text, "I couldn't add it.");
+        EXPECT_THAT(bench.LastContent(), Not(HasSubstr(kNoteStart)));
+    });
+}
+
+TEST(TurnWordsTest, AnEmptyReplyGetsASecondTryAlsoWhenTheToolsAreGone) {
+    WithBench("WordsSecondTry", [](TurnBench& bench) {
+        // At the ceiling.
+        bench.claude->QueueResponse(Call("t1", "things_find", "a", kPromptCeilingTokens));
+        bench.claude->QueueResponse(kEmptyReply);
+        bench.claude->QueueText("There is one.");
+        EXPECT_EQ(bench.Say("How many?").text, "There is one.");
+        std::vector<Claude::MessagesRequest> requests = bench.claude->GetRequests();
+        ASSERT_EQ(requests.size(), 3u);
+        EXPECT_EQ(requests[1].toolChoice, Claude::ToolChoice::None);
+        EXPECT_THAT(bench.LastContent(), HasSubstr("in words"));
+
+        // On the last call a message gets.
+        for (int i = 1; i < kMostModelCalls; ++i) {
+            bench.claude->QueueToolUse("u" + std::to_string(i), "things_find", R"({"text":"a"})");
+        }
+        bench.claude->QueueResponse(kEmptyReply);
+        bench.claude->QueueText("Still one.");
+        EXPECT_EQ(bench.Say("Are you sure?").text, "Still one.");
+        requests = bench.claude->GetRequests();
+        ASSERT_EQ(requests.size(), 3u + kMostModelCalls + 1u);
+        EXPECT_EQ(requests.back().toolChoice, Claude::ToolChoice::None);
+    });
+}
+
+TEST(TurnWordsTest, AnEmptyReplyBeforeAnyToolGetsASecondTryTheApiTakes) {
+    WithBench("WordsFirstReplyEmpty", [](TurnBench& bench) {
+        bench.claude->QueueResponse(kEmptyReply);
+        bench.claude->QueueText("Hello.");
+        const TurnReply reply = bench.Say("Hi");
+        EXPECT_EQ(reply.text, "Hello.");
+        const std::vector<Claude::Message> messages = bench.LastRequest().messages;
+        ASSERT_EQ(messages.size(), 4u);
+        EXPECT_EQ(messages[1].role, Claude::Role::System);
+        EXPECT_EQ(messages[2].role, Claude::Role::Assistant) << "no user message straight after a system one";
+        EXPECT_EQ(messages[3].role, Claude::Role::User);
+        EXPECT_THAT(messages[3].contentJson, HasSubstr(kNoteStart));
+        EXPECT_EQ(bench.txn.RunSqlStatementReturningOneValue(
+            "SELECT COUNT(*) FROM assistant_messages WHERE display_text <> ''"), "2") << "nobody sees the rest";
+
+        // After a pause the last message is Claude's own.
+        bench.claude->QueueResponse(ResponseJson(R"([{"type":"text","text":"Searching"}])", "pause_turn"));
+        bench.claude->QueueResponse(kEmptyReply);
+        bench.claude->QueueText("Found.");
+        EXPECT_EQ(bench.Say("Find it").text, "Found.");
+        const std::vector<Claude::Message> paused = bench.LastRequest().messages;
+        EXPECT_EQ(paused.back().role, Claude::Role::User);
+        EXPECT_THAT(paused[paused.size() - 2].contentJson, HasSubstr("Searching"));
+    });
+}
+
+TEST(TurnWordsTest, TwoEmptyRepliesSaySomethingWentWrongAndTheLogCountsThem) {
+    WithBench("WordsTwiceEmpty", [](TurnBench& bench) {
+        const LogCapture log;
+        const auto emptyTwice = [&bench] {
+            bench.claude->QueueResponse(kEmptyReply);
+            bench.claude->QueueResponse(kEmptyReply);
+        };
+        const auto saysSo = [](const TurnReply& reply) {
+            EXPECT_THAT(reply.text, HasSubstr("omething went wrong"));
+            EXPECT_THAT(reply.text, HasSubstr("another try"));
+            EXPECT_THAT(reply.text, Not(HasSubstr("don't have an answer")));
+        };
+        const std::string line = "event=no_words conversation=" + std::to_string(bench.conversation);
+        bench.claude->QueueToolUse("t1", "things_find", R"({"text":"a"})");
+        emptyTwice();
+        const TurnReply nothing = bench.Say("Can you show me Caleb's availability?");
+        saysSo(nothing);
+        EXPECT_THAT(nothing.text, Not(HasSubstr("That worked")));
+        EXPECT_EQ(bench.claude->GetRequests().size(), 3u) << "one second try, and no third";
+        EXPECT_EQ(log.Count(line), 1);
+
+        bench.claude->QueueToolUse("t2", "cart_add", R"({"text":"a"})");
+        emptyTwice();
+        const TurnReply did = bench.Say("Book a");
+        saysSo(did);
+        EXPECT_THAT(did.text, StartsWith("That worked")) << "or they'd ask for it twice";
+        EXPECT_EQ(log.Count(line), 2);
+
+        TurnReply card = bench.Card("a");
+        emptyTwice();
+        const TurnReply changed = bench.Answer(card.card->actionId, true);
+        saysSo(changed);
+        EXPECT_THAT(changed.text, StartsWith("That worked"));
+        card = bench.Card("b");
+        emptyTwice();
+        const TurnReply cancelled = bench.Answer(card.card->actionId, false);
+        saysSo(cancelled);
+        EXPECT_THAT(cancelled.text, Not(HasSubstr("That worked")));
+        EXPECT_EQ(log.Count(line), 4);
+
+        bench.claude->QueueText("Yes.");
+        bench.Say("Are you there?");
+        EXPECT_EQ(log.Count("event=no_words"), 4) << "only when the line is shown";
     });
 }
 

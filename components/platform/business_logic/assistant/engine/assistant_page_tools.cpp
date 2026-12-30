@@ -42,7 +42,12 @@ Json::Value PairsSchema(std::string_view description, const std::string& nameKey
 AssistantTool OpenPage(
     std::shared_ptr<const AssistantCatalogs> mine, std::shared_ptr<PageState> page) {
     std::vector<std::string> names;
-    for (const CatalogRoute& route : mine->routes) names.push_back(route.name);
+    std::string needs;
+    for (const CatalogRoute& route : mine->routes) {
+        names.push_back(route.name);
+        const std::string need = NeedsText(route);
+        if (!need.empty()) needs += (needs.empty() ? "" : "; ") + need;
+    }
     AssistantTool tool;
     tool.name = "page_open";
     tool.kind = ToolKind::Page;
@@ -50,6 +55,10 @@ AssistantTool OpenPage(
     tool.description =
         "Opens a page of this website in the person's browser. Use it when they want to see or do "
         "something there. It never presses anything on the page.";
+    if (!needs.empty()) {
+        tool.description += " Some pages can't open without a value in params, so look it up first: "
+            + needs + ".";
+    }
     tool.schema = ObjectSchema({
         {"route", EnumSchema("The page, by its name in the site map", names)},
         {"params", PairsSchema(

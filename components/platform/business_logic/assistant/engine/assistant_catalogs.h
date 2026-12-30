@@ -39,6 +39,12 @@ struct CatalogParameter {
     CatalogValue value;
     Place place = Place::Path;  // a Path one is always required
     bool required = false;
+    // For a required one, so the model knows what to look up before it opens the
+    // page. Name only a tool that everyone who may open the page has.
+    std::string what{};  // in words, such as "which service"
+    std::string from{};  // the tool whose results have it, such as "services_find"
+
+    bool Needed() const { return required || place == Place::Path; }
 };
 
 struct CatalogAnchor {
@@ -79,8 +85,14 @@ struct AssistantCatalogs {
     Json::Value ToJson() const;
 };
 
+// What a page can't be opened without, in words: "service_booking needs productId
+// (which service, from services_find)". Empty when it needs nothing.
+std::string NeedsText(const CatalogRoute& route);
+
 // The address of `route` with these values, or std::nullopt with `problem`
-// saying which one is missing, unknown or wrong. State values aren't in it.
+// saying which one is missing, unknown or wrong, and for a missing or wrong one
+// the tool that gives it. An unknown or wrong one doesn't hide that a needed one
+// is missing. State values aren't in it.
 std::optional<std::string> BuildPath(
     const CatalogRoute& route, const std::map<std::string, std::string>& values,
     std::string* problem);

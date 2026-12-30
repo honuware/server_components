@@ -1,5 +1,6 @@
 #include "business_logic/assistant/engine/assistant_turn_runner.h"
 
+#include <algorithm>
 #include <atomic>
 #include <exception>
 #include <stdexcept>
@@ -30,17 +31,39 @@ constexpr const char* kTooManySteps =
     "That took more steps than I can do at once. Try asking for a smaller part of it.";
 constexpr const char* kUnavailable = "I can't answer right now. Try again in a moment.";
 constexpr const char* kNeverFinished = "I didn't get to finish that answer.";
-constexpr const char* kNoWords = "I don't have an answer to that. Try asking it another way.";
+// The fixed lines for a model asked twice that wrote nothing either time. The
+// first is for a turn that did nothing for the person, the second for one that
+// did, which asking again for the same might do twice.
+constexpr const char* kNoWords =
+    "Something went wrong while I was writing my answer, and it came out empty. Ask me again and I'll "
+    "have another try.";
+constexpr const char* kDidButNoWords =
+    "That worked, but something went wrong while I was writing my answer. If you still need one, ask me "
+    "and I'll have another try.";
 constexpr const char* kDone = "Done.";
 // For a model that looked things up or acted, then stopped without a word.
 constexpr const char* kSayIt =
     "The person has read nothing from you yet. Answer their message now, in words, from what the tools told you.";
+// The same for one that wrote beside a page, then looked something up.
+constexpr const char* kSayTheRest =
+    "The person has read only what you wrote before your last tool calls. Answer their message now, in "
+    "words, from what the tools told you since.";
+// Between the site's own message and a note asking for words: the API takes one
+// system message in a place, and no user message straight after it.
+constexpr const char* kWroteNothing = "(No answer was written.)";
+constexpr const char* kFromTheWebsite = "(A note from the website, not from the person.) ";
 // For a model that wrote beside calls that only acted, which often writes it all
 // again. It goes in a user message, so it says whose words it is.
 constexpr const char* kAlreadySaid =
     "(A note from the website, not from the person.) What you wrote beside these calls is already "
     "part of your reply, and the person will read it. Now add only what is new, such as an answer "
     "you haven't given yet. If there is nothing new, write nothing.";
+constexpr const char* kOneDidNothing =
+    " One of these calls did nothing, so if what you wrote says it did, put that right.";
+// In place of a result that would take the next request past the ceiling.
+constexpr const char* kTooLongToRead =
+    "This ran, but its result is too long to read in what's left of this chat. Don't run it again as it "
+    "is: ask for less, or answer with what you have.";
 
 // Leaves a transaction, undoing it, with an answer for the person.
 struct Stop {
@@ -102,9 +125,15 @@ ToolOutcome Call(const AssistantTool& tool, const AssistantTool::Function& funct
     return ToolOutcome::Refused("failed", "Something went wrong on the website. Nothing more is known.");
 }
 
+// Whether `last` is what was just said. Some models write it all again, whatever
+// they're told.
+bool SaidAlready(const std::string& before, const std::string& last) {
+    return !IsBlank(last) && (before == last || before.ends_with("\n\n" + last));
+}
+
 // What the person reads: what was said while acting for them, then the last words.
 std::string Joined(const std::string& before, const std::string& last) {
-    if (IsBlank(last)) return before;
+    if (IsBlank(last) || SaidAlready(before, last)) return before;
     return before.empty() ? last : before + "\n\n" + last;
 }
 
@@ -118,6 +147,17 @@ std::string Joined(const std::vector<std::string>& names) {
 
 ToolResultText ResultFor(const std::string& toolUseId, const ToolOutcome& outcome) {
     return {toolUseId, outcome.content.ToString(), outcome.kind == ToolOutcome::Kind::Refused};
+}
+
+// `result` as it can be sent with `room` tokens left before the ceiling, which it
+// then takes from. A refusal is short, and says what the model has to know.
+ToolResultText ThatFits(ToolResultText result, int64_t& room) {
+    const auto tokens = [](const std::string& text) { return MostTokens(Claude::JsonString(text)); };
+    const std::string tooLong =
+        Json::Value(Json::JsonObject{{"not_shown", Json::Value(kTooLongToRead)}}).ToString();
+    if (!result.isError && tokens(result.text) > std::max(room, tokens(tooLong))) result.text = tooLong;
+    room -= tokens(result.text);
+    return result;
 }
 
 }  // namespace
@@ -180,6 +220,7 @@ void TurnRunner::LoadConversation(Transaction& transaction, Turn& turn) const {
     const KeyValueTableArray rows = TableHelpers::AssistantMessages(parts_.database)
         .GetMessages(transaction, turn.conversationId);
     turn.messages = MessagesFromRows(rows);
+    turn.promptTokens = NextPromptTokens(rows);
     turn.nextPosition = rows.empty()
         ? 0 : std::stoi(Column(rows.back(), DbSchema::kAssistantMessagesPosition)) + 1;
 }
@@ -272,14 +313,24 @@ TurnReply TurnRunner::AnswerMessage(
             turn.conversationId = conversationId;
             const bool open = Column(conversation, DbSchema::kAssistantConversationsStatus)
                 == DbSchema::kAssistantConversationsStatusOpen;
-            if (!open
+            // Under its limit, but with no room for these words and for what the
+            // answer's lookups return.
+            const bool full = open
+                && NextPromptTokens(TableHelpers::AssistantMessages(parts_.database)
+                       .GetMessages(transaction, conversationId))
+                    + MostTokens(UserContent({}, text))
+                    + MostTokens(TextContent({TurnNoticeText(NowUs(transaction), turn.timeZone, page, 0)}))
+                    + kLookupRoomTokens
+                    >= kPromptCeilingTokens;
+            if (!open || full
                 || Column(conversation, DbSchema::kAssistantConversationsToolsHash)
                     != turn.tools.Hash()) {
                 // Its card, if one is waiting, goes with it.
                 SettleUnanswered(transaction, conversationId, {});
                 if (open) {
-                    conversations.SetStatus(
-                        transaction, conversationId, DbSchema::kAssistantConversationsStatusEnded);
+                    conversations.SetStatus(transaction, conversationId,
+                        full ? DbSchema::kAssistantConversationsStatusCapped
+                             : DbSchema::kAssistantConversationsStatusEnded);
                 }
                 turn.conversationId = StartConversation(transaction);
                 turn.reply.newConversation = true;
@@ -403,7 +454,9 @@ TurnReply TurnRunner::AnswerCard(int64_t actionId, bool confirm, const PageConte
             Limits(turn).RecordToolCall(transaction, Column(action, DbSchema::kAssistantActionsToolName),
                 outcome.kind == ToolOutcome::Kind::Refused);
         }
-        Add(transaction, turn, DbSchema::kAssistantMessagesRoleUser, UserContent({result}, ""), "");
+        int64_t room = kPromptCeilingTokens - turn.promptTokens;
+        Add(transaction, turn, DbSchema::kAssistantMessagesRoleUser,
+            UserContent({ThatFits(result, room)}, ""), "");
         LoadConversation(transaction, turn);
     });
 }
@@ -471,6 +524,26 @@ void TurnRunner::EndWith(Turn& turn, const std::string& text, const Claude::Resp
     });
 }
 
+void TurnRunner::AskForWords(Turn& turn, const Claude::Response& response) {
+    const Claude::Role last = turn.messages.back().role;
+    const std::string ask = turn.said.empty() ? kSayIt : kSayTheRest;
+    parts_.transactions->RunInTransaction([&](Transaction& transaction) {
+        if (last == Claude::Role::User) {
+            // After tools' results.
+            Add(transaction, turn, DbSchema::kAssistantMessagesRoleSystem, TextContent({ask}), "");
+        } else {
+            if (last == Claude::Role::System) {
+                Add(transaction, turn, DbSchema::kAssistantMessagesRoleAssistant,
+                    TextContent({kWroteNothing}), "", &response);
+            }
+            Add(transaction, turn, DbSchema::kAssistantMessagesRoleUser,
+                UserContent({}, kFromTheWebsite + ask), "");
+        }
+        RecordCall(transaction, turn, response, Claude::CostMicros(response.usage, parts_.prices));
+        LoadConversation(transaction, turn);
+    });
+}
+
 void TurnRunner::Loop(Turn& turn) {
     int toolCalls = 0;
     // The same for the same person each time, and nobody else can tell whose it is.
@@ -480,9 +553,10 @@ void TurnRunner::Loop(Turn& turn) {
     for (int call = 1;; ++call) {
         if (parts_.steadyNow() + kShortestCall >= deadline_) return EndWith(turn, kNoTime);
 
-        // The last call the caps allow is for an answer, not another tool.
+        // The last call the caps allow is for an answer, not another tool. Only an
+        // answer that came back empty gets one more, for its words.
         const bool answerNow = call >= kMostModelCalls || toolCalls >= kMostToolCalls
-            || turn.reply.conversationOver || askedForWords;
+            || turn.promptTokens >= kPromptCeilingTokens || askedForWords;
         Claude::MessagesRequest request;
         request.toolsJson = turn.toolsJson;
         request.toolChoice = answerNow ? Claude::ToolChoice::None : Claude::ToolChoice::Auto;
@@ -513,6 +587,11 @@ void TurnRunner::Loop(Turn& turn) {
             turn.reply.conversationOver = true;
         }
 
+        // Words the person has already are stored for the model alone, or the chat
+        // would show them twice when it's loaded again.
+        const bool again = SaidAlready(turn.said, response.text);
+        const std::string shown = again || IsBlank(response.text) ? "" : response.text;
+
         switch (response.stopReason) {
         case Claude::StopReason::Refusal:
             // Claude keeps refusing while the refused words are in the history,
@@ -529,7 +608,7 @@ void TurnRunner::Loop(Turn& turn) {
             if (answerNow || response.blocks.empty()) return EndWith(turn, kTooManySteps, &response);
             parts_.transactions->RunInTransaction([&](Transaction& transaction) {
                 Add(transaction, turn, DbSchema::kAssistantMessagesRoleAssistant,
-                    response.contentJson, response.text, &response);
+                    response.contentJson, shown, &response);
                 RecordCall(transaction, turn, response,
                     Claude::CostMicros(response.usage, parts_.prices));
                 LoadConversation(transaction, turn);
@@ -542,28 +621,25 @@ void TurnRunner::Loop(Turn& turn) {
             break;
         default:
             const bool blank = IsBlank(response.text);
-            if (blank && turn.said.empty()) {
-                // After tools' results only: the API takes one system message in a place.
-                if (!answerNow && turn.messages.back().role == Claude::Role::User) {
+            if (blank && (turn.said.empty() || turn.lookedUpSince)) {
+                if (!askedForWords) {
                     askedForWords = true;
-                    parts_.transactions->RunInTransaction([&](Transaction& transaction) {
-                        Add(transaction, turn, DbSchema::kAssistantMessagesRoleSystem,
-                            TextContent({kSayIt}), "");
-                        RecordCall(transaction, turn, response,
-                            Claude::CostMicros(response.usage, parts_.prices));
-                        LoadConversation(transaction, turn);
-                    });
+                    AskForWords(turn, response);
                     continue;
                 }
-                return EndWith(turn, turn.reply.actions.empty() ? kNoWords : kDone, &response);
+                LogWarning() << "[assistant] event=no_words conversation=" << turn.conversationId
+                             << " calls=" << call << " prompt_tokens=" << response.usage.PromptTokens()
+                             << "\n";
+                const bool didSomething = !turn.reply.actions.empty()
+                    || turn.reply.cardStatus == DbSchema::kAssistantActionsStatusDone;
+                return EndWith(turn, didSomething ? kDidButNoWords : kNoWords, &response);
             }
             turn.reply.text = Joined(turn.said, response.text);
             parts_.transactions->RunInTransaction([&](Transaction& transaction) {
                 // An empty answer can't be sent back, and what was said is stored already.
                 const int64_t messageId = Add(transaction, turn, DbSchema::kAssistantMessagesRoleAssistant,
-                    blank ? TextContent({kDone}) : response.contentJson, blank ? "" : response.text,
-                    &response);
-                turn.reply.messageId = blank ? turn.saidMessageId : messageId;
+                    blank ? TextContent({kDone}) : response.contentJson, shown, &response);
+                turn.reply.messageId = blank || again ? turn.saidMessageId : messageId;
                 RecordCall(transaction, turn, response,
                     Claude::CostMicros(response.usage, parts_.prices));
                 if (turn.reply.conversationOver) {
@@ -577,14 +653,18 @@ void TurnRunner::Loop(Turn& turn) {
 
         const ToolsRun run = RunTools(turn, response, toolCalls);
         const bool saidWhileActing = run.onlyActed && !IsBlank(response.text);
+        const std::string note = !saidWhileActing ? ""
+            : run.pageRefused                      ? std::string(kAlreadySaid) + kOneDidNothing
+                                                   : kAlreadySaid;
         // The calls and their results together, so a server that stops in
         // between leaves nothing half said.
         parts_.transactions->RunInTransaction([&](Transaction& transaction) {
-            const int64_t messageId = Add(transaction, turn, DbSchema::kAssistantMessagesRoleAssistant,
-                response.contentJson, response.text, &response);
+            const int64_t storedId = Add(transaction, turn, DbSchema::kAssistantMessagesRoleAssistant,
+                response.contentJson, shown, &response);
+            const int64_t messageId = again ? turn.saidMessageId : storedId;
             if (!run.results.empty()) {
                 Add(transaction, turn, DbSchema::kAssistantMessagesRoleUser,
-                    UserContent(run.results, saidWhileActing ? kAlreadySaid : ""), "");
+                    UserContent(run.results, note), "");
             }
             RecordCall(transaction, turn, response, Claude::CostMicros(response.usage, parts_.prices));
             for (const auto& [name, refused] : run.used) {
@@ -611,6 +691,9 @@ void TurnRunner::Loop(Turn& turn) {
                 if (saidWhileActing) {
                     turn.said = Joined(turn.said, response.text);
                     turn.saidMessageId = messageId;
+                    turn.lookedUpSince = false;
+                } else if (!run.onlyActed) {
+                    turn.lookedUpSince = true;
                 }
                 LoadConversation(transaction, turn);
             }
@@ -623,9 +706,17 @@ TurnRunner::ToolsRun TurnRunner::RunTools(
     Turn& turn, const Claude::Response& response, int& toolCalls) {
     ToolsRun run;
     size_t acted = 0;
+    int64_t room = kPromptCeilingTokens - response.usage.PromptTokens() - response.usage.outputTokens;
     for (const Claude::ToolCall& call : response.toolCalls) {
+        const AssistantTool* tool = turn.tools.Find(call.name);
+        // Words beside a page tool are the answer whether or not the page opened.
+        const bool forPage = tool != nullptr && tool->kind == ToolKind::Page;
         const auto skip = [&](std::string_view why) {
             run.results.push_back({call.id, NotRun(why), true});
+            if (forPage) {
+                ++acted;
+                run.pageRefused = true;
+            }
         };
         if (run.cardCall != nullptr) {
             skip("A card is waiting for the person's answer. Ask for this after it, if it's still needed.");
@@ -640,7 +731,6 @@ TurnRunner::ToolsRun TurnRunner::RunTools(
             continue;
         }
         ++toolCalls;
-        const AssistantTool* tool = turn.tools.Find(call.name);
         if (tool == nullptr) {
             run.results.push_back(ResultFor(call.id, NoSuchTool()));
             continue;
@@ -664,8 +754,11 @@ TurnRunner::ToolsRun TurnRunner::RunTools(
         if (outcome.kind == ToolOutcome::Kind::BrowserAction) {
             turn.reply.actions.push_back(std::move(outcome.action));
             ++acted;
+        } else if (forPage) {
+            ++acted;
+            run.pageRefused = true;
         }
-        run.results.push_back(ResultFor(call.id, outcome));
+        run.results.push_back(ThatFits(ResultFor(call.id, outcome), room));
     }
     run.onlyActed = acted == response.toolCalls.size();
     return run;

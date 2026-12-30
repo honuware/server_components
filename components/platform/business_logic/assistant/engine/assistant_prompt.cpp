@@ -351,6 +351,24 @@ std::vector<Claude::Message> MessagesFromRows(const KeyValueTableArray& rows) {
     return messages;
 }
 
+int64_t MostTokens(std::string_view text) {
+    return static_cast<int64_t>(text.size() / 2 + 1);
+}
+
+int64_t NextPromptTokens(const KeyValueTableArray& rows) {
+    int64_t added = 0;
+    for (auto row = rows.rbegin(); row != rows.rend(); ++row) {
+        const auto tokens = [&](std::string_view column) { return std::stoll(Column(*row, column)); };
+        const int64_t prompt = tokens(DbSchema::kAssistantMessagesInputTokens)
+            + tokens(DbSchema::kAssistantMessagesCacheReadTokens)
+            + tokens(DbSchema::kAssistantMessagesCacheWrite5mTokens)
+            + tokens(DbSchema::kAssistantMessagesCacheWrite1hTokens);
+        if (prompt > 0) return prompt + tokens(DbSchema::kAssistantMessagesOutputTokens) + added;
+        added += MostTokens(Column(*row, DbSchema::kAssistantMessagesContentJson));
+    }
+    return 0;
+}
+
 std::vector<std::string> UnansweredToolUses(const KeyValueTableArray& rows) {
     std::set<std::string> answered;
     for (auto row = rows.rbegin(); row != rows.rend(); ++row) {
