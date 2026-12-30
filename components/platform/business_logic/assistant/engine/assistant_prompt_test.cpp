@@ -186,6 +186,25 @@ TEST(AssistantPromptTest, NeighbouringUserRowsAreOneMessageAndTheRestStayAsTheyA
     EXPECT_EQ(messages[3].contentJson, "[1,2,3]");
 }
 
+TEST(AssistantPromptTest, TheNextPromptIsWhatWasCountedAndWhatWasAddedSince) {
+    const auto row = [](const std::string& content, int input, int output, int cached) {
+        KeyValueTable one = Row("assistant", content);
+        one[std::string(DbSchema::kAssistantMessagesInputTokens)] = std::to_string(input);
+        one[std::string(DbSchema::kAssistantMessagesOutputTokens)] = std::to_string(output);
+        one[std::string(DbSchema::kAssistantMessagesCacheReadTokens)] = std::to_string(cached);
+        one[std::string(DbSchema::kAssistantMessagesCacheWrite5mTokens)] = std::to_string(cached);
+        one[std::string(DbSchema::kAssistantMessagesCacheWrite1hTokens)] = std::to_string(cached);
+        return one;
+    };
+    EXPECT_EQ(MostTokens(""), 1);
+    EXPECT_EQ(MostTokens(std::string(100, 'a')), 51);
+    EXPECT_EQ(NextPromptTokens({}), 0);
+    EXPECT_EQ(NextPromptTokens({row(std::string(100, 'a'), 0, 0, 0)}), 0) << "nothing counted yet";
+    EXPECT_EQ(NextPromptTokens({row("[]", 900, 900, 900), row("[]", 10, 5, 100),
+                  row(std::string(100, 'a'), 0, 0, 0), row(std::string(20, 'a'), 0, 0, 0)}),
+        10 + 5 + 300 + 51 + 11);
+}
+
 TEST(AssistantPromptTest, ACallWithNoResultIsFound) {
     const KeyValueTable calls = Row("assistant",
         "[" + Assistant::Test::ToolUse("t1", "a", "{}") + "," + Assistant::Test::ToolUse("t2", "b", "{}") + "]");

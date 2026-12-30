@@ -106,6 +106,15 @@ std::string UserContent(const std::vector<ToolResultText>& results, std::string_
 // card was shown, then the card's own.
 std::vector<Claude::Message> MessagesFromRows(const KeyValueTableArray& rows);
 
+// The most tokens `text` could plausibly be. The helpdesk's own requests measure
+// about 2.75 bytes a token; this counts 2, so it's over rather than under.
+int64_t MostTokens(std::string_view text);
+
+// How many tokens a request with these rows would have in its prompt, at most:
+// what Claude counted for the last answer, that answer, and an estimate of what
+// was added since. 0 before the first answer, when nothing has been counted.
+int64_t NextPromptTokens(const KeyValueTableArray& rows);
+
 // The tool calls at the end of the conversation that have no result yet.
 std::vector<std::string> UnansweredToolUses(const KeyValueTableArray& rows);
 
