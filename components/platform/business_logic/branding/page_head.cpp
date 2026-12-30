@@ -4,6 +4,7 @@
 #include <utility>
 
 #include "util/logging.h"
+#include "util/web_origin.h"
 
 namespace Branding {
 
@@ -22,6 +23,19 @@ bool& CanonicalLinksSlot() {
 SiteHeadExtrasLookup& ExtrasSlot() {
     static SiteHeadExtrasLookup lookup;
     return lookup;
+}
+
+// Adds the origin of `address` to `origins`, unless it has none that may go in a
+// security policy or is there already.
+void AddOrigin(std::vector<std::string>& origins, std::string_view address) {
+    // NormalizeHttpsOrigin reads "fonts/site.css" as a host; in a page it's a path.
+    if (!address.starts_with("https://")) {
+        return;
+    }
+    const std::string origin = Util::NormalizeHttpsOrigin(address).origin;
+    if (!origin.empty() && std::find(origins.begin(), origins.end(), origin) == origins.end()) {
+        origins.push_back(origin);
+    }
 }
 
 void AddLine(std::string& html, std::string_view line) {
@@ -228,6 +242,18 @@ std::string RenderPageHead(const PageHead& head) {
                           "</script>");
     }
     return html;
+}
+
+PageSources PageSourcesOf(const PageHead& head) {
+    PageSources sources;
+    for (const std::string& stylesheet : head.stylesheets) {
+        AddOrigin(sources.styles, stylesheet);
+        AddOrigin(sources.fonts, stylesheet);
+    }
+    for (const FontPreconnect& preconnect : head.preconnects) {
+        AddOrigin(sources.fonts, preconnect.href);
+    }
+    return sources;
 }
 
 Json::Value PageHeadToJson(const PageHead& head) {

@@ -17,11 +17,13 @@
 #include "business_logic/tenancy/tenant_header.h"
 #include "db_schema/people.h"
 #include "db_schema/roles.h"
+#include "db_schema/site_fonts.h"
 #include "endpoints/endpoint_test_helper.h"
 #include "endpoints/web_app.h"
 #include "sql_util/table_helpers/people.h"
 #include "sql_util/table_helpers/role_assignments.h"
 #include "sql_util/table_helpers/roles.h"
+#include "sql_util/table_helpers/site_fonts.h"
 #include "db_schema/tenant_domains.h"
 #include "sql_util/table_helpers/tenant_domains.h"
 #include "test/src/util/control_tables.h"
@@ -30,6 +32,8 @@
 #include "util/secrets/secret_keys.h"
 #include "util/secrets/secrets_helper.h"
 #include "util/secrets/secrets_helper_test_util.h"
+#include "util/secrets/site_settings_generation.h"
+#include "util/web_origin.h"
 #include "util/thread_pool.h"
 
 namespace Endpoints {
@@ -248,6 +252,176 @@ TEST(PageRouteTest, AFontSavedOnSiteFontsIsOnTheNextPage) {
         crow::response after = Get(endpointHelper, "/");
         EXPECT_TRUE(Contains(after.body, "family=Lora:wght@400")) << after.body;
         EXPECT_FALSE(Contains(after.body, "family=Barlow"));
+    });
+    Auth::ServerConfig::Shutdown();
+}
+
+// ---- the security policy a page is sent with in production mode ----
+
+// The server in production mode, with the middleware that sends the policy on.
+void StartProductionMode(Transaction& transaction, EndpointTestHelper& endpointHelper) {
+    auto secrets = endpointHelper.GetSecretsHelper();
+    secrets->AddSecret(transaction, Secrets::kServerProductionMode, "true");
+    secrets->AddSecret(transaction, Secrets::kWebsiteAddress, "studio.test");
+    Auth::ServerConfig::Initialize(transaction, secrets, &endpointHelper.GetWebApp());
+    endpointHelper.GetWebApp().GetApp().get_middleware<SecurityHeaders>().SetEnabled(true);
+}
+
+// Get(), with the middleware run after the route as Crow runs it on a real
+// connection (handle_full doesn't).
+crow::response GetWithPolicy(
+    EndpointTestHelper& endpointHelper, const std::string& url, const std::string& ifNoneMatch = "") {
+    auto& app = endpointHelper.GetWebApp().GetApp();
+    WebApp::AppType::context_t middlewareContext{};
+    crow::request req;
+    req.method = crow::HTTPMethod::Get;
+    req.url = url;
+    req.middleware_context = &middlewareContext;
+    if (!ifNoneMatch.empty()) {
+        req.add_header("If-None-Match", ifNoneMatch);
+    }
+    crow::response resp;
+    app.handle_full(req, resp);
+    ThreadPool::GetInstance().Shutdown();
+    app.get_middleware<SecurityHeaders>().after_handle(
+        req, resp, app.get_context<SecurityHeaders>(req));
+    return resp;
+}
+
+// One directive's sources, each with a space on both sides: " 'self' https://a.test ".
+std::string SourcesIn(const std::string& policy, const std::string& directive) {
+    const std::size_t start = policy.find(directive + " ");
+    if (start == std::string::npos) {
+        return "";
+    }
+    const std::size_t from = start + directive.size();
+    return policy.substr(from, policy.find(';', from) - from) + " ";
+}
+
+// The addresses of the page's links of one kind, in the order they're in.
+std::vector<std::string> LinksIn(const std::string& html, const std::string& rel) {
+    const std::string start = "<link rel=\"" + rel + "\" href=\"";
+    std::vector<std::string> links;
+    for (std::size_t at = html.find(start); at != std::string::npos; at = html.find(start, at)) {
+        at += start.size();
+        links.push_back(html.substr(at, html.find('"', at) - at));
+    }
+    return links;
+}
+
+// A family from a font site of its own, in use.
+void AddFontSite(
+    Transaction& transaction, TestDatabaseUtil& testDb, const std::string& key,
+    const std::string& baseUrl, const std::string& preconnects) {
+    TableHelpers::SiteFonts fonts(testDb.GetDatabaseHelper());
+    const int64_t source =
+        fonts.AddSource(transaction, key, key, baseUrl, "display=swap", preconnects);
+    fonts.AddFont(transaction, "Family " + key, "sans-serif",
+                  DbSchema::kSiteFontSourceKindCdn, source, "family=" + key, 10);
+    Secrets::NoteSiteSettingsChanged();
+}
+
+TEST(PageRouteTest, ThePolicyNamesEverySiteTheHeadLoadsAStylesheetFrom) {
+    Auth::ServerConfig::Shutdown();
+    TestDatabaseUtil testDb;
+    testDb.RunInTransaction("PageRoutePolicy", [&](Transaction& transaction) {
+        ScopedPageTags noPageTags(nullptr);
+        EndpointTestHelper endpointHelper(transaction, testDb);
+        StartProductionMode(transaction, endpointHelper);
+        ShellServer shellServer;
+        endpointHelper.GetWebApp().SetPageShellSource(shellServer.MakeSource());
+        AddFontSite(transaction, testDb, "google", "https://fonts.googleapis.com/css2",
+                    "https://fonts.googleapis.com|false\nhttps://fonts.gstatic.com|true");
+        AddFontSite(transaction, testDb, "other", "https://type.example:8443/css", "");
+
+        crow::response page = GetWithPolicy(endpointHelper, "/account/profile");
+        ASSERT_EQ(page.code, 200) << page.body;
+        const std::string policy = page.get_header_value("Content-Security-Policy");
+        EXPECT_EQ(SourcesIn(policy, "base-uri"), " 'self' ") << policy;
+        const std::vector<std::string> stylesheets = LinksIn(page.body, "stylesheet");
+        ASSERT_EQ(stylesheets.size(), 2u) << page.body;
+        for (const std::string& stylesheet : stylesheets) {
+            const std::string origin = " " + Util::NormalizeHttpsOrigin(stylesheet).origin + " ";
+            EXPECT_TRUE(Contains(SourcesIn(policy, "style-src"), origin)) << stylesheet << policy;
+            EXPECT_TRUE(Contains(SourcesIn(policy, "font-src"), origin)) << stylesheet << policy;
+        }
+        const std::vector<std::string> preconnects = LinksIn(page.body, "preconnect");
+        ASSERT_EQ(preconnects.size(), 2u) << page.body;
+        for (const std::string& preconnect : preconnects) {
+            EXPECT_TRUE(Contains(SourcesIn(policy, "font-src"), " " + preconnect + " ")) << policy;
+        }
+        EXPECT_EQ(SourcesIn(policy, "script-src"), " 'self' ");
+        EXPECT_EQ(SourcesIn(policy, "connect-src"), " 'self' ");
+        EXPECT_EQ(SourcesIn(policy, "default-src"), " 'self' ");
+
+        // The same from the cache, and with a 304.
+        EXPECT_EQ(GetWithPolicy(endpointHelper, "/account/profile")
+                      .get_header_value("Content-Security-Policy"), policy);
+        crow::response unchanged =
+            GetWithPolicy(endpointHelper, "/account/profile", page.get_header_value("ETag"));
+        EXPECT_EQ(unchanged.code, 304);
+        EXPECT_EQ(unchanged.get_header_value("Content-Security-Policy"), policy);
+
+        // What isn't a page is allowed none of it.
+        EXPECT_EQ(GetWithPolicy(endpointHelper, "/api/site_info")
+                      .get_header_value("Content-Security-Policy"),
+                  BuildContentSecurityPolicy(std::nullopt));
+    });
+    Auth::ServerConfig::Shutdown();
+}
+
+TEST(PageRouteTest, AStudiosFontSiteIsInThePolicyOfItsNextPageAndNoOtherIs) {
+    Auth::ServerConfig::Shutdown();
+    TestDatabaseUtil testDb;
+    testDb.RunInTransaction("PageRoutePolicyOtherFonts", [&](Transaction& transaction) {
+        // A page that names nothing (a 404) is a page too.
+        ScopedPageTags tags([](Transaction&, DatabaseHelper, std::string_view path)
+                                -> std::optional<Branding::PageTags> {
+            Branding::PageTags pageTags;
+            pageTags.notFound = path == "/missing";
+            return pageTags;
+        });
+        EndpointTestHelper endpointHelper(transaction, testDb);
+        StartProductionMode(transaction, endpointHelper);
+        ShellServer shellServer;
+        endpointHelper.GetWebApp().SetPageShellSource(shellServer.MakeSource());
+
+        // With no fonts of its own, a page's policy is everyone's.
+        EXPECT_EQ(GetWithPolicy(endpointHelper, "/").get_header_value("Content-Security-Policy"),
+                  BuildContentSecurityPolicy(std::nullopt));
+
+        AddFontSite(transaction, testDb, "studio", "https://type.example/css",
+                    "https://type-files.example|true");
+        const std::string expected = BuildContentSecurityPolicy(
+            std::nullopt, std::nullopt, {}, false, {},
+            {{"https://type.example"}, {"https://type.example", "https://type-files.example"}});
+        EXPECT_FALSE(Contains(expected, "googleapis"));
+        crow::response page = GetWithPolicy(endpointHelper, "/");
+        EXPECT_EQ(page.code, 200);
+        EXPECT_EQ(page.get_header_value("Content-Security-Policy"), expected);
+        crow::response missing = GetWithPolicy(endpointHelper, "/missing");
+        EXPECT_EQ(missing.code, 404);
+        EXPECT_EQ(missing.get_header_value("Content-Security-Policy"), expected);
+    });
+    Auth::ServerConfig::Shutdown();
+}
+
+TEST(PageRouteTest, WhenTheFontsCantBeReadThePolicyIsSentWithoutThem) {
+    Auth::ServerConfig::Shutdown();
+    TestDatabaseUtil testDb;
+    testDb.RunInTransaction("PageRoutePolicyNoFonts", [&](Transaction& transaction) {
+        ScopedPageTags noPageTags(nullptr);
+        EndpointTestHelper endpointHelper(transaction, testDb);
+        StartProductionMode(transaction, endpointHelper);
+        ShellServer shellServer;
+        endpointHelper.GetWebApp().SetPageShellSource(shellServer.MakeSource());
+        // Undone with the rest of the test's transaction.
+        transaction.RunSqlStatement("ALTER TABLE site_fonts RENAME TO site_fonts_gone");
+
+        crow::response page = GetWithPolicy(endpointHelper, "/");
+        EXPECT_EQ(page.code, 500);
+        EXPECT_EQ(page.get_header_value("Content-Security-Policy"),
+                  BuildContentSecurityPolicy(std::nullopt));
     });
     Auth::ServerConfig::Shutdown();
 }

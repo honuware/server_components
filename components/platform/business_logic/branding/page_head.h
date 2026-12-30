@@ -8,6 +8,7 @@
 #include <utility>
 #include <vector>
 
+#include "business_logic/branding/page_sources.h"
 #include "business_logic/branding/site_font_inventory.h"
 #include "sql_util/database_access/database_helper.h"
 #include "sql_util/database_access/transaction.h"
@@ -99,6 +100,12 @@ bool IsMetaTagName(std::string_view name);
 // The tags, one per line, every value escaped. Empty values leave their tags
 // out, as does a metaTags entry whose name IsMetaTagName refuses (it is logged).
 std::string RenderPageHead(const PageHead& head);
+
+// Where the page's font links lead, for its security policy. A stylesheet's
+// origin is in both lists, as a font may be kept beside it; a preconnect's is in
+// `fonts` alone. An address that has no plain https origin (http, a wildcard, an
+// IP address) is left out, and so is one with no scheme.
+PageSources PageSourcesOf(const PageHead& head);
 
 // Beta feedback 13.1 — what GET /api/page_head answers: the page's own fields,
 // for the browser to set as it moves between pages. Every value a string (a
