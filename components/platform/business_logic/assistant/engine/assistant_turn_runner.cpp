@@ -121,11 +121,15 @@ ToolOutcome Call(const AssistantTool& tool, const AssistantTool::Function& funct
     return ToolOutcome::Refused("failed", "Something went wrong on the website. Nothing more is known.");
 }
 
+// Whether `last` is what was just said. Some models write it all again, whatever
+// they're told.
+bool SaidAlready(const std::string& before, const std::string& last) {
+    return !IsBlank(last) && (before == last || before.ends_with("\n\n" + last));
+}
+
 // What the person reads: what was said while acting for them, then the last words.
 std::string Joined(const std::string& before, const std::string& last) {
-    if (IsBlank(last)) return before;
-    // Some models write it all again, whatever they're told.
-    if (before == last || before.ends_with("\n\n" + last)) return before;
+    if (IsBlank(last) || SaidAlready(before, last)) return before;
     return before.empty() ? last : before + "\n\n" + last;
 }
 
@@ -577,6 +581,11 @@ void TurnRunner::Loop(Turn& turn) {
             turn.reply.conversationOver = true;
         }
 
+        // Words the person has already are stored for the model alone, or the chat
+        // would show them twice when it's loaded again.
+        const bool again = SaidAlready(turn.said, response.text);
+        const std::string shown = again || IsBlank(response.text) ? "" : response.text;
+
         switch (response.stopReason) {
         case Claude::StopReason::Refusal:
             // Claude keeps refusing while the refused words are in the history,
@@ -593,7 +602,7 @@ void TurnRunner::Loop(Turn& turn) {
             if (answerNow || response.blocks.empty()) return EndWith(turn, kTooManySteps, &response);
             parts_.transactions->RunInTransaction([&](Transaction& transaction) {
                 Add(transaction, turn, DbSchema::kAssistantMessagesRoleAssistant,
-                    response.contentJson, response.text, &response);
+                    response.contentJson, shown, &response);
                 RecordCall(transaction, turn, response,
                     Claude::CostMicros(response.usage, parts_.prices));
                 LoadConversation(transaction, turn);
@@ -623,9 +632,8 @@ void TurnRunner::Loop(Turn& turn) {
             parts_.transactions->RunInTransaction([&](Transaction& transaction) {
                 // An empty answer can't be sent back, and what was said is stored already.
                 const int64_t messageId = Add(transaction, turn, DbSchema::kAssistantMessagesRoleAssistant,
-                    blank ? TextContent({kDone}) : response.contentJson, blank ? "" : response.text,
-                    &response);
-                turn.reply.messageId = blank ? turn.saidMessageId : messageId;
+                    blank ? TextContent({kDone}) : response.contentJson, shown, &response);
+                turn.reply.messageId = blank || again ? turn.saidMessageId : messageId;
                 RecordCall(transaction, turn, response,
                     Claude::CostMicros(response.usage, parts_.prices));
                 if (turn.reply.conversationOver) {
@@ -645,8 +653,9 @@ void TurnRunner::Loop(Turn& turn) {
         // The calls and their results together, so a server that stops in
         // between leaves nothing half said.
         parts_.transactions->RunInTransaction([&](Transaction& transaction) {
-            const int64_t messageId = Add(transaction, turn, DbSchema::kAssistantMessagesRoleAssistant,
-                response.contentJson, response.text, &response);
+            const int64_t storedId = Add(transaction, turn, DbSchema::kAssistantMessagesRoleAssistant,
+                response.contentJson, shown, &response);
+            const int64_t messageId = again ? turn.saidMessageId : storedId;
             if (!run.results.empty()) {
                 Add(transaction, turn, DbSchema::kAssistantMessagesRoleUser,
                     UserContent(run.results, note), "");

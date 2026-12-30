@@ -1245,6 +1245,41 @@ TEST(TurnWordsTest, OnlyTheLastPartWrittenAgainIsShownOnce) {
     });
 }
 
+TEST(TurnWordsTest, WordsWrittenAgainAreOneMessageWhenTheChatIsLoadedAgain) {
+    WithBench("WordsStoredOnce", [](TurnBench& bench) {
+        const std::string words = "Yes, Caleb has openings.";
+        // The assistant's messages as loading the chat lists them: every row with text.
+        const auto listed = [&bench] {
+            return bench.txn.RunSqlStatementReturningOneValue(
+                "SELECT string_agg(display_text, '|' ORDER BY position) FROM assistant_messages "
+                "WHERE role = 'assistant' AND display_text <> '' AND conversation_id = $1",
+                std::to_string(bench.conversation));
+        };
+        const auto textOf = [&bench](int64_t messageId) {
+            return bench.txn.RunSqlStatementReturningOneValue(
+                "SELECT display_text FROM assistant_messages WHERE id = $1", std::to_string(messageId));
+        };
+        bench.claude->QueueResponse(RefusedPage("t1", words));
+        bench.claude->QueueText(words);
+        const TurnReply reply = bench.Say("Is Caleb free?");
+        EXPECT_EQ(reply.text, words);
+        EXPECT_EQ(listed(), words);
+        EXPECT_EQ(textOf(reply.messageId), words) << "a thumb goes to the words";
+
+        // Beside a second page and a lookup too, and beside a card.
+        bench.claude->QueueResponse(RefusedPage("t2", "Which day?"));
+        bench.claude->QueueResponse(RefusedPage("t3", "Which day?"));
+        bench.claude->QueueResponse(WordsBeside("t4", "Which day?", {"things_find"}));
+        bench.claude->QueueResponse(WordsBeside("t5", "Which day?", {"thing_change"}));
+        const TurnReply card = bench.Say("Book it");
+        ASSERT_TRUE(card.card);
+        EXPECT_EQ(card.text, "Which day?");
+        EXPECT_EQ(listed(), words + "|Which day?");
+        EXPECT_EQ(textOf(card.messageId), "Which day?");
+        EXPECT_THAT(BodyStart(bench.LastRequest()), HasSubstr("Which day?")) << "the model still has them";
+    });
+}
+
 TEST(TurnWordsTest, WordsBesideAPageThatWasNeverTriedAreKeptToo) {
     WithBench("WordsSkippedPage", [](TurnBench& bench) {
         std::string calls = "[";
