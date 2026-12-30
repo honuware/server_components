@@ -1548,6 +1548,46 @@ TEST(ChatTroubleTest, AnAnswerThatRanOutOfStepsIsRecorded) {
     });
 }
 
+// Well before the caps, with none of them reached.
+TEST(ChatTroubleTest, AnAnswerThatStopsForMoreStepsItCantHaveIsRecorded) {
+    WithBench("TroubleStepsEarly", [](TurnBench& bench) {
+        const auto stops = [&bench](const char* what) {
+            EXPECT_THAT(bench.Say(what).text, HasSubstr("more steps")) << what;
+            EXPECT_THAT(bench.Troubles(), ElementsAre("out_of_steps")) << what;
+            bench.conversation = bench.Runner().StartConversation(bench.txn);
+        };
+        bench.claude->QueueResponse(ResponseJson("[]", "pause_turn"));
+        stops("Paused with nothing");
+        bench.claude->QueueResponse(ResponseJson("[]", "tool_use"));
+        stops("Wants a tool without naming one");
+        bench.claude->QueueResponse(kEmptyReply);
+        bench.claude->QueueToolUse("t1", "things_find", R"({"text":"a"})");
+        stops("Asked for words and wants a tool");
+    });
+}
+
+// The second try has no tools whatever is left, so that it's the last step, or
+// that the ceiling is reached by then, took nothing away.
+TEST(ChatTroubleTest, ASecondTryForWordsThatGetsThemRecordsNothing) {
+    WithBench("TroubleSecondTry", [](TurnBench& bench) {
+        for (int i = 1; i <= 6; ++i) {
+            bench.claude->QueueToolUse("t" + std::to_string(i), "things_find", R"({"text":"a"})");
+        }
+        bench.claude->QueueResponse(kEmptyReply);
+        bench.claude->QueueText("Here it is.");
+        EXPECT_EQ(bench.Say("Look around").text, "Here it is.");
+        EXPECT_EQ(bench.claude->GetRequests().size(), static_cast<size_t>(kMostModelCalls));
+        EXPECT_THAT(bench.Troubles(), IsEmpty());
+
+        bench.conversation = bench.Runner().StartConversation(bench.txn);
+        bench.claude->QueueResponse(ResponseJson("[]", "end_turn", kPromptCeilingTokens - 1));
+        bench.claude->QueueText("Hello.");
+        EXPECT_EQ(bench.Say("Hi").text, "Hello.");
+        EXPECT_EQ(bench.LastRequest().toolChoice, Claude::ToolChoice::None);
+        EXPECT_THAT(bench.Troubles(), IsEmpty());
+    });
+}
+
 TEST(ChatTroubleTest, AnAnswerThatRanOutOfTimeIsRecordedAndAnOutageIsnt) {
     WithBench("TroubleTime", [](TurnBench& bench) {
         bench.onTool = [&] { bench.now += std::chrono::seconds(24); };
