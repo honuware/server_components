@@ -71,6 +71,7 @@ TEST(AssistantPageToolsTest, OpenSaysWhichPagesNeedAnIdAndARefusalNamesTheTool) 
     EXPECT_THAT(bench.tools.Find("page_open")->description, Not(HasSubstr("home")));
     for (const char* input : {R"({"route":"booking","params":[]})",
              R"({"route":"booking","params":[{"name":"id","value":""}]})",
+             R"({"route":"booking","params":[{"name":"booking","value":"massage"}]})",
              R"({"route":"booking","params":[{"name":"id","value":"massage"}]})"}) {
         EXPECT_THAT(bench.Refusal("page_open", input), HasSubstr("which booking. Call things_find"));
     }

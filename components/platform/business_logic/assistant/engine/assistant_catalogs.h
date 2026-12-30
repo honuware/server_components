@@ -91,7 +91,8 @@ std::string NeedsText(const CatalogRoute& route);
 
 // The address of `route` with these values, or std::nullopt with `problem`
 // saying which one is missing, unknown or wrong, and for a missing or wrong one
-// the tool that gives it. State values aren't in it.
+// the tool that gives it. An unknown or wrong one doesn't hide that a needed one
+// is missing. State values aren't in it.
 std::optional<std::string> BuildPath(
     const CatalogRoute& route, const std::map<std::string, std::string>& values,
     std::string* problem);

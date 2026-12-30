@@ -212,13 +212,29 @@ std::optional<std::string> BuildPath(
         if (problem) *problem = what;
         return std::nullopt;
     };
+    // The first value the page needs and wasn't given, as a sentence, or empty.
+    const auto missing = [&]() -> std::string {
+        for (const CatalogParameter& parameter : route.parameters) {
+            const auto value = values.find(parameter.value.name);
+            if (parameter.Needed() && (value == values.end() || value->second.empty())) {
+                return route.name + " needs " + parameter.value.name + WhereFrom(parameter);
+            }
+        }
+        return "";
+    };
     for (const auto& [name, text] : values) {
         const CatalogParameter* parameter = FindParameter(route, name);
-        if (parameter == nullptr) return fail(route.name + " doesn't take " + name);
-        if (!FitsType(parameter->value, text)) {
-            return fail(name + " isn't a " + TypeName(parameter->value.type) + " " + route.name + " takes"
-                + (parameter->Needed() ? WhereFrom(*parameter) : ""));
+        std::string wrong;
+        if (parameter == nullptr) {
+            wrong = route.name + " doesn't take " + name;
+        } else if (!FitsType(parameter->value, text)) {
+            wrong = name + " isn't a " + TypeName(parameter->value.type) + " " + route.name + " takes";
+            if (parameter->Needed()) return fail(wrong + WhereFrom(*parameter));
         }
+        if (wrong.empty()) continue;
+        // An id under a wrong name is an id left out, so both are said.
+        const std::string needs = missing();
+        return fail(needs.empty() ? wrong : wrong + ". " + needs);
     }
     std::string path;
     for (const std::string& segment : Segments(route.path)) {

@@ -86,6 +86,16 @@ TEST(AssistantCatalogsTest, APageSaysWhatItNeedsAndWhereToGetIt) {
     EXPECT_EQ(BuildPath(booking, {{"id", "7"}, {"day", "soon"}}, &problem), std::nullopt);
     EXPECT_THAT(problem, Not(HasSubstr("things_find"))) << "an id tool has no days";
 
+    // Under a wrong name, or beside another value that's wrong, it's still missing.
+    const std::string needsId =
+        "booking needs id: which booking. Call things_find to get it, then open the page again.";
+    EXPECT_EQ(BuildPath(booking, {{"booking", "massage"}}, &problem), std::nullopt);
+    EXPECT_EQ(problem, "booking doesn't take booking. " + needsId);
+    EXPECT_EQ(BuildPath(booking, {{"day", "soon"}}, &problem), std::nullopt);
+    EXPECT_EQ(problem, "day isn't a date booking takes. " + needsId);
+    EXPECT_EQ(BuildPath(booking, {{"id", "7"}, {"booking", "massage"}}, &problem), std::nullopt);
+    EXPECT_EQ(problem, "booking doesn't take booking");
+
     // Values that aren't in the address, and a site that names no tool.
     CatalogRoute desk;
     desk.name = "desk";
