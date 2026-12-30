@@ -596,7 +596,12 @@ void TurnRunner::Loop(Turn& turn) {
         }
         if (outOfRoom && !askedForWords) turn.troubles.push_back(DbSchema::kAssistantTroubleLostTools);
         const auto tooManySteps = [&](const Claude::Response& response) {
-            if (!outOfRoom) turn.troubles.push_back(DbSchema::kAssistantTroubleOutOfSteps);
+            // Unless its tools were taken away, which is why it stopped. A second try
+            // for words at the ceiling never had any.
+            if (std::find(turn.troubles.begin(), turn.troubles.end(), DbSchema::kAssistantTroubleLostTools)
+                == turn.troubles.end()) {
+                turn.troubles.push_back(DbSchema::kAssistantTroubleOutOfSteps);
+            }
             EndWith(turn, kTooManySteps, &response);
         };
         Claude::MessagesRequest request;

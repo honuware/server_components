@@ -1566,6 +1566,28 @@ TEST(ChatTroubleTest, AnAnswerThatStopsForMoreStepsItCantHaveIsRecorded) {
     });
 }
 
+// Its tools weren't taken away for the ceiling, so stopping is what went wrong.
+TEST(ChatTroubleTest, ASecondTryForWordsThatStopsAtTheCeilingIsRecorded) {
+    WithBench("TroubleSecondTryStops", [](TurnBench& bench) {
+        const std::string empty = ResponseJson("[]", "end_turn", kPromptCeilingTokens - 1);
+        for (const std::string& stop : {Call("t1", "things_find", "a", kPromptCeilingTokens + 10),
+                 ResponseJson("[]", "pause_turn", kPromptCeilingTokens + 10)}) {
+            bench.claude->QueueResponse(empty);
+            bench.claude->QueueResponse(stop);
+            EXPECT_THAT(bench.Say("Look").text, HasSubstr("more steps")) << stop;
+            EXPECT_THAT(bench.Troubles(), ElementsAre("out_of_steps")) << stop;
+            bench.conversation = bench.Runner().StartConversation(bench.txn);
+        }
+
+        // With its tools gone before the second try, that is what went wrong.
+        bench.claude->QueueResponse(Call("t2", "things_find", "a", kPromptCeilingTokens - 10));
+        bench.claude->QueueResponse(ResponseJson("[]", "end_turn", kPromptCeilingTokens + 10));
+        bench.claude->QueueResponse(Call("t3", "things_find", "b", kPromptCeilingTokens + 20));
+        EXPECT_THAT(bench.Say("Look elsewhere").text, HasSubstr("more steps"));
+        EXPECT_THAT(bench.Troubles(), ElementsAre("lost_tools"));
+    });
+}
+
 // The second try has no tools whatever is left, so that it's the last step, or
 // that the ceiling is reached by then, took nothing away.
 TEST(ChatTroubleTest, ASecondTryForWordsThatGetsThemRecordsNothing) {
