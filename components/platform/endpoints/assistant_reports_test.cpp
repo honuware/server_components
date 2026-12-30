@@ -14,11 +14,13 @@
 #include "db_schema/assistant_tables.h"
 #include "db_schema/roles.h"
 #include "endpoints/endpoint_test_helper.h"
+#include "sql_util/table_helpers/assistant_conversation_troubles.h"
 #include "sql_util/table_helpers/assistant_conversations.h"
 #include "sql_util/table_helpers/assistant_messages.h"
 #include "sql_util/table_helpers/assistant_person_usage_daily.h"
 #include "sql_util/table_helpers/assistant_tool_usage_monthly.h"
 #include "sql_util/table_helpers/assistant_usage_monthly.h"
+#include "sql_util/table_helpers/assistant_visitors.h"
 #include "sql_util/table_helpers/people.h"
 #include "sql_util/table_helpers/role_assignments.h"
 #include "sql_util/table_helpers/roles.h"
@@ -445,6 +447,155 @@ TEST(AssistantReportsTest, TheFlaggedListComesAPageAtATime) {
         for (const char* bad : {"?before=x", "?before=0", "?before=-4"}) {
             EXPECT_EQ(site.Get("flagged", bad).code, 400) << bad;
         }
+    });
+}
+
+// Someone's conversation, with a tool call, that went wrong in these ways.
+int64_t Trouble(Site& site, int64_t asker, const std::string& tier,
+    const std::vector<std::string>& troubles, std::string_view thumb = "") {
+    TableHelpers::AssistantMessages messages(site.database);
+    const int64_t id = TableHelpers::AssistantConversations(site.database)
+        .AddConversation(site.txn, asker, tier, "t", "s");
+    messages.AddMessage(site.txn, {.conversationId = id, .position = 0, .role = "user",
+        .contentJson = R"([{"type":"text","text":"My secret refund"}])", .displayText = "My secret refund"});
+    messages.AddMessage(site.txn, {.conversationId = id, .position = 1, .role = "assistant",
+        .contentJson = R"([{"type":"text","text":"A secret look"},)"
+                       R"({"type":"tool_use","id":"t1","name":"things_find","input":{"text":"secret"}},)"
+                       R"({"type":"tool_use","id":"t2","name":"secret_refund_for_ann","input":{}},)"
+                       R"({"type":"tool_use","id":"t3","name":"things_find","input":{"text":"a"}}])"});
+    const int64_t reply = messages.AddMessage(site.txn, {.conversationId = id, .position = 2,
+        .role = "assistant", .contentJson = "[]", .displayText = "A secret answer"});
+    messages.SetFeedback(site.txn, reply, thumb, thumb.empty() ? "" : "A secret note");
+    for (const std::string& trouble : troubles) {
+        TableHelpers::AssistantConversationTroubles().AddTrouble(site.txn, id, trouble);
+    }
+    return id;
+}
+
+const Json::Value& WithId(const Json::Value& list, int64_t id) {
+    for (const Json::Value& one : list.GetArray()) {
+        if (one["id"].Get<int64_t>() == id) return one;
+    }
+    throw std::runtime_error("no " + std::to_string(id));
+}
+
+TEST(TroubledChatsEndpointTest, OnlyAnAdminMayLook) {
+    WithSite("TroubledWho", [](Site& site) {
+        const std::string mine =
+            "troubled/" + std::to_string(Trouble(site, site.person, "admin", {"no_words"}));
+        const auto codes = [&](int code) {
+            EXPECT_EQ(site.Get("troubled").code, code);
+            EXPECT_EQ(site.Get(mine).code, code);
+        };
+        codes(200);
+        const int64_t staff = site.helper.SignInAsNewPerson(site.txn, "staff@example.com");
+        site.helper.GrantPermissionToPerson(site.txn, staff, "staff_access");
+        codes(403);
+        site.helper.GetCookieManagerTest()->ClearCookies();
+        codes(401);
+    });
+}
+
+TEST(TroubledChatsEndpointTest, TheListSaysWhatWentWrongWithNobodysWordsOrName) {
+    WithSite("TroubledList", [](Site& site) {
+        TableHelpers::AssistantToolUsageMonthly(site.database)
+            .AddCall(site.txn, site.month, "things_find", false);
+        TableHelpers::People people(site.database);
+        const int64_t member = people.AddPerson(site.txn, "marta@example.com", "Marta", "Quill", "h");
+        const int64_t staff = people.AddPerson(site.txn, "stefan@example.com", "Stefan", "Quill", "h");
+        const int64_t otherAdmin = people.AddPerson(site.txn, "adele@example.com", "Adele", "Quill", "h");
+        const int64_t visitor = TableHelpers::AskerIdOfVisitor(
+            TableHelpers::AssistantVisitors(site.database).Acknowledge(site.txn, "visitorkey", "addresskey", 1));
+        Trouble(site, member, "member", {});  // went well
+        const int64_t members = Trouble(site, member, "member", {"no_words", "asked_again"}, "down");
+        const int64_t staffs = Trouble(site, staff, "staff", {"lost_tools"});
+        const int64_t admins = Trouble(site, otherAdmin, "admin", {"out_of_steps", "out_of_time"});
+        const int64_t visitors = Trouble(site, visitor, "visitor", {"too_long"});
+        const int64_t mine = Trouble(site, site.person, "admin", {"no_words"});
+
+        const Reply list = site.Get("troubled");
+        ASSERT_EQ(list.code, 200) << list.body;
+        const Json::Value& chats = list.json["conversations"];
+        std::vector<int64_t> ids;
+        for (const Json::Value& chat : chats.GetArray()) ids.push_back(chat["id"].Get<int64_t>());
+        EXPECT_EQ(ids, (std::vector<int64_t>{mine, visitors, admins, staffs, members})) << "newest first";
+        EXPECT_FALSE(list.json["more"].Get<bool>());
+
+        const auto expect = [&](int64_t id, const std::string& tier, const std::string& troubles, bool readable) {
+            const Json::Value& chat = WithId(chats, id);
+            EXPECT_EQ(chat["tier"].Get<std::string>(), tier);
+            EXPECT_EQ(chat["troubles"].ToString(), troubles);
+            EXPECT_EQ(chat["readable"].Get<bool>(), readable) << tier;
+            EXPECT_EQ(chat["tools"].ToString(), R"(["things_find"])") << "once, and only one the site has";
+            EXPECT_GT(chat["created_us"].Get<int64_t>(), 0);
+            EXPECT_GT(chat["last_message_us"].Get<int64_t>(), 0);
+        };
+        expect(members, "member", R"(["no_words","asked_again","thumbs_down"])", true);
+        expect(staffs, "staff", R"(["lost_tools"])", false);
+        expect(admins, "admin", R"(["out_of_steps","out_of_time"])", false);
+        expect(visitors, "visitor", R"(["too_long"])", false);
+        expect(mine, "admin", R"(["no_words"])", true);
+
+        for (const char* hidden : {"secret", "Marta", "Stefan", "Adele", "Quill", "example.com", "person",
+                 "visitor_id", "visitorkey", "addresskey"}) {
+            EXPECT_THAT(list.body, Not(HasSubstr(hidden)));
+        }
+    });
+}
+
+TEST(TroubledChatsEndpointTest, OnlyTheirOwnAndAFlaggedChatCanBeRead) {
+    WithSite("TroubledRead", [](Site& site) {
+        const int64_t member = TableHelpers::People(site.database)
+            .AddPerson(site.txn, "marta@example.com", "Marta", "Quill", "h");
+        const int64_t mine = Trouble(site, site.person, "admin", {"no_words"});
+        const int64_t flagged = Trouble(site, member, "member", {"no_words"}, "down");
+        const int64_t theirs = Trouble(site, member, "member", {"no_words"});
+        const int64_t liked = Trouble(site, member, "member", {"no_words"}, "up");
+        const auto get = [&](int64_t id) { return site.Get("troubled/" + std::to_string(id)); };
+
+        for (int64_t id : {mine, flagged}) {
+            const Reply one = get(id);
+            ASSERT_EQ(one.code, 200) << one.body;
+            EXPECT_EQ(one.json["id"].Get<int64_t>(), id);
+            EXPECT_EQ(one.json["troubles"][0].Get<std::string>(), "no_words");
+            ASSERT_EQ(one.json["messages"].GetArray().size(), 2u);
+            EXPECT_EQ(one.json["messages"][0]["text"].Get<std::string>(), "My secret refund");
+            EXPECT_EQ(one.json["messages"][1]["text"].Get<std::string>(), "A secret answer");
+            EXPECT_THAT(one.body, Not(HasSubstr("Marta")));
+        }
+        const Reply missing = get(liked + 1000);
+        EXPECT_EQ(missing.code, 404);
+        for (int64_t id : {theirs, liked}) {
+            const Reply refused = get(id);
+            EXPECT_EQ(refused.code, 404);
+            EXPECT_EQ(refused.body, missing.body) << "nothing says that it's there";
+        }
+
+        site.Set(Secrets::kAssistantShareFlagged, "false");
+        EXPECT_EQ(get(mine).code, 200);
+        EXPECT_EQ(get(flagged).code, 404);
+        EXPECT_EQ(get(flagged).body, missing.body);
+        const Reply list = site.Get("troubled");
+        ASSERT_EQ(list.code, 200) << "which has no words";
+        EXPECT_THAT(list.body, Not(HasSubstr("thumbs_down")));
+        EXPECT_FALSE(WithId(list.json["conversations"], flagged)["readable"].Get<bool>());
+        EXPECT_TRUE(WithId(list.json["conversations"], mine)["readable"].Get<bool>());
+    });
+}
+
+TEST(TroubledChatsEndpointTest, TheListComesAPageAtATime) {
+    WithSite("TroubledPages", [](Site& site) {
+        const int64_t oldest = Trouble(site, site.person, "admin", {"no_words"});
+        for (int i = 0; i < 100; ++i) Trouble(site, site.person, "admin", {"no_words"});
+        const Reply first = site.Get("troubled");
+        ASSERT_EQ(first.json["conversations"].GetArray().size(), 100u);
+        EXPECT_TRUE(first.json["more"].Get<bool>());
+        const int64_t last = first.json["conversations"][99]["id"].Get<int64_t>();
+        const Reply second = site.Get("troubled", "?before=" + std::to_string(last));
+        ASSERT_EQ(second.json["conversations"].GetArray().size(), 1u) << second.body;
+        EXPECT_EQ(second.json["conversations"][0]["id"].Get<int64_t>(), oldest);
+        EXPECT_FALSE(second.json["more"].Get<bool>());
+        EXPECT_EQ(site.Get("troubled", "?before=x").code, 400);
     });
 }
 
