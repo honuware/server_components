@@ -313,13 +313,14 @@ TurnReply TurnRunner::AnswerMessage(
             turn.conversationId = conversationId;
             const bool open = Column(conversation, DbSchema::kAssistantConversationsStatus)
                 == DbSchema::kAssistantConversationsStatusOpen;
-            // Under its limit, but with no room for these words and an answer that
-            // can still look things up.
+            // Under its limit, but with no room for these words and for what the
+            // answer's lookups return.
             const bool full = open
                 && NextPromptTokens(TableHelpers::AssistantMessages(parts_.database)
                        .GetMessages(transaction, conversationId))
                     + MostTokens(UserContent({}, text))
                     + MostTokens(TextContent({TurnNoticeText(NowUs(transaction), turn.timeZone, page, 0)}))
+                    + kLookupRoomTokens
                     >= kPromptCeilingTokens;
             if (!open || full
                 || Column(conversation, DbSchema::kAssistantConversationsToolsHash)

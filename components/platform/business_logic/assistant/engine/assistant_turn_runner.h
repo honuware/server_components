@@ -33,6 +33,10 @@ inline constexpr int64_t kLongestConversationTokens = 95'000;
 // What's left over is for the answer before it, up to 2,048 tokens, and the short
 // notes that go with refused or unread results.
 inline constexpr int64_t kPromptCeilingTokens = 96'000;
+// What a message has to find free under the ceiling for what its tools return, or
+// it starts a new conversation. The lookups of one answer have measured up to 4,800
+// tokens, which MostTokens, counting 2 bytes a token and not 2.75, makes 6,600.
+inline constexpr int64_t kLookupRoomTokens = 8'000;
 inline constexpr int64_t kCardLifeUs = 10LL * 60 * 1'000'000;
 
 // What the browser gets back.

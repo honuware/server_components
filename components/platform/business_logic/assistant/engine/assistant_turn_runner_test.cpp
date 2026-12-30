@@ -1060,8 +1060,8 @@ TEST(TurnLimitTest, TheCeilingIsUnderThePriceStepAndOverTheChatLimit) {
 
 TEST(TurnLimitTest, AnAnswerThatPassesTheChatLimitKeepsItsToolsAndTheNextMessageStartsAgain) {
     WithBench("LimitPartway", [](TurnBench& bench) {
-        bench.claude->QueueResponse(Words("Fine.", kLongestConversationTokens));
-        EXPECT_FALSE(bench.Say("At the limit").conversationOver);
+        bench.claude->QueueResponse(Words("Fine.", 80'000));
+        EXPECT_FALSE(bench.Say("Under the limit").conversationOver);
         const int64_t first = bench.conversation;
 
         bench.claude->QueueResponse(Call("t1", "things_find", "a", kLongestConversationTokens + 1));
@@ -1187,6 +1187,32 @@ TEST(TurnLimitTest, AMessageThereIsNoRoomForStartsAgain) {
         EXPECT_EQ(bench.LastRequest().toolChoice, Claude::ToolChoice::Auto);
         bench.conversation = first;
         EXPECT_EQ(bench.Status(), "capped");
+    });
+}
+
+TEST(TurnLimitTest, AMessageStartsAgainWhenAnOrdinaryResultWouldntFit) {
+    WithBench("LimitLookupRoom", [](TurnBench& bench) {
+        const std::string openings(13'000, 'x');  // what a real answer's lookups came to
+        // Room for the words, but not for what they need looked up.
+        bench.claude->QueueResponse(Words("Fine.", 94'500));
+        EXPECT_FALSE(bench.Say("Hi").conversationOver);
+        const int64_t first = bench.conversation;
+        bench.claude->QueueResponse(Call("t1", "things_find", openings, 60'000));
+        bench.claude->QueueResponse(Words("At 9.", 65'000));
+        const TurnReply reply = bench.Say("When is yoga on Saturday?");
+        EXPECT_TRUE(reply.newConversation);
+        EXPECT_NE(reply.conversationId, first);
+        EXPECT_THAT(bench.LastContent(), HasSubstr(openings));
+
+        // The fullest chat that goes on has room for it.
+        bench.claude->QueueResponse(Words("Fine.", 87'500));
+        bench.Say("Thanks");
+        bench.claude->QueueResponse(Call("t2", "things_find", openings, 87'900));
+        bench.claude->QueueResponse(Words("At 10.", 93'000));
+        const TurnReply next = bench.Say("And on Sunday?");
+        EXPECT_FALSE(next.newConversation);
+        EXPECT_THAT(bench.LastContent(), HasSubstr(openings));
+        EXPECT_THAT(bench.LastContent(), Not(HasSubstr("too long to read")));
     });
 }
 
