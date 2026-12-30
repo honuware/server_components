@@ -1,16 +1,21 @@
 #include "sql_util/table_helpers/assistant_reads.h"
 
+#include <set>
 #include <string>
+#include <vector>
 
 #include <gtest/gtest.h>
 
 #include "db_schema/assistant_tables.h"
 #include "sql_util/table_helpers/assistant_actions.h"
+#include "sql_util/table_helpers/assistant_conversation_troubles.h"
 #include "sql_util/table_helpers/assistant_conversations.h"
 #include "sql_util/table_helpers/assistant_messages.h"
 #include "sql_util/table_helpers/assistant_person_usage_daily.h"
+#include "sql_util/table_helpers/assistant_tool_usage_monthly.h"
 #include "sql_util/table_helpers/assistant_usage_monthly.h"
 #include "sql_util/table_helpers/assistant_visitor_usage_daily.h"
+#include "sql_util/table_helpers/assistant_visitors.h"
 #include "test/src/util/database_test_helper.h"
 
 namespace TableHelpers {
@@ -180,6 +185,147 @@ TEST(AssistantReadsTableTest, EarlierRepliesCallingAToolAreTheSamePersonsFromBef
         EXPECT_EQ(found[0].at("content_json"), calls);
         EXPECT_TRUE(reads.GetEarlierRepliesCalling(transaction, first, "pick").empty());
         EXPECT_TRUE(reads.GetEarlierRepliesCalling(transaction, current, "other").empty());
+    });
+}
+
+TEST(AssistantReadsTableTest, WhatWentWrongIsListedAndOnlyTheirOwnOrASharedFlagIsReadable) {
+    TestDatabaseUtil testDb;
+    testDb.RunInTransaction("AssistantReadsTroubled", [&](Transaction& transaction) {
+        AssistantConversations conversations(testDb.GetDatabaseHelper());
+        AssistantMessages messages(testDb.GetDatabaseHelper());
+        AssistantConversationTroubles troubles;
+        const int64_t admin = testDb.AddPerson(transaction, "a@example.com", "A", "A", "h");
+        const int64_t other = testDb.AddPerson(transaction, "b@example.com", "B", "B", "h");
+        const int64_t visitor = AskerIdOfVisitor(
+            AssistantVisitors(testDb.GetDatabaseHelper()).Acknowledge(transaction, "k", "a", 1));
+        const auto add = [&](int64_t whose, bool flagged) {
+            const int64_t id = conversations.AddConversation(
+                transaction, whose, whose < 0 ? "visitor" : "member", "t", "s");
+            const int64_t message = messages.AddMessage(transaction, {.conversationId = id,
+                .position = 0, .role = "assistant", .contentJson = "[]", .displayText = "Hi"});
+            if (flagged) messages.SetFeedback(transaction, message, "down", "");
+            return id;
+        };
+        const int64_t mine = add(admin, true);
+        const int64_t theirs = add(other, false);
+        troubles.AddTrouble(transaction, theirs, "no_words");
+        troubles.AddTrouble(transaction, theirs, "asked_again");
+        const int64_t flagged = add(other, true);
+        const int64_t visitors = add(visitor, false);
+        troubles.AddTrouble(transaction, visitors, "out_of_time");
+        const int64_t fine = add(admin, false);
+
+        const AssistantReads reads;
+        // "id troubles flags readable" of each, in order.
+        const auto list = [&](bool shares, int64_t before, int64_t limit) {
+            std::vector<std::string> lines;
+            const KeyValueTableArray rows = reads.GetTroubled(transaction, admin, shares, before, limit);
+            for (const KeyValueTable& row : rows) {
+                lines.push_back(row.at("id") + " " + row.at("troubles") + " " + row.at("flags") + " "
+                    + row.at("readable"));
+                EXPECT_EQ(row.size(), 7u) << "nothing that says whose it is";
+            }
+            return lines;
+        };
+        const std::string visitorsLine = std::to_string(visitors) + " out_of_time 0 f";
+        const std::string theirsLine = std::to_string(theirs) + " no_words,asked_again 0 f";
+        const std::string mineLine = std::to_string(mine) + "  1 t";
+        const std::string flaggedLine = std::to_string(flagged) + "  1 t";
+        using Lines = std::vector<std::string>;
+        EXPECT_EQ(list(true, 0, 10), (Lines{visitorsLine, flaggedLine, theirsLine, mineLine}));
+        EXPECT_EQ(list(false, 0, 10), (Lines{visitorsLine, theirsLine, mineLine}))
+            << "their thumbs-down isn't told where they aren't shared";
+        EXPECT_EQ(list(true, 0, 1), Lines{visitorsLine});
+        EXPECT_EQ(list(true, theirs, 10), Lines{mineLine});
+
+        const auto readable = [&](bool shares, int64_t id) {
+            return !reads.GetReadableConversation(transaction, admin, shares, id).empty();
+        };
+        for (bool shares : {true, false}) {
+            EXPECT_TRUE(readable(shares, mine));
+            EXPECT_TRUE(readable(shares, fine)) << "their own, whether or not it went wrong";
+            EXPECT_EQ(readable(shares, flagged), shares);
+            EXPECT_FALSE(readable(shares, theirs));
+            EXPECT_FALSE(readable(shares, visitors));
+            EXPECT_FALSE(readable(shares, fine + 1000));
+        }
+    });
+}
+
+TEST(AssistantReadsTableTest, RepliesWithCallsAndTheSitesToolNamesAreFound) {
+    TestDatabaseUtil testDb;
+    testDb.RunInTransaction("AssistantReadsCalls", [&](Transaction& transaction) {
+        AssistantConversations conversations(testDb.GetDatabaseHelper());
+        AssistantMessages messages(testDb.GetDatabaseHelper());
+        const int64_t person = testDb.AddPerson(transaction, "a@example.com", "A", "A", "h");
+        const std::string calls = R"([{"type":"tool_use","name":"pick","input":{}}])";
+        const auto conversation = [&] {
+            const int64_t id = conversations.AddConversation(transaction, person, "staff", "t", "s");
+            messages.AddMessage(transaction, {.conversationId = id, .position = 0, .role = "user", .contentJson = calls});
+            messages.AddMessage(transaction, {.conversationId = id, .position = 1, .role = "assistant", .contentJson = "[]"});
+            messages.AddMessage(transaction, {.conversationId = id, .position = 2, .role = "assistant", .contentJson = calls});
+            return id;
+        };
+        const int64_t first = conversation();
+        conversation();
+        const int64_t last = conversation();
+
+        const AssistantReads reads;
+        const KeyValueTableArray replies = reads.GetRepliesWithCalls(transaction, {last, first});
+        ASSERT_EQ(replies.size(), 2u);
+        EXPECT_EQ(replies[0].at("conversation_id"), std::to_string(first));
+        EXPECT_EQ(replies[1].at("conversation_id"), std::to_string(last));
+        EXPECT_EQ(replies[0].at("content_json"), calls);
+        EXPECT_TRUE(reads.GetRepliesWithCalls(transaction, {}).empty());
+
+        AssistantToolUsageMonthly usage(testDb.GetDatabaseHelper());
+        usage.AddCall(transaction, 1000, "find", false);
+        usage.AddCall(transaction, 2000, "find", false);
+        AssistantActions(testDb.GetDatabaseHelper())
+            .AddPendingAction(transaction, first, person, "t1", "send", "{}", "{}");
+        std::set<std::string> names;
+        const KeyValueTableArray rows = reads.GetToolNames(transaction);
+        for (const KeyValueTable& row : rows) names.insert(row.at("tool_name"));
+        EXPECT_EQ(rows.size(), 2u);
+        EXPECT_EQ(names, (std::set<std::string>{"find", "send"}));
+    });
+}
+
+TEST(AssistantReadsTableTest, WordsSinceAreOneAskersOwnNewestFirst) {
+    TestDatabaseUtil testDb;
+    testDb.RunInTransaction("AssistantReadsWords", [&](Transaction& transaction) {
+        AssistantConversations conversations(testDb.GetDatabaseHelper());
+        AssistantMessages messages(testDb.GetDatabaseHelper());
+        const int64_t person = testDb.AddPerson(transaction, "a@example.com", "A", "A", "h");
+        const int64_t visitor = AskerIdOfVisitor(
+            AssistantVisitors(testDb.GetDatabaseHelper()).Acknowledge(transaction, "k", "a", 1));
+        const auto say = [&](int64_t whose, const std::string& words, int64_t atUs) {
+            const int64_t id = conversations.AddConversation(
+                transaction, whose, whose < 0 ? "visitor" : "member", "t", "s");
+            int position = 0;
+            for (const char* role : {"user", "assistant"}) {
+                const int64_t message = messages.AddMessage(transaction, {.conversationId = id,
+                    .position = position++, .role = role, .contentJson = "[]", .displayText = words});
+                transaction.RunSqlStatement("UPDATE assistant_messages SET created_us = $1 WHERE id = $2",
+                    std::to_string(atUs), std::to_string(message));
+            }
+            return id;
+        };
+        say(person, "Too old", 1000);
+        const int64_t first = say(person, "First", 1001);
+        const int64_t visitors = say(visitor, "Visitor", 1001);
+        say(person, "", 1002);  // tools' results
+        const int64_t second = say(person, "Second", 1003);
+
+        const AssistantReads reads;
+        const KeyValueTableArray mine = reads.GetWordsSince(transaction, person, 1000);
+        ASSERT_EQ(mine.size(), 2u);
+        EXPECT_EQ(mine[0].at("conversation_id"), std::to_string(second));
+        EXPECT_EQ(mine[0].at("display_text"), "Second");
+        EXPECT_EQ(mine[1].at("conversation_id"), std::to_string(first));
+        const KeyValueTableArray theirs = reads.GetWordsSince(transaction, visitor, 1000);
+        ASSERT_EQ(theirs.size(), 1u);
+        EXPECT_EQ(theirs[0].at("conversation_id"), std::to_string(visitors));
     });
 }
 

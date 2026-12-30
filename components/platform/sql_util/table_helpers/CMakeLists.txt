@@ -31,6 +31,8 @@ target_sources(honuware_platform
     allowed_tables.cpp
     assistant_actions.h
     assistant_actions.cpp
+    assistant_conversation_troubles.h
+    assistant_conversation_troubles.cpp
     assistant_conversations.h
     assistant_conversations.cpp
     assistant_messages.h
@@ -165,6 +167,7 @@ target_sources(${HONUWARE_TESTS_TARGET}
     platform_requests_test.cpp
     work_items_test.cpp
     assistant_actions_test.cpp
+    assistant_conversation_troubles_test.cpp
     assistant_conversations_test.cpp
     assistant_messages_test.cpp
     assistant_notice_acknowledgements_test.cpp

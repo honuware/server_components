@@ -8,7 +8,8 @@ class EndpointAuthHelper;
 
 // What the studio's admins see of the assistant on Manage > Helpdesk (Adding an
 // AI Helpdesk, P10.1): what it cost and who used it, and the conversations people
-// flagged. Also where they set what it may cost them (P11.4). 401 signed out, 403 for anyone but an admin. They answer whether or not
+// flagged, and which went wrong. Also where they set what it may cost them
+// (P11.4). 401 signed out, 403 for anyone but an admin. They answer whether or not
 // the assistant is switched on, so an admin can look before turning it on again.
 namespace Endpoints {
 
@@ -58,6 +59,24 @@ void GetAssistantFlagged(EndpointAuthHelper& helper, const crow::request& req, c
 // "created_us", "feedback", "note"}], what the person saw. 404 for one nobody
 // flagged, the same as for one that isn't there.
 void GetAssistantFlaggedConversation(
+    EndpointAuthHelper& helper, crow::response& resp, int64_t conversationId);
+
+// The conversations that went wrong, whether or not the studio shares flagged
+// ones: none of anybody's words, and nobody's name.
+
+// GET /api/assistant/troubled?before=<id>: newest first, {"conversations": [{"id",
+// "tier", "created_us", "last_message_us", "troubles", "tools", "readable"}], "more"}.
+// `troubles` are the kAssistantTrouble* of db_schema/assistant_tables.h, and
+// "thumbs_down" for a flagged one, which only a studio that shares those says of
+// anyone's but the admin's own. `tools` are the names of the site's tools it
+// called, each once. `readable`: whether the next route answers for it.
+void GetAssistantTroubled(EndpointAuthHelper& helper, const crow::request& req, crow::response& resp);
+
+// GET /api/assistant/troubled/:id: one, with "messages" as a flagged one has them.
+// Only the admin's own conversation, or a flagged one while the studio shares
+// those. 404 for any other, the same as for one that isn't there: the site tells
+// people that admins can't read them.
+void GetAssistantTroubledConversation(
     EndpointAuthHelper& helper, crow::response& resp, int64_t conversationId);
 
 }  // namespace Endpoints

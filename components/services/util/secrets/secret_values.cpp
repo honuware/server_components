@@ -223,6 +223,7 @@ inline constexpr std::string_view kAssistantGroupMonthlyMessagesVisitorValue = "
 inline constexpr std::string_view kAssistantRetentionDaysValue = "30";
 inline constexpr std::string_view kAssistantDisplayNameValue = "Help";
 inline constexpr std::string_view kAssistantStudioNotesValue = "";
+inline constexpr std::string_view kAssistantHouseRulesValue = "";
 inline constexpr std::string_view kAssistantShareFlaggedValue = "true";
 inline constexpr std::string_view kAssistantNoProfileValue = "";
 inline constexpr std::string_view kAssistantNoAllowanceValue = "0";
@@ -250,6 +251,7 @@ void FillInAssistantSecrets(std::function<void(std::string_view, std::string_vie
     addSecret(kAssistantRetentionDays, kAssistantRetentionDaysValue);
     addSecret(kAssistantDisplayName, kAssistantDisplayNameValue);
     addSecret(kAssistantStudioNotes, kAssistantStudioNotesValue);
+    addSecret(kAssistantHouseRules, kAssistantHouseRulesValue);
     addSecret(kAssistantShareFlagged, kAssistantShareFlaggedValue);
     addSecret(kAssistantUserProfileId, kAssistantNoProfileValue);
     addSecret(kAssistantIncludedMessages, kAssistantNoAllowanceValue);

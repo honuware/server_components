@@ -155,6 +155,34 @@ namespace DbSchema {
 	inline constexpr std::string_view kAssistantActionsStatusFailed = "failed";
 	inline constexpr std::string_view kAssistantActionsStatusCheck = "assistant_actions_status_check";
 
+	// ---- assistant_conversation_troubles ----
+	// Helpdesk useful 3a: each way a conversation went wrong, once however often
+	// it happened. Holds no words and names nobody, and goes with the
+	// conversation. A thumbs-down isn't one of them: the message has it.
+	inline constexpr std::string_view kAssistantConversationTroublesTable =
+		"assistant_conversation_troubles";
+	inline constexpr std::string_view kAssistantConversationTroublesId = "id";
+	inline constexpr std::string_view kAssistantConversationTroublesConversationId = "conversation_id";
+	inline constexpr std::string_view kAssistantConversationTroublesTrouble = "trouble";
+	// When it first happened.
+	inline constexpr std::string_view kAssistantConversationTroublesCreatedUs = "created_us";
+
+	// The model wrote nothing, twice, and the person got the fixed line.
+	inline constexpr std::string_view kAssistantTroubleNoWords = "no_words";
+	// An answer cut short: its prompt grew to the ceiling, so its tools were taken away;
+	inline constexpr std::string_view kAssistantTroubleLostTools = "lost_tools";
+	// it used the model calls or tool calls a turn may have;
+	inline constexpr std::string_view kAssistantTroubleOutOfSteps = "out_of_steps";
+	// it used the time a turn may take;
+	inline constexpr std::string_view kAssistantTroubleOutOfTime = "out_of_time";
+	// or it was longer than one reply may be.
+	inline constexpr std::string_view kAssistantTroubleTooLong = "too_long";
+	// The person asked the same thing again, here or at the start of their next
+	// conversation: it's on the one whose answer didn't do.
+	inline constexpr std::string_view kAssistantTroubleAskedAgain = "asked_again";
+	inline constexpr std::string_view kAssistantConversationTroublesTroubleCheck =
+		"assistant_conversation_troubles_trouble_check";
+
 	// ---- assistant_usage_monthly ----
 	// One row per studio month and tier. Holds no text and names nobody, so it
 	// outlives the conversations.

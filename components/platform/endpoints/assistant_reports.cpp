@@ -5,6 +5,8 @@
 #include <functional>
 #include <map>
 #include <optional>
+#include <set>
+#include <sstream>
 #include <string>
 #include <string_view>
 #include <utility>
@@ -15,6 +17,7 @@
 #include "business_logic/assistant/assistant_limits.h"
 #include "business_logic/assistant/assistant_settings.h"
 #include "business_logic/assistant/engine/assistant_context.h"
+#include "business_logic/assistant/engine/assistant_prompt.h"
 #include "business_logic/auth/proxy_trust.h"
 #include "db_schema/assistant_tables.h"
 #include "db_schema/people.h"
@@ -264,6 +267,102 @@ Json::JsonObject FlaggedJson(const KeyValueTable& row) {
     };
 }
 
+// ---- Went wrong ----
+
+// By conversation, the tools each called, in the order it first did.
+using ToolsByConversation = std::map<int64_t, std::vector<std::string>>;
+
+// Only names the site has: a model can call one it made up, from what someone said.
+ToolsByConversation ToolsOf(Transaction& transaction, const KeyValueTableArray& conversations) {
+    const TableHelpers::AssistantReads reads;
+    std::set<std::string> known;
+    const KeyValueTableArray names = reads.GetToolNames(transaction);
+    for (const KeyValueTable& row : names) {
+        known.insert(Column(row, DbSchema::kAssistantToolUsageMonthlyToolName));
+    }
+    std::vector<int64_t> ids;
+    for (const KeyValueTable& row : conversations) {
+        ids.push_back(Number(row, DbSchema::kAssistantConversationsId));
+    }
+    ToolsByConversation tools;
+    const KeyValueTableArray replies = reads.GetRepliesWithCalls(transaction, ids);
+    for (const KeyValueTable& reply : replies) {
+        std::vector<std::string>& called =
+            tools[Number(reply, DbSchema::kAssistantMessagesConversationId)];
+        for (std::string& name : ToolsCalled(Column(reply, DbSchema::kAssistantMessagesContentJson))) {
+            if (known.count(name) > 0 && std::find(called.begin(), called.end(), name) == called.end()) {
+                called.push_back(std::move(name));
+            }
+        }
+    }
+    return tools;
+}
+
+Json::JsonObject TroubledJson(const KeyValueTable& row, const ToolsByConversation& tools) {
+    std::vector<std::string> troubles;
+    std::istringstream stored(Column(row, "troubles"));
+    for (std::string trouble; std::getline(stored, trouble, ',');) troubles.push_back(trouble);
+    if (Number(row, "flags") > 0) troubles.push_back("thumbs_down");
+    const int64_t id = Number(row, DbSchema::kAssistantConversationsId);
+    const auto called = tools.find(id);
+    return {
+        {"id", id},
+        {"tier", Column(row, DbSchema::kAssistantConversationsTier)},
+        {"created_us", Number(row, DbSchema::kAssistantConversationsCreatedUs)},
+        {"last_message_us", Number(row, DbSchema::kAssistantConversationsLastMessageUs)},
+        {"troubles", Json::Value(troubles)},
+        {"tools", Json::Value(called == tools.end() ? std::vector<std::string>{} : called->second)},
+        {"readable", Column(row, "readable") == "t"},
+    };
+}
+
+// ---- A page of conversations, and one's messages ----
+
+// The id to start after, 0 for the newest, or std::nullopt with `resp` set.
+std::optional<int64_t> ReadBefore(const crow::request& req, crow::response& resp) {
+    int64_t before = 0;
+    if (const char* value = req.url_params.get("before")) {
+        const std::string_view text(value);
+        const auto [end, error] = std::from_chars(text.data(), text.data() + text.size(), before);
+        if (error != std::errc() || end != text.data() + text.size() || before <= 0) {
+            resp = ErrorResponse::ValidationError("It must be a conversation's id.", "before");
+            return std::nullopt;
+        }
+    }
+    return before;
+}
+
+// `rows` has one more than fits when there are more.
+crow::response PageAnswer(const KeyValueTableArray& rows,
+    const std::function<Json::JsonObject(const KeyValueTable&)>& toJson) {
+    Json::JsonArray conversations;
+    for (const KeyValueTable& row : rows) {
+        if (static_cast<int64_t>(conversations.size()) == kConversationsPerPage) break;
+        conversations.push_back(Json::Value(toJson(row)));
+    }
+    const bool more = rows.size() > conversations.size();
+    return JsonAnswer({{"conversations", Json::Value(std::move(conversations))}, {"more", more}});
+}
+
+// What the person saw.
+Json::Value MessagesJson(
+    EndpointAuthHelper& helper, Transaction& transaction, int64_t conversationId) {
+    Json::JsonArray messages;
+    for (const KeyValueTable& row : TableHelpers::AssistantMessages(helper.GetDatabaseHelper())
+                                        .GetMessages(transaction, conversationId)) {
+        const std::string& text = Column(row, DbSchema::kAssistantMessagesDisplayText);
+        if (text.empty()) continue;  // a notice, or only tools' results
+        messages.push_back(Json::Value(Json::JsonObject{
+            {"role", Column(row, DbSchema::kAssistantMessagesRole)},
+            {"text", text},
+            {"created_us", Number(row, DbSchema::kAssistantMessagesCreatedUs)},
+            {"feedback", TextOrNull(row, DbSchema::kAssistantMessagesFeedback)},
+            {"note", TextOrNull(row, DbSchema::kAssistantMessagesFeedbackNote)},
+        }));
+    }
+    return Json::Value(std::move(messages));
+}
+
 // ---- Routing ----
 
 void Handle(WebApp* webApp, const crow::request& req, crow::response& resp,
@@ -304,6 +403,18 @@ public:
                 [=](const crow::request& req, crow::response& resp, int64_t id) {
                     Handle(webApp, req, resp, [&](EndpointAuthHelper& helper) {
                         GetAssistantFlaggedConversation(helper, resp, id);
+                    });
+                });
+        CROW_ROUTE(webApp->GetApp(), "/api/assistant/troubled")
+            .methods(crow::HTTPMethod::Get)([=](const crow::request& req, crow::response& resp) {
+                Handle(webApp, req, resp,
+                    [&](EndpointAuthHelper& helper) { GetAssistantTroubled(helper, req, resp); });
+            });
+        CROW_ROUTE(webApp->GetApp(), "/api/assistant/troubled/<int>")
+            .methods(crow::HTTPMethod::Get)(
+                [=](const crow::request& req, crow::response& resp, int64_t id) {
+                    Handle(webApp, req, resp, [&](EndpointAuthHelper& helper) {
+                        GetAssistantTroubledConversation(helper, resp, id);
                     });
                 });
     }
@@ -409,24 +520,11 @@ void PutAssistantExtraChargeLimit(
 
 void GetAssistantFlagged(EndpointAuthHelper& helper, const crow::request& req, crow::response& resp) {
     ForFlagged(helper, resp, [&](Transaction& transaction) {
-        int64_t before = 0;
-        if (const char* value = req.url_params.get("before")) {
-            const std::string_view text(value);
-            const auto [end, error] = std::from_chars(text.data(), text.data() + text.size(), before);
-            if (error != std::errc() || end != text.data() + text.size() || before <= 0) {
-                resp = ErrorResponse::ValidationError("It must be a conversation's id.", "before");
-                return;
-            }
-        }
-        const KeyValueTableArray rows =
-            TableHelpers::AssistantReads().GetFlagged(transaction, before, kConversationsPerPage + 1);
-        Json::JsonArray conversations;
-        for (const KeyValueTable& row : rows) {
-            if (static_cast<int64_t>(conversations.size()) == kConversationsPerPage) break;
-            conversations.push_back(Json::Value(FlaggedJson(row)));
-        }
-        const bool more = rows.size() > conversations.size();
-        resp = JsonAnswer({{"conversations", Json::Value(std::move(conversations))}, {"more", more}});
+        const std::optional<int64_t> before = ReadBefore(req, resp);
+        if (!before) return;
+        resp = PageAnswer(
+            TableHelpers::AssistantReads().GetFlagged(transaction, *before, kConversationsPerPage + 1),
+            FlaggedJson);
     });
 }
 
@@ -439,21 +537,34 @@ void GetAssistantFlaggedConversation(
             resp = ErrorResponse::NotFound("There is no such flagged conversation.");
             return;
         }
-        Json::JsonArray messages;
-        for (const KeyValueTable& row : TableHelpers::AssistantMessages(helper.GetDatabaseHelper())
-                                            .GetMessages(transaction, conversationId)) {
-            const std::string& text = Column(row, DbSchema::kAssistantMessagesDisplayText);
-            if (text.empty()) continue;  // a notice, or only tools' results
-            messages.push_back(Json::Value(Json::JsonObject{
-                {"role", Column(row, DbSchema::kAssistantMessagesRole)},
-                {"text", text},
-                {"created_us", Number(row, DbSchema::kAssistantMessagesCreatedUs)},
-                {"feedback", TextOrNull(row, DbSchema::kAssistantMessagesFeedback)},
-                {"note", TextOrNull(row, DbSchema::kAssistantMessagesFeedbackNote)},
-            }));
-        }
         Json::JsonObject json = FlaggedJson(conversation);
-        json["messages"] = Json::Value(std::move(messages));
+        json["messages"] = MessagesJson(helper, transaction, conversationId);
+        resp = JsonAnswer(std::move(json));
+    });
+}
+
+void GetAssistantTroubled(EndpointAuthHelper& helper, const crow::request& req, crow::response& resp) {
+    ForAdmin(helper, resp, [&](Transaction& transaction, const AssistantSettings& settings) {
+        const std::optional<int64_t> before = ReadBefore(req, resp);
+        if (!before) return;
+        const KeyValueTableArray rows = TableHelpers::AssistantReads().GetTroubled(transaction,
+            helper.GetSession().GetPersonId(), settings.shareFlagged, *before, kConversationsPerPage + 1);
+        const ToolsByConversation tools = ToolsOf(transaction, rows);
+        resp = PageAnswer(rows, [&](const KeyValueTable& row) { return TroubledJson(row, tools); });
+    });
+}
+
+void GetAssistantTroubledConversation(
+    EndpointAuthHelper& helper, crow::response& resp, int64_t conversationId) {
+    ForAdmin(helper, resp, [&](Transaction& transaction, const AssistantSettings& settings) {
+        const KeyValueTable conversation = TableHelpers::AssistantReads().GetReadableConversation(
+            transaction, helper.GetSession().GetPersonId(), settings.shareFlagged, conversationId);
+        if (conversation.empty()) {
+            resp = ErrorResponse::NotFound("There is no such conversation.");
+            return;
+        }
+        Json::JsonObject json = TroubledJson(conversation, ToolsOf(transaction, {conversation}));
+        json["messages"] = MessagesJson(helper, transaction, conversationId);
         resp = JsonAnswer(std::move(json));
     });
 }

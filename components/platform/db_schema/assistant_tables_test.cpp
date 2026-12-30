@@ -44,7 +44,7 @@ TEST(AssistantTablesTest, TheListNamesEveryTableThatIsRegistered) {
         listed.insert(std::string(table));
     }
     EXPECT_EQ(listed, registered);
-    EXPECT_EQ(listed.size(), 10u);
+    EXPECT_EQ(listed.size(), 11u);
 }
 
 TEST(AssistantTablesTest, EveryTableThatNamesAPersonGoesWithThem) {
@@ -55,7 +55,8 @@ TEST(AssistantTablesTest, EveryTableThatNamesAPersonGoesWithThem) {
     }
     EXPECT_THAT(CreateTableSql(kAssistantConversationsTable),
                 HasSubstr("REFERENCES assistant_visitors(id) ON DELETE CASCADE"));
-    for (std::string_view table : { kAssistantMessagesTable, kAssistantActionsTable }) {
+    for (std::string_view table : {
+             kAssistantMessagesTable, kAssistantActionsTable, kAssistantConversationTroublesTable }) {
         EXPECT_THAT(CreateTableSql(table),
                     HasSubstr("REFERENCES assistant_conversations(id) ON DELETE CASCADE")) << table;
     }
@@ -82,6 +83,9 @@ TEST(AssistantTablesTest, AStatusRoleTierOrThumbNobodyDefinedIsRefused) {
                 HasSubstr("CHECK (feedback IN ('up', 'down'))"));
     EXPECT_THAT(CreateTableSql(kAssistantActionsTable),
                 HasSubstr("CHECK (status IN ('pending', 'confirmed', 'cancelled', 'expired', 'done', 'failed'))"));
+    EXPECT_THAT(CreateTableSql(kAssistantConversationTroublesTable),
+                HasSubstr("CHECK (trouble IN ('no_words', 'lost_tools', 'out_of_steps', 'out_of_time', "
+                          "'too_long', 'asked_again'))"));
     EXPECT_THAT(CreateTableSql(kAssistantVisitorUsageDailyTable),
                 HasSubstr("CHECK (counted_by IN ('browser', 'address'))"));
     EXPECT_THAT(CreateTableSql(kAssistantConversationsTable),

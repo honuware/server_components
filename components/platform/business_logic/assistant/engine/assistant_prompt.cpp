@@ -145,7 +145,7 @@ LocalDay DayOf(int64_t dateTokenUs) {
     return {kWeekdays[std::chrono::weekday(day).c_encoding()], text};
 }
 
-// Every type of block's id member, in order.
+// That member of each block of the type, in order.
 std::vector<std::string> BlockIds(
     std::string_view contentJson, std::string_view type, std::string_view idKey) {
     std::vector<std::string> ids;
@@ -367,6 +367,10 @@ int64_t NextPromptTokens(const KeyValueTableArray& rows) {
         added += MostTokens(Column(*row, DbSchema::kAssistantMessagesContentJson));
     }
     return 0;
+}
+
+std::vector<std::string> ToolsCalled(std::string_view contentJson) {
+    return BlockIds(contentJson, "tool_use", "name");
 }
 
 std::vector<std::string> UnansweredToolUses(const KeyValueTableArray& rows) {

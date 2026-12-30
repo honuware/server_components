@@ -37,6 +37,7 @@ struct AssistantSettings {
     int64_t retentionDays = 1;
     std::string displayName;
     std::string studioNotes;
+    std::string houseRules;  // for staff and admins only, unlike the notes
     bool shareFlagged = true;
     std::string userProfileId;
     AllowanceSettings allowance;
@@ -56,6 +57,7 @@ struct AssistantSettings {
 //   retention        1 to 365 days
 //   the name         1 to 40 characters
 //   the notes        up to 2,000 characters
+//   the house rules  up to 4,000 characters
 // What the platform sets for the studio, and the extra-charge limit, which has a
 // route of its own, are refused whatever the value: saving one here would skip
 // what keeps a studio's bill within its limit.

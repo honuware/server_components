@@ -3,6 +3,7 @@
 #include <string>
 
 #include "db_schema/assistant_tables.h"
+#include "sql_util/table_helpers/assistant_visitors.h"
 #include "util/types.h"
 
 namespace TableHelpers {
@@ -28,6 +29,27 @@ constexpr std::string_view kSqlFlagged =
     "SELECT c.id, c.tier, c.created_us, c.last_message_us, COUNT(*) AS flags "
     "FROM assistant_conversations c JOIN assistant_messages m ON m.conversation_id = c.id "
     "WHERE m.feedback = 'down' AND ";
+
+// $1: the admin who asks. $2: whether the studio shares flagged conversations.
+constexpr std::string_view kSqlTroubled =
+    "SELECT id, tier, created_us, last_message_us, troubles, flags, "
+    "(own OR flags > 0) AS readable FROM ("
+    "SELECT c.id, c.tier, c.created_us, c.last_message_us, "
+    "c.person_id IS NOT DISTINCT FROM $1::bigint AS own, "
+    "COALESCE((SELECT STRING_AGG(t.trouble, ',' ORDER BY t.id) "
+    "FROM assistant_conversation_troubles t WHERE t.conversation_id = c.id), '') AS troubles, "
+    "(SELECT COUNT(*) FROM assistant_messages m WHERE m.conversation_id = c.id "
+    "AND m.feedback = 'down' AND ($2::boolean OR c.person_id = $1::bigint)) AS flags "
+    "FROM assistant_conversations c) AS chats WHERE ";
+
+constexpr std::string_view kSqlGetRepliesWithCalls =
+    "SELECT conversation_id, content_json FROM assistant_messages "
+    "WHERE conversation_id = ANY($1::bigint[]) AND role = 'assistant' "
+    "AND STRPOS(content_json, '\"tool_use\"') > 0 ORDER BY id";
+
+constexpr std::string_view kSqlGetToolNames =
+    "SELECT tool_name FROM assistant_tool_usage_monthly "
+    "UNION SELECT tool_name FROM assistant_actions";
 
 constexpr std::string_view kSqlGetAnsweringConversation =
     "SELECT COALESCE((SELECT id FROM assistant_conversations "
@@ -83,6 +105,48 @@ KeyValueTable AssistantReads::GetFlaggedConversation(
     Transaction& transaction, int64_t conversationId) const {
     return FirstOrNone(transaction.RunSqlStatementReturningKeyValueTableArray(
         std::string(kSqlFlagged) + "c.id = $1 GROUP BY c.id", StringFromInt(conversationId)));
+}
+
+KeyValueTableArray AssistantReads::GetTroubled(Transaction& transaction, int64_t adminId,
+    bool sharesFlagged, int64_t beforeId, int64_t limit) const {
+    return transaction.RunSqlStatementReturningKeyValueTableArray(
+        std::string(kSqlTroubled)
+            + "(troubles <> '' OR flags > 0) AND ($3::bigint = 0 OR id < $3::bigint) "
+              "ORDER BY id DESC LIMIT $4::bigint",
+        StringFromInt(adminId), std::string(sharesFlagged ? "true" : "false"),
+        StringFromInt(beforeId), StringFromInt(limit));
+}
+
+KeyValueTable AssistantReads::GetReadableConversation(Transaction& transaction, int64_t adminId,
+    bool sharesFlagged, int64_t conversationId) const {
+    return FirstOrNone(transaction.RunSqlStatementReturningKeyValueTableArray(
+        std::string(kSqlTroubled) + "id = $3 AND (own OR flags > 0)",
+        StringFromInt(adminId), std::string(sharesFlagged ? "true" : "false"),
+        StringFromInt(conversationId)));
+}
+
+KeyValueTableArray AssistantReads::GetRepliesWithCalls(
+    Transaction& transaction, const std::vector<int64_t>& conversationIds) const {
+    std::string ids;
+    for (int64_t id : conversationIds) ids += (ids.empty() ? "" : ",") + StringFromInt(id);
+    return transaction.RunSqlStatementReturningKeyValueTableArray(
+        kSqlGetRepliesWithCalls, "{" + ids + "}");
+}
+
+KeyValueTableArray AssistantReads::GetToolNames(Transaction& transaction) const {
+    return transaction.RunSqlStatementReturningKeyValueTableArray(kSqlGetToolNames);
+}
+
+KeyValueTableArray AssistantReads::GetWordsSince(
+    Transaction& transaction, int64_t askerId, int64_t sinceUs) const {
+    const bool visitor = IsVisitorAsker(askerId);
+    return transaction.RunSqlStatementReturningKeyValueTableArray(
+        std::string("SELECT m.conversation_id, m.display_text FROM assistant_conversations c "
+                    "JOIN assistant_messages m ON m.conversation_id = c.id WHERE ")
+            + (visitor ? "c.visitor_id" : "c.person_id")
+            + " = $1 AND m.role = 'user' AND m.display_text <> '' AND m.created_us > $2 "
+              "ORDER BY m.id DESC",
+        StringFromInt(visitor ? VisitorIdOfAsker(askerId) : askerId), StringFromInt(sinceUs));
 }
 
 int64_t AssistantReads::GetAnsweringConversation(Transaction& transaction, int64_t personId) const {

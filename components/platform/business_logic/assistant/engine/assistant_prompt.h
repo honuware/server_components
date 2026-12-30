@@ -115,6 +115,10 @@ int64_t MostTokens(std::string_view text);
 // was added since. 0 before the first answer, when nothing has been counted.
 int64_t NextPromptTokens(const KeyValueTableArray& rows);
 
+// The names of the tools a message's content calls, in order. Claude's own
+// searches for tools aren't among them.
+std::vector<std::string> ToolsCalled(std::string_view contentJson);
+
 // The tool calls at the end of the conversation that have no result yet.
 std::vector<std::string> UnansweredToolUses(const KeyValueTableArray& rows);
 

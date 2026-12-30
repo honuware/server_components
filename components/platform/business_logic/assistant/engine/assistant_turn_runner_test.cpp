@@ -20,6 +20,7 @@
 #include "sql_util/database_access/pooled_transaction_provider.h"
 #include "sql_util/table_helpers/admin_alerts.h"
 #include "sql_util/table_helpers/assistant_actions.h"
+#include "sql_util/table_helpers/assistant_conversation_troubles.h"
 #include "sql_util/table_helpers/assistant_conversations.h"
 #include "sql_util/table_helpers/assistant_messages.h"
 #include "test/src/util/database_test_helper.h"
@@ -129,6 +130,10 @@ struct TurnBench {
     std::string Field(std::string_view column) {
         return TableHelpers::AssistantConversations(db.GetDatabaseHelper())
             .GetConversation(txn, conversation).at(std::string(column));
+    }
+    // How a conversation went wrong, in order; this one's without an id.
+    std::vector<std::string> Troubles(int64_t id = 0) {
+        return TableHelpers::AssistantConversationTroubles().GetTroubles(txn, id != 0 ? id : conversation);
     }
     std::string ActionStatus(int64_t id) {
         return TableHelpers::AssistantActions(db.GetDatabaseHelper())
@@ -1463,6 +1468,270 @@ TEST(TurnWordsTest, TwoEmptyRepliesSaySomethingWentWrongAndTheLogCountsThem) {
         bench.claude->QueueText("Yes.");
         bench.Say("Are you there?");
         EXPECT_EQ(log.Count("event=no_words"), 4) << "only when the line is shown";
+    });
+}
+
+// How a chat went wrong.
+
+TEST(ChatTroubleTest, AChatThatWentWellRecordsNothing) {
+    WithBench("TroubleNone", [](TurnBench& bench) {
+        bench.claude->QueueToolUse("t1", "things_find", R"({"text":"a"})");
+        bench.claude->QueueText("Yoga is at 9 on Saturday.");
+        bench.Say("When is yoga on Saturday?");
+        bench.claude->QueueText("At 10.");
+        bench.Say("And when is yoga on Sunday?");
+        const TurnReply asked = bench.Card("a");
+        bench.claude->QueueText("Changed.");
+        bench.Answer(asked.card->actionId, true);
+        // An empty reply that got its words the second time went well.
+        bench.claude->QueueResponse(kEmptyReply);
+        bench.claude->QueueText("You're welcome.");
+        bench.Say("Thanks");
+        // A refusal is the helpdesk doing its job.
+        bench.claude->QueueResponse(ResponseJson("[]", "refusal"));
+        bench.Say("something awful");
+        EXPECT_EQ(bench.txn.RunSqlStatementReturningOneValue(
+                      "SELECT count(*) FROM assistant_conversation_troubles"), "0");
+    });
+}
+
+TEST(ChatTroubleTest, TheLastResortMessageIsRecordedOnceHoweverOftenItIsShown) {
+    WithBench("TroubleNoWords", [](TurnBench& bench) {
+        for (const char* words : {"Hello there", "What's on today?"}) {
+            bench.claude->QueueResponse(kEmptyReply);
+            bench.claude->QueueResponse(kEmptyReply);
+            EXPECT_THAT(bench.Say(words).text, HasSubstr("omething went wrong"));
+        }
+        EXPECT_THAT(bench.Troubles(), ElementsAre("no_words"));
+    });
+}
+
+TEST(ChatTroubleTest, AnAnswerWhoseToolsWereTakenAwayIsRecorded) {
+    WithBench("TroubleLostTools", [](TurnBench& bench) {
+        bench.claude->QueueResponse(Call("t1", "things_find", "a", kPromptCeilingTokens - 1'000));
+        bench.claude->QueueResponse(Call("t2", "things_find", "b", kPromptCeilingTokens - 10));
+        bench.claude->QueueResponse(Words("One thing.", kPromptCeilingTokens + 100));
+        EXPECT_EQ(bench.Say("Look").text, "One thing.");
+        EXPECT_THAT(bench.Troubles(), ElementsAre("lost_tools"));
+
+        // Past the chat limit with its tools is no trouble, and it still wants a
+        // tool after they're gone is the same one.
+        bench.claude->QueueResponse(Call("t3", "things_find", "a", kLongestConversationTokens + 1));
+        bench.claude->QueueResponse(Words("Here.", kLongestConversationTokens + 100));
+        bench.Say("Look elsewhere");
+        EXPECT_THAT(bench.Troubles(), IsEmpty());
+        bench.claude->QueueResponse(Call("t4", "things_find", "a", kPromptCeilingTokens - 10));
+        bench.claude->QueueResponse(Call("t5", "things_find", "b", kPromptCeilingTokens + 10));
+        EXPECT_THAT(bench.Say("Look in a third place").text, HasSubstr("more steps"));
+        EXPECT_THAT(bench.Troubles(), ElementsAre("lost_tools"));
+    });
+}
+
+TEST(ChatTroubleTest, AnAnswerThatRanOutOfStepsIsRecorded) {
+    WithBench("TroubleSteps", [](TurnBench& bench) {
+        for (int i = 1; i <= 8; ++i) {
+            bench.claude->QueueToolUse("t" + std::to_string(i), "things_find", R"({"text":"a"})");
+        }
+        EXPECT_THAT(bench.Say("Look again and again").text, HasSubstr("more steps"));
+        EXPECT_THAT(bench.Troubles(), ElementsAre("out_of_steps"));
+
+        // Also when it answers with what it has after its twelfth tool call.
+        bench.conversation = bench.Runner().StartConversation(bench.txn);
+        std::string calls = "[";
+        for (int i = 1; i <= 13; ++i) {
+            calls += (i > 1 ? "," : "") + ToolUse("u" + std::to_string(i), "things_find", R"({"text":"a"})");
+        }
+        bench.claude->QueueResponse(ResponseJson(calls + "]", "tool_use"));
+        bench.claude->QueueText("Here's what I have.");
+        bench.Say("Everything");
+        EXPECT_THAT(bench.Troubles(), ElementsAre("out_of_steps"));
+    });
+}
+
+// Well before the caps, with none of them reached.
+TEST(ChatTroubleTest, AnAnswerThatStopsForMoreStepsItCantHaveIsRecorded) {
+    WithBench("TroubleStepsEarly", [](TurnBench& bench) {
+        const auto stops = [&bench](const char* what) {
+            EXPECT_THAT(bench.Say(what).text, HasSubstr("more steps")) << what;
+            EXPECT_THAT(bench.Troubles(), ElementsAre("out_of_steps")) << what;
+            bench.conversation = bench.Runner().StartConversation(bench.txn);
+        };
+        bench.claude->QueueResponse(ResponseJson("[]", "pause_turn"));
+        stops("Paused with nothing");
+        bench.claude->QueueResponse(ResponseJson("[]", "tool_use"));
+        stops("Wants a tool without naming one");
+        bench.claude->QueueResponse(kEmptyReply);
+        bench.claude->QueueToolUse("t1", "things_find", R"({"text":"a"})");
+        stops("Asked for words and wants a tool");
+    });
+}
+
+// Its tools weren't taken away for the ceiling, so stopping is what went wrong.
+TEST(ChatTroubleTest, ASecondTryForWordsThatStopsAtTheCeilingIsRecorded) {
+    WithBench("TroubleSecondTryStops", [](TurnBench& bench) {
+        const std::string empty = ResponseJson("[]", "end_turn", kPromptCeilingTokens - 1);
+        for (const std::string& stop : {Call("t1", "things_find", "a", kPromptCeilingTokens + 10),
+                 ResponseJson("[]", "pause_turn", kPromptCeilingTokens + 10)}) {
+            bench.claude->QueueResponse(empty);
+            bench.claude->QueueResponse(stop);
+            EXPECT_THAT(bench.Say("Look").text, HasSubstr("more steps")) << stop;
+            EXPECT_THAT(bench.Troubles(), ElementsAre("out_of_steps")) << stop;
+            bench.conversation = bench.Runner().StartConversation(bench.txn);
+        }
+
+        // With its tools gone before the second try, that is what went wrong.
+        bench.claude->QueueResponse(Call("t2", "things_find", "a", kPromptCeilingTokens - 10));
+        bench.claude->QueueResponse(ResponseJson("[]", "end_turn", kPromptCeilingTokens + 10));
+        bench.claude->QueueResponse(Call("t3", "things_find", "b", kPromptCeilingTokens + 20));
+        EXPECT_THAT(bench.Say("Look elsewhere").text, HasSubstr("more steps"));
+        EXPECT_THAT(bench.Troubles(), ElementsAre("lost_tools"));
+    });
+}
+
+// The second try has no tools whatever is left, so that it's the last step, or
+// that the ceiling is reached by then, took nothing away.
+TEST(ChatTroubleTest, ASecondTryForWordsThatGetsThemRecordsNothing) {
+    WithBench("TroubleSecondTry", [](TurnBench& bench) {
+        for (int i = 1; i <= 6; ++i) {
+            bench.claude->QueueToolUse("t" + std::to_string(i), "things_find", R"({"text":"a"})");
+        }
+        bench.claude->QueueResponse(kEmptyReply);
+        bench.claude->QueueText("Here it is.");
+        EXPECT_EQ(bench.Say("Look around").text, "Here it is.");
+        EXPECT_EQ(bench.claude->GetRequests().size(), static_cast<size_t>(kMostModelCalls));
+        EXPECT_THAT(bench.Troubles(), IsEmpty());
+
+        bench.conversation = bench.Runner().StartConversation(bench.txn);
+        bench.claude->QueueResponse(ResponseJson("[]", "end_turn", kPromptCeilingTokens - 1));
+        bench.claude->QueueText("Hello.");
+        EXPECT_EQ(bench.Say("Hi").text, "Hello.");
+        EXPECT_EQ(bench.LastRequest().toolChoice, Claude::ToolChoice::None);
+        EXPECT_THAT(bench.Troubles(), IsEmpty());
+    });
+}
+
+TEST(ChatTroubleTest, AnAnswerThatRanOutOfTimeIsRecordedAndAnOutageIsnt) {
+    WithBench("TroubleTime", [](TurnBench& bench) {
+        bench.onTool = [&] { bench.now += std::chrono::seconds(24); };
+        bench.claude->QueueToolUse("t1", "things_find", R"({"text":"a"})");
+        EXPECT_THAT(bench.Say("Slow").text, HasSubstr("took too long"));
+        EXPECT_THAT(bench.Troubles(), ElementsAre("out_of_time"));
+
+        bench.conversation = bench.Runner().StartConversation(bench.txn);
+        bench.claude->QueueFailure(Claude::Failure::DeadlinePassed);
+        EXPECT_THAT(bench.Say("Slower").text, HasSubstr("took too long"));
+        EXPECT_THAT(bench.Troubles(), ElementsAre("out_of_time"));
+
+        bench.conversation = bench.Runner().StartConversation(bench.txn);
+        bench.claude->QueueFailure(Claude::Failure::ConnectionFailed);
+        EXPECT_THAT(bench.Say("Anyone there").text, HasSubstr("can't answer right now"));
+        EXPECT_THAT(bench.Troubles(), IsEmpty());
+
+        // One that used up the time is what the person was told: it took too long.
+        bench.conversation = bench.Runner().StartConversation(bench.txn);
+        bench.claude->onSend = [&] { bench.now += std::chrono::seconds(24); };
+        bench.claude->QueueFailure(Claude::Failure::ConnectionFailed);
+        EXPECT_THAT(bench.Say("Still nobody").text, HasSubstr("took too long"));
+        EXPECT_THAT(bench.Troubles(), ElementsAre("out_of_time"));
+    });
+}
+
+TEST(ChatTroubleTest, AnAnswerLongerThanAReplyMayBeIsRecordedAlsoAfterACard) {
+    WithBench("TroubleTooLong", [](TurnBench& bench) {
+        const TurnReply asked = bench.Card("a");
+        bench.claude->QueueResponse(ResponseJson(R"([{"type":"text","text":"First,"}])", "max_tokens"));
+        EXPECT_THAT(bench.Answer(asked.card->actionId, true).text, HasSubstr("ran out of room"));
+        EXPECT_THAT(bench.Troubles(), ElementsAre("too_long"));
+    });
+}
+
+// The three chats that this was made for began so.
+TEST(ChatTroubleTest, TheSameQuestionAgainInOneChatIsRecorded) {
+    WithBench("TroubleAskedAgain", [](TurnBench& bench) {
+        bench.claude->QueueText("I can't say.");
+        bench.Say("Can you show me Caleb's massage availability?");
+        EXPECT_THAT(bench.Troubles(), IsEmpty());
+        bench.claude->QueueText("I still can't say.");
+        bench.Say("Caleb is a massage therapist. You can't look up his availability?");
+        EXPECT_THAT(bench.Troubles(), ElementsAre("asked_again"));
+        bench.claude->QueueText("No.");
+        bench.Say("Can you show me Caleb's massage availability?");
+        EXPECT_THAT(bench.Troubles(), ElementsAre("asked_again"));
+    });
+}
+
+TEST(ChatTroubleTest, ANewChatThatStartsWithTheSameQuestionIsRecordedOnTheLastOne) {
+    WithBench("TroubleNewChat", [](TurnBench& bench) {
+        const std::string question = "When is yoga on Saturday?";
+        const int64_t first = bench.conversation;
+        bench.claude->QueueText("I can't say.");
+        bench.Say(question);
+        const int64_t second = bench.conversation = bench.Runner().StartConversation(bench.txn);
+        bench.claude->QueueText("I can't say.");
+        bench.Say(question);
+        EXPECT_THAT(bench.Troubles(first), ElementsAre("asked_again"));
+        EXPECT_THAT(bench.Troubles(second), IsEmpty()) << "its own answer may do";
+
+        // Only the last answer that didn't do; and a chat's later words are its own.
+        const int64_t third = bench.conversation = bench.Runner().StartConversation(bench.txn);
+        bench.claude->QueueText("Hello.");
+        bench.Say("Hi");
+        bench.claude->QueueText("At 9.");
+        bench.Say(question);
+        EXPECT_THAT(bench.Troubles(second), IsEmpty());
+        EXPECT_THAT(bench.Troubles(third), IsEmpty());
+        const int64_t fourth = bench.conversation = bench.Runner().StartConversation(bench.txn);
+        bench.claude->QueueText("At 9.");
+        bench.Say(question);
+        EXPECT_THAT(bench.Troubles(third), ElementsAre("asked_again"));
+        EXPECT_THAT(bench.Troubles(second), IsEmpty());
+        EXPECT_THAT(bench.Troubles(fourth), IsEmpty());
+    });
+}
+
+TEST(ChatTroubleTest, LongAfterOrFromSomeoneElseItsANewQuestion) {
+    WithBench("TroubleLater", [](TurnBench& bench) {
+        const std::string question = "What classes are there today?";
+        const auto age = [&bench](int64_t us) {
+            bench.txn.RunSqlStatement("UPDATE assistant_messages SET created_us = now_us() - $1::bigint",
+                std::to_string(us));
+        };
+        const auto rows = [&bench] {
+            return bench.txn.RunSqlStatementReturningOneValue(
+                "SELECT count(*) FROM assistant_conversation_troubles");
+        };
+        bench.claude->QueueText("Yoga.");
+        bench.Say(question);
+        age(kAskedAgainWithinUs + 1'000'000);
+        bench.claude->QueueText("Yoga.");
+        bench.Say(question);
+        EXPECT_EQ(rows(), "0");
+
+        const int64_t first = bench.person.id;
+        const int64_t firsts = bench.conversation;
+        bench.person.id = bench.db.AddPerson(bench.txn, "other@example.com", "Bo", "Test", "h");
+        bench.conversation = bench.Runner().StartConversation(bench.txn);
+        bench.claude->QueueText("Yoga.");
+        bench.Say(question);
+        EXPECT_EQ(rows(), "0");
+
+        bench.person.id = first;
+        age(kAskedAgainWithinUs - 60'000'000);
+        bench.conversation = bench.Runner().StartConversation(bench.txn);
+        bench.claude->QueueText("Yoga.");
+        bench.Say(question);
+        EXPECT_THAT(bench.Troubles(firsts), ElementsAre("asked_again"));
+        EXPECT_EQ(rows(), "1");
+    });
+}
+
+TEST(ChatTroubleTest, AMessagePastALimitRecordsNothing) {
+    WithBench("TroubleLimited", [](TurnBench& bench) {
+        bench.secrets->AddSecret(bench.txn, Secrets::kAssistantDailyMessagesMember, "1");
+        bench.claude->QueueText("I can't say.");
+        bench.Say("When is yoga on Saturday?");
+        EXPECT_EQ(bench.Say("When is yoga on Saturday?").outcome, TurnReply::Outcome::Limited);
+        EXPECT_THAT(bench.Troubles(), IsEmpty());
     });
 }
 

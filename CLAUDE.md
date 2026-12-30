@@ -62,6 +62,12 @@ Layer intent:
   Whatever saves the helpdesk's settings calls `SecondStudioProblem`
   (`endpoints/assistant_studio_guard.h`), with no transaction open, before it
   switches the first group on.
+  A studio's house rules (`assistant_house_rules`) are for staff and admins: never
+  in a member's or visitor's prompt, nor in what a tool tells them. How a chat went
+  wrong is in `assistant_conversation_troubles`, which goes with the chat. The list
+  of those (`/api/assistant/troubled`) has nobody's words or name, and an admin
+  reads only their own chats and, while the studio shares them, flagged ones: keep
+  any new route to it so, as Studio Settings promises it.
   People who aren't signed in have a helpdesk of their own, off until the app
   also calls `InstallVisitorAssistant` (`endpoints/visitor_assistant_service.h`)
   with what's public: `business_logic/assistant/visitor`, and routes under

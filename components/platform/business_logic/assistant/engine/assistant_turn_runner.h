@@ -6,6 +6,7 @@
 #include <memory>
 #include <optional>
 #include <string>
+#include <string_view>
 #include <vector>
 
 #include "business_logic/assistant/assistant_limits.h"
@@ -38,6 +39,10 @@ inline constexpr int64_t kPromptCeilingTokens = 96'000;
 // tokens, which MostTokens, counting 2 bytes a token and not 2.75, makes 6,600.
 inline constexpr int64_t kLookupRoomTokens = 8'000;
 inline constexpr int64_t kCardLifeUs = 10LL * 60 * 1'000'000;
+// The same question within this long of the last time is asked again because the
+// answer didn't do (kAssistantTroubleAskedAgain). Later, "What's on today?" is a
+// new question.
+inline constexpr int64_t kAskedAgainWithinUs = 60LL * 60 * 1'000'000;
 
 // What the browser gets back.
 struct TurnReply {
@@ -149,6 +154,9 @@ private:
         // A lookup, or anything else that isn't only acting, came after `said`, so
         // what it found hasn't been answered yet.
         bool lookedUpSince = false;
+        // How the turn has gone wrong so far (kAssistantTrouble*), kept with the
+        // conversation when it finishes.
+        std::vector<std::string_view> troubles;
         std::string studioName;
         std::string timeZone;
         AssistantSettings settings;
@@ -173,6 +181,11 @@ private:
     std::vector<ToolResultText> SettleUnanswered(
         Transaction& transaction, int64_t conversationId, const KeyValueTableArray& rows) const;
 
+    // Notes on the conversation whose answer didn't do that the person is asking
+    // the same again. `rows`: what this turn's conversation has before `text`.
+    void NoteAskedAgain(Transaction& transaction, const Turn& turn, const KeyValueTableArray& rows,
+        const std::string& text) const;
+
     // Stores a message at the turn's next place, and adds it to the turn's own.
     int64_t Add(Transaction& transaction, Turn& turn, std::string_view role,
         const std::string& contentJson, const std::string& displayText,
@@ -191,6 +204,7 @@ private:
     // acting for the person. Without a `response` it failed: the message isn't
     // counted, whatever tools it ran, unless one gave the browser something to do.
     void EndWith(Turn& turn, const std::string& text, const Claude::Response* response = nullptr);
+    // The turn is over: what went wrong in it is kept, and the next may start.
     void Finish(Transaction& transaction, Turn& turn);
     void TakeBackUnanswered(Transaction& transaction, const Turn& turn);
 
