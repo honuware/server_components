@@ -23,13 +23,14 @@ namespace {
 constexpr std::string_view kHsts =
     "max-age=31536000; includeSubDomains; preload";
 
-// Tight default CSP. The actual deploy will likely need to broaden
-// this for inline styles, embedded fonts, or analytics — that's a
-// per-deploy tuning step, not a change to the middleware.
+// Tight default CSP. A page is also allowed the origins it loads its styles and
+// fonts from: the studio's, from the same head the page was filled in with, and
+// the app's (SetStyleSources, SetFontSources).
 //   - default-src 'self': everything must come from our origin
 //   - script-src 'self': no inline / no third-party JS
 //   - style-src 'self' 'unsafe-inline': Angular Material relies on
-//     inline styles; tighten when feasible
+//     inline styles; tighten when feasible. On a page, plus the origins of
+//     the studio's font stylesheets and the app's own
 //   - img-src 'self' data: blob:: data: covers inline base64 images the
 //     SPA renders (avatars, etc.). blob: images are made by the page itself
 //     from a file the person picked: @honuware/ui's image upload loads the
@@ -38,10 +39,15 @@ constexpr std::string_view kHsts =
 //   - connect-src 'self': fetch/XHR same-origin only
 //   - media-src: not sent, so video and sound fall back to default-src, unless
 //     the app plays video files from other sites (see kMediaSrcAnyHttps)
+//   - font-src: 'self', and the origins a page's fonts come from. Not sent when
+//     there are none, so fonts fall back to default-src
 //   - frame-src 'self' https://www.google.com: see below
 //   - frame-ancestors 'none': nobody embeds us in an iframe, unless the app
 //     says which sites may (SetFrameAncestorsProvider)
-//   - base-uri 'none': can't change the document base
+//   - base-uri 'self': a page's `base` element may name our own origin and no
+//     other. The built page needs one: it names its files without a leading
+//     slash, and without the base a page at /account/profile would look for
+//     them under /account/
 //
 // ⚠️ `frame-src` is a DELIBERATE WIDENING of this policy, added for the
 // Location page's embedded map (Polish Phase 12.1). Two things about it:
@@ -114,6 +120,24 @@ std::vector<std::string> SafeOrigins(const std::vector<std::string>& origins) {
     return safe;
 }
 
+// `sources` with each of `more` that isn't there yet.
+void AddMissing(std::vector<std::string>& sources, const std::vector<std::string>& more) {
+    for (const std::string& source : more) {
+        if (std::find(sources.begin(), sources.end(), source) == sources.end()) {
+            sources.push_back(source);
+        }
+    }
+}
+
+// Throws, naming the `setter`, unless every one of `origins` may go in the policy.
+void RequirePlainHttpsOrigins(std::string_view setter, const std::vector<std::string>& origins) {
+    if (!std::all_of(origins.begin(), origins.end(), &IsPlainHttpsOrigin)) {
+        throw std::invalid_argument(std::string(setter) +
+            ": each source must be a plain https origin, such as "
+            "https://player.example.com, with no path or wildcard");
+    }
+}
+
 }  // namespace
 
 std::string AddToVary(std::string_view existing, std::string_view token) {
@@ -178,22 +202,36 @@ bool IsPlainHttpsOrigin(std::string_view origin) {
 }
 
 void SecurityHeaders::SetFrameSources(std::vector<std::string> origins) {
-    if (!std::all_of(origins.begin(), origins.end(), &IsPlainHttpsOrigin)) {
-        throw std::invalid_argument(
-            "SetFrameSources: each source must be a plain https origin, such as "
-            "https://player.example.com, with no path or wildcard");
-    }
+    RequirePlainHttpsOrigins("SetFrameSources", origins);
     frameSources_ = std::move(origins);
+}
+
+void SecurityHeaders::SetStyleSources(std::vector<std::string> origins) {
+    RequirePlainHttpsOrigins("SetStyleSources", origins);
+    appSources_.styles = std::move(origins);
+}
+
+void SecurityHeaders::SetFontSources(std::vector<std::string> origins) {
+    RequirePlainHttpsOrigins("SetFontSources", origins);
+    appSources_.fonts = std::move(origins);
 }
 
 std::string BuildContentSecurityPolicy(
     const std::optional<Payments::CspSources>& payment,
     const std::optional<std::vector<std::string>>& frameAncestors,
     const std::vector<std::string>& frameSources,
-    bool videoFilesFromOtherSites) {
+    bool videoFilesFromOtherSites,
+    const Branding::PageSources& appSources,
+    const Branding::PageSources& siteSources) {
     const Payments::CspSources sources = payment.value_or(Payments::CspSources{});
     std::vector<std::string> frames = frameSources;
     frames.insert(frames.end(), sources.frame.begin(), sources.frame.end());
+    std::vector<std::string> styles = sources.style;
+    AddMissing(styles, appSources.styles);
+    AddMissing(styles, SafeOrigins(siteSources.styles));
+    std::vector<std::string> fonts = sources.font;
+    AddMissing(fonts, appSources.fonts);
+    AddMissing(fonts, SafeOrigins(siteSources.fonts));
     auto directive = [](std::string_view name, std::string_view base,
                         const std::vector<std::string>& extra) {
         std::string text(name);
@@ -210,24 +248,24 @@ std::string BuildContentSecurityPolicy(
         ancestors = directive("frame-ancestors", "'self'", SafeOrigins(*frameAncestors));
     }
     // Only the directives a card form needs are widened by a processor,
-    // frame-src by the app too, media-src by the app alone, and frame-ancestors
-    // by the page's own list.
+    // frame-src by the app too, style-src and font-src by the app and the studio's
+    // fonts, media-src by the app alone, and frame-ancestors by the page's own list.
     return "default-src 'self'; " +
         directive("script-src", "'self'", sources.script) + "; " +
-        directive("style-src", "'self' 'unsafe-inline'", sources.style) + "; " +
+        directive("style-src", "'self' 'unsafe-inline'", styles) + "; " +
         "img-src 'self' data: blob:; " +
         directive("connect-src", "'self'", sources.connect) + "; " +
         (videoFilesFromOtherSites ? std::string(kMediaSrcAnyHttps) : std::string()) +
         directive("frame-src", kFrameSrcBase, frames) + "; " +
-        (sources.font.empty() ? std::string() : directive("font-src", "'self'", sources.font) + "; ") +
+        (fonts.empty() ? std::string() : directive("font-src", "'self'", fonts) + "; ") +
         ancestors + "; "
-        "base-uri 'none'";
+        "base-uri 'self'";
 }
 
 void SecurityHeaders::after_handle(
     crow::request& req,
     crow::response& res,
-    context& /*ctx*/) {
+    context& ctx) {
     if (!enabled_) return;
 
     // Always-on headers.
@@ -294,7 +332,9 @@ void SecurityHeaders::after_handle(
         }
         res.set_header("Content-Security-Policy",
             BuildContentSecurityPolicy(
-                payment, frameAncestors, frameSources_, videoFilesFromOtherSites_));
+                payment, frameAncestors, frameSources_, videoFilesFromOtherSites_,
+                ctx.pageSources.has_value() ? appSources_ : Branding::PageSources{},
+                ctx.pageSources.value_or(Branding::PageSources{})));
         // The list is in this header and not in the body the ETag was made
         // from. A shared cache that revalidated its copy would be told 304 and
         // could go on serving the old list, so a site taken off it could still

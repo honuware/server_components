@@ -1,6 +1,7 @@
 #include "business_logic/branding/page_head.h"
 
 #include <string>
+#include <vector>
 
 #include <gtest/gtest.h>
 
@@ -310,6 +311,58 @@ TEST(PageHeadTest, FillSiteNameSaysNothingWhenTheSiteHasNoName) {
     // "Events at ." would be worse than the site's own description.
     EXPECT_EQ(FillSiteName("Events at {site_name}.", ""), "");
     EXPECT_EQ(FillSiteName("Events", ""), "Events");
+}
+
+TEST(PageHeadTest, PageSourcesAreTheOriginsOfTheFontLinksEachOnce) {
+    using Origins = std::vector<std::string>;
+    PageHead head;
+    EXPECT_EQ(PageSourcesOf(head).styles, Origins{});
+    EXPECT_EQ(PageSourcesOf(head).fonts, Origins{});
+
+    head.stylesheets = {"https://fonts.googleapis.com/css2?family=Barlow:wght@400&display=swap",
+                        "https://fonts.googleapis.com/css2?family=Lora",
+                        "https://Fonts.Example:8443/a.css"};
+    head.preconnects = {{"https://fonts.googleapis.com", false}, {"https://fonts.gstatic.com", true}};
+    const PageSources sources = PageSourcesOf(head);
+    EXPECT_EQ(sources.styles,
+              (Origins{"https://fonts.googleapis.com", "https://fonts.example:8443"}));
+    EXPECT_EQ(sources.fonts,
+              (Origins{"https://fonts.googleapis.com", "https://fonts.example:8443",
+                       "https://fonts.gstatic.com"}));
+}
+
+TEST(PageHeadTest, AnAddressWithNoPlainHttpsOriginIsNoSource) {
+    for (const std::string bad : {
+             "", "http://fonts.example/a.css", "fonts.example/a.css", "/fonts/a.css",
+             "//fonts.example/a.css", "https://", "https://*.example/a.css", "https://*",
+             "https://user@fonts.example/a.css", "https://10.0.0.1/a.css",
+             "https://a.example;script-src https://b.example/a.css",
+             "https://a.example b.example/a.css", "https://a.example\r\nX-Evil: 1/a.css",
+             "data:text/css,x", " https://fonts.example/a.css"}) {
+        PageHead head;
+        head.stylesheets = {bad};
+        head.preconnects = {{bad, true}};
+        EXPECT_TRUE(PageSourcesOf(head).styles.empty()) << bad;
+        EXPECT_TRUE(PageSourcesOf(head).fonts.empty()) << bad;
+    }
+}
+
+TEST(PageHeadTest, AWildcardAfterTheHostLeavesTheAddressItsOrigin) {
+    using Origins = std::vector<std::string>;
+    for (const std::string address : {
+             "https://type.example/css/*/all?family=Lora", "https://type.example/css?family=*",
+             "https://type.example?family=*", "https://type.example/a.css#*"}) {
+        // An admin can save it as a font source, so the page's head can have it.
+        ASSERT_TRUE(IsValidFontSourceUrl(address)) << address;
+        PageHead head;
+        head.stylesheets = {address};
+        EXPECT_EQ(PageSourcesOf(head).styles, Origins{"https://type.example"}) << address;
+        EXPECT_EQ(PageSourcesOf(head).fonts, Origins{"https://type.example"}) << address;
+
+        head.stylesheets.clear();
+        head.preconnects = {{address, true}};
+        EXPECT_EQ(PageSourcesOf(head).fonts, Origins{"https://type.example"}) << address;
+    }
 }
 
 TEST(PageHeadTest, PageHeadToJsonCarriesThePagesFieldsAsStrings) {

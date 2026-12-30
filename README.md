@@ -557,7 +557,13 @@ consumers built so far). Each step names the seam it plugs into:
    builds the schema from the `DatabaseInfo` but does **not** run your
    `create_database` seed — gate the seed itself with a live `--recreate_database`.
 8. **Optional components.** For a video catalog, see [Video](#video).
-9. **Co-dev loop.** Mirror `docker/` here + the app's docker client; build against
+9. **The production security policy.** In production mode a page may load only what
+   its Content-Security-Policy names (`endpoints/security_headers.h`). The studio's
+   own fonts are in it already. What your `index.html` loads from other sites for
+   every studio, such as an icon font, you add at startup with
+   `SecurityHeaders::SetStyleSources` and `SetFontSources`, and a site your pages
+   frame with `SetFrameSources`.
+10. **Co-dev loop.** Mirror `docker/` here + the app's docker client; build against
    a local honuware tree with `-DFETCHCONTENT_SOURCE_DIR_HONUWARE`, gate both
    suites with a test-count floor, then re-pin the SHA.
 

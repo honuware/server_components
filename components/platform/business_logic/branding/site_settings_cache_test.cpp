@@ -1,6 +1,8 @@
 #include "business_logic/branding/site_settings_cache.h"
 
 #include <chrono>
+#include <string>
+#include <vector>
 
 #include <gtest/gtest.h>
 
@@ -29,6 +31,17 @@ TEST(SiteSettingsCacheTest, HandsBackWhatWasStored) {
     ASSERT_TRUE(found.has_value());
     EXPECT_EQ(found->body, "body-a");
     EXPECT_EQ(found->etag, "\"1\"");
+}
+
+TEST(SiteSettingsCacheTest, KeepsAPagesSourcesWithIt) {
+    ManualClock clock;
+    SiteSettingsCache cache(seconds(60), 10, clock.Get());
+    cache.Store("page|a", Secrets::SiteSettingsGeneration(),
+        {"body", "\"e\"", {{"https://styles.example"}, {"https://fonts.example"}}});
+    auto found = cache.Find("page|a");
+    ASSERT_TRUE(found.has_value());
+    EXPECT_EQ(found->sources.styles, std::vector<std::string>{"https://styles.example"});
+    EXPECT_EQ(found->sources.fonts, std::vector<std::string>{"https://fonts.example"});
 }
 
 TEST(SiteSettingsCacheTest, KeepsEachKeyApart) {

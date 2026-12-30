@@ -10,6 +10,7 @@
 #include <crow/http_request.h>
 #include <crow/http_response.h>
 
+#include "business_logic/branding/page_sources.h"
 #include "util/payments/processor_settings.h"
 
 // Phase 7.1 of the security review: SecurityHeaders middleware.
@@ -60,11 +61,21 @@ std::string AddToVary(std::string_view existing, std::string_view token);
 // `videoFilesFromOtherSites` adds a media-src that lets the page play a video or
 // sound file from any https address (AllowVideoFilesFromOtherSites). Without it
 // there is no media-src, and only our own files play.
+//
+// `appSources` and `siteSources` are where a page's styles and fonts come from,
+// for style-src and font-src only: those every page of the app needs
+// (SetStyleSources and SetFontSources, which have already checked them), and
+// those of the studio's own fonts. A studio's entry that isn't written exactly
+// as Util::NormalizeHttpsOrigin writes an origin is left out. A source that a
+// processor, the app and the studio share is named once. With no font source at
+// all there is no font-src, and only our own fonts load.
 std::string BuildContentSecurityPolicy(
     const std::optional<Payments::CspSources>& payment,
     const std::optional<std::vector<std::string>>& frameAncestors = std::nullopt,
     const std::vector<std::string>& frameSources = {},
-    bool videoFilesFromOtherSites = false);
+    bool videoFilesFromOtherSites = false,
+    const Branding::PageSources& appSources = {},
+    const Branding::PageSources& siteSources = {});
 
 // True for a plain https origin: "https://", a host name and maybe a port, and
 // nothing after it. A wildcard, a path (a lone "/" too), a space, a semicolon,
@@ -73,7 +84,13 @@ bool IsPlainHttpsOrigin(std::string_view origin);
 
 class SecurityHeaders {
 public:
-    struct context {};
+    struct context {
+        // Set by the page route when it answers with a page: where that site's own
+        // styles and fonts come from. Unset, the response isn't a page (the API, a
+        // picture), and its policy allows no other site's styles or fonts but a
+        // payment processor's.
+        std::optional<Branding::PageSources> pageSources;
+    };
 
     SecurityHeaders();
 
@@ -136,6 +153,17 @@ public:
     // for everybody.
     void SetFrameSources(std::vector<std::string> origins);
 
+    // The origins that every page of this app loads a stylesheet or a font from,
+    // whatever fonts the studio has chosen (an icon font's, say). The studio's own
+    // are added by the page route and needn't be here. A stylesheet's fonts often
+    // come from another origin, so name both:
+    //   auto& headers = webApp.GetApp().get_middleware<SecurityHeaders>();
+    //   headers.SetStyleSources({"https://fonts.googleapis.com"});
+    //   headers.SetFontSources({"https://fonts.gstatic.com"});
+    // Called at startup, and refuses what SetFrameSources refuses, as it does.
+    void SetStyleSources(std::vector<std::string> origins);
+    void SetFontSources(std::vector<std::string> origins);
+
     // Lets this app's pages play a video file kept on any other site, over https.
     // Any site, because the people who run the studio paste the file's address
     // and it can be anywhere. RegisterVideoEndpoints() calls this for an app with
@@ -146,6 +174,7 @@ public:
 private:
     bool enabled_ = true;
     std::vector<std::string> frameSources_;
+    Branding::PageSources appSources_;
     bool videoFilesFromOtherSites_ = false;
     std::string serverBanner_;
     std::string permissionsPolicy_;

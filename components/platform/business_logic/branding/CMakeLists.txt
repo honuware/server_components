@@ -17,6 +17,7 @@ target_sources(honuware_platform PRIVATE
     mail_layout.h
     mail_layout.cpp
     # Beta feedback 9.2 — finished site_info / page-head answers, per site.
+    page_sources.h
     site_settings_cache.h
     site_settings_cache.cpp
     # Beta feedback 9.4 — the server fills in the page head.

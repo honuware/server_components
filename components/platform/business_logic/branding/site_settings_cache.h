@@ -10,13 +10,17 @@
 #include <string>
 #include <string_view>
 
+#include "business_logic/branding/page_sources.h"
+
 namespace Branding {
 
 // One finished answer built from a site's settings, and the ETag it is sent
-// with.
+// with. A page also keeps where its styles and fonts come from, so that a page
+// from the cache is sent with the same security policy as a new one.
 struct CachedAnswer {
     std::string body;
     std::string etag;
+    PageSources sources = {};
 };
 
 // Beta feedback 9.2 and 9.4 — keeps finished answers built from a site's

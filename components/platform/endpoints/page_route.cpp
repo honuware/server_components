@@ -105,6 +105,11 @@ void HandlePage(WebApp* webApp, const crow::request& req, crow::response& resp) 
         const ServedPage served =
             GetCachedPage(*webApp, endpointAuthHelper, *shell, path);
         const Branding::CachedAnswer& page = served.answer;
+        // For the policy SecurityHeaders sends with it. A 304 is sent with one too,
+        // and the browser uses that one from then on.
+        if (req.middleware_context != nullptr) {
+            webApp->GetApp().get_context<SecurityHeaders>(req).pageSources = page.sources;
+        }
 
         if (served.notFound) {
             // No ETag, and If-None-Match isn't read: a 304 would say the page
@@ -302,6 +307,7 @@ ServedPage GetCachedPage(
     page.notFound = head.notFound;
     page.answer.body = std::move(*filled);
     page.answer.etag = Branding::MakeEtag(page.answer.body);
+    page.answer.sources = Branding::PageSourcesOf(head);
     if (!page.notFound) {
         cache.Store(key, generation, page.answer);
     }

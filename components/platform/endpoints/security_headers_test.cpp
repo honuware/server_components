@@ -316,7 +316,7 @@ TEST(SecurityHeadersTest, ProdModeEmitsHstsAndCsp) {
         // Spot-check the load-bearing directives.
         EXPECT_NE(csp.find("default-src 'self'"), std::string::npos);
         EXPECT_NE(csp.find("frame-ancestors 'none'"), std::string::npos);
-        EXPECT_NE(csp.find("base-uri 'none'"), std::string::npos);
+        EXPECT_NE(csp.find("base-uri 'self'"), std::string::npos);
 
         // Polish Phase 12.1 — the map embed's one allowance, and the fact that
         // it did NOT loosen the opposite direction.
@@ -346,7 +346,7 @@ TEST(SecurityHeadersTest, ContentSecurityPolicyWithNothingSet) {
     EXPECT_EQ(BuildContentSecurityPolicy(std::nullopt),
         "default-src 'self'; script-src 'self'; style-src 'self' 'unsafe-inline'; "
         "img-src 'self' data: blob:; connect-src 'self'; frame-src 'self' https://www.google.com; "
-        "frame-ancestors 'none'; base-uri 'none'");
+        "frame-ancestors 'none'; base-uri 'self'");
 }
 
 TEST(SecurityHeadersTest, ContentSecurityPolicyWithTheAppsFrameSources) {
@@ -357,7 +357,7 @@ TEST(SecurityHeadersTest, ContentSecurityPolicyWithTheAppsFrameSources) {
         "img-src 'self' data: blob:; connect-src 'self'; "
         "frame-src 'self' https://www.google.com https://www.youtube-nocookie.com "
         "https://player.vimeo.com; "
-        "frame-ancestors 'none'; base-uri 'none'");
+        "frame-ancestors 'none'; base-uri 'self'");
     // With a payment processor too, each keeps its own.
     EXPECT_EQ(BuildContentSecurityPolicy(
             Payments::CspSourcesFor({Payments::Processor::Stripe, Payments::Mode::Live}), std::nullopt, players),
@@ -366,7 +366,7 @@ TEST(SecurityHeadersTest, ContentSecurityPolicyWithTheAppsFrameSources) {
         "img-src 'self' data: blob:; connect-src 'self' https://api.stripe.com; "
         "frame-src 'self' https://www.google.com https://www.youtube-nocookie.com "
         "https://player.vimeo.com https://js.stripe.com https://hooks.stripe.com; "
-        "frame-ancestors 'none'; base-uri 'none'");
+        "frame-ancestors 'none'; base-uri 'self'");
 }
 
 TEST(SecurityHeadersTest, OnlyAPlainHttpsOriginCanBeAFrameSource) {
@@ -390,6 +390,10 @@ TEST(SecurityHeadersTest, OnlyAPlainHttpsOriginCanBeAFrameSource) {
     for (const std::string& origin : refused) {
         EXPECT_FALSE(IsPlainHttpsOrigin(origin)) << origin;
         EXPECT_THROW(mw.SetFrameSources({"https://good.test", origin}), std::invalid_argument)
+            << origin;
+        EXPECT_THROW(mw.SetStyleSources({"https://good.test", origin}), std::invalid_argument)
+            << origin;
+        EXPECT_THROW(mw.SetFontSources({"https://good.test", origin}), std::invalid_argument)
             << origin;
     }
 }
@@ -427,13 +431,110 @@ TEST(SecurityHeadersTest, FrameSourcesAreInTheProductionPolicyAndNowhereElse) {
     Auth::ServerConfig::Shutdown();
 }
 
+// ---- A page's styles and fonts ----
+
+// The whole policy, so that nothing but style-src and font-src can have moved.
+TEST(SecurityHeadersTest, ContentSecurityPolicyWithTheAppsAndTheStudiosFonts) {
+    const Branding::PageSources app = {{"https://icons.example"}, {"https://icon-files.example"}};
+    const Branding::PageSources studio = {
+        {"https://fonts.example"}, {"https://fonts.example", "https://font-files.example"}};
+    EXPECT_EQ(BuildContentSecurityPolicy(std::nullopt, std::nullopt, {}, false, app, studio),
+        "default-src 'self'; script-src 'self'; "
+        "style-src 'self' 'unsafe-inline' https://icons.example https://fonts.example; "
+        "img-src 'self' data: blob:; connect-src 'self'; frame-src 'self' https://www.google.com; "
+        "font-src 'self' https://icon-files.example https://fonts.example "
+        "https://font-files.example; "
+        "frame-ancestors 'none'; base-uri 'self'");
+}
+
+TEST(SecurityHeadersTest, AProcessorsFontsAndTheStudiosAreAllThereEachOnce) {
+    const auto square =
+        Payments::CspSourcesFor({Payments::Processor::Square, Payments::Mode::Live});
+    ASSERT_FALSE(square.font.empty());
+    // The app and the studio both name one of the processor's, and share one.
+    const Branding::PageSources app = {
+        {"https://fonts.example"}, {square.font[0], "https://shared.example"}};
+    const Branding::PageSources studio = {
+        {"https://fonts.example"},
+        {"https://fonts.example", "https://shared.example", square.font[0]}};
+    const std::string csp =
+        BuildContentSecurityPolicy(square, std::nullopt, {}, false, app, studio);
+    std::string fonts = "; font-src 'self'";
+    for (const std::string& source : square.font) fonts += " " + source;
+    fonts += " https://shared.example https://fonts.example; ";
+    EXPECT_NE(csp.find(fonts), std::string::npos) << csp;
+    std::string styles = "; style-src 'self' 'unsafe-inline'";
+    for (const std::string& source : square.style) styles += " " + source;
+    styles += " https://fonts.example; ";
+    EXPECT_NE(csp.find(styles), std::string::npos) << csp;
+    // The rest is what it is with the processor alone.
+    const std::string without = BuildContentSecurityPolicy(square);
+    for (const std::string name : {"default-src ", "script-src ", "connect-src ", "frame-src "}) {
+        const auto directive = [&name](const std::string& policy) {
+            const std::size_t start = policy.find(name);
+            return policy.substr(start, policy.find(';', start) - start);
+        };
+        EXPECT_EQ(directive(csp), directive(without));
+    }
+}
+
+TEST(SecurityHeadersTest, ABadFontEntryNeverReachesThePolicy) {
+    for (const std::string bad : {
+             "", "*", "https:", "data:", "'unsafe-inline'", "https://*.example",
+             "http://x.example", "x.example", "https://x.example/", "https://X.example",
+             "https://x.example https://y.example", "https://x.example; script-src *",
+             "https://x.example\r\nSet-Cookie: x=1"}) {
+        EXPECT_EQ(BuildContentSecurityPolicy(
+                      std::nullopt, std::nullopt, {}, false, {}, {{bad}, {bad}}),
+                  BuildContentSecurityPolicy(std::nullopt)) << bad;
+    }
+}
+
+TEST(SecurityHeadersTest, OnlyAPageIsAllowedTheAppsStylesAndFonts) {
+    Auth::ServerConfig::Shutdown();
+    TestDatabaseUtil testDb;
+    testDb.RunInTransaction("ProdCspPageSources", [&](Transaction& tx) {
+        EndpointTestHelper endpointHelper(tx, testDb);
+        auto secrets = endpointHelper.GetSecretsHelper();
+        secrets->AddSecret(tx, Secrets::kServerProductionMode, "true");
+        secrets->AddSecret(tx, Secrets::kWebsiteAddress, "knottyyoga.example");
+        Auth::ServerConfig::Initialize(tx, secrets, &endpointHelper.GetWebApp());
+
+        SecurityHeaders mw;
+        mw.SetStyleSources({"https://icons.example"});
+        mw.SetFontSources({"https://icon-files.example"});
+        // A refused list changes nothing.
+        EXPECT_THROW(mw.SetStyleSources({"https://*"}), std::invalid_argument);
+        EXPECT_THROW(mw.SetFontSources({"https://*"}), std::invalid_argument);
+        auto policy = [&mw](std::optional<Branding::PageSources> pageSources) {
+            crow::request req;
+            crow::response res;
+            SecurityHeaders::context ctx;
+            ctx.pageSources = std::move(pageSources);
+            mw.after_handle(req, res, ctx);
+            return GetHeader(res, "Content-Security-Policy");
+        };
+        const Branding::PageSources app = {
+            {"https://icons.example"}, {"https://icon-files.example"}};
+        const Branding::PageSources studio = {
+            {"https://fonts.example"}, {"https://font-files.example"}};
+
+        EXPECT_EQ(policy(std::nullopt), BuildContentSecurityPolicy(std::nullopt));
+        EXPECT_EQ(policy(Branding::PageSources{}),
+            BuildContentSecurityPolicy(std::nullopt, std::nullopt, {}, false, app));
+        EXPECT_EQ(policy(studio),
+            BuildContentSecurityPolicy(std::nullopt, std::nullopt, {}, false, app, studio));
+    });
+    Auth::ServerConfig::Shutdown();
+}
+
 // The whole policy, so that nothing but media-src can have moved.
 TEST(SecurityHeadersTest, ContentSecurityPolicyWithVideoFilesFromOtherSites) {
     EXPECT_EQ(BuildContentSecurityPolicy(std::nullopt, std::nullopt, {}, true),
         "default-src 'self'; script-src 'self'; style-src 'self' 'unsafe-inline'; "
         "img-src 'self' data: blob:; connect-src 'self'; media-src 'self' https:; "
         "frame-src 'self' https://www.google.com; "
-        "frame-ancestors 'none'; base-uri 'none'");
+        "frame-ancestors 'none'; base-uri 'self'");
 }
 
 TEST(SecurityHeadersTest, VideoFilesFromOtherSitesPlayOnlyInAnAppThatAsks) {
@@ -472,7 +573,7 @@ TEST(SecurityHeadersTest, StripeSourcesWidenOnlyTheDirectivesACardFormNeeds) {
     // Nothing else about the policy moved.
     EXPECT_NE(csp.find("default-src 'self';"), std::string::npos);
     EXPECT_NE(csp.find("frame-ancestors 'none'"), std::string::npos);
-    EXPECT_NE(csp.find("base-uri 'none'"), std::string::npos);
+    EXPECT_NE(csp.find("base-uri 'self'"), std::string::npos);
     // And Square is not trusted.
     EXPECT_EQ(csp.find("square"), std::string::npos) << csp;
 }
@@ -593,14 +694,14 @@ TEST(SecurityHeadersTest, AFrameListIsAddedToTheStudiosOwnPages) {
                   Sites({"https://a.example", "https://b.example"})),
         "default-src 'self'; script-src 'self'; style-src 'self' 'unsafe-inline'; "
         "img-src 'self' data: blob:; connect-src 'self'; frame-src 'self' https://www.google.com; "
-        "frame-ancestors 'self' https://a.example https://b.example; base-uri 'none'");
+        "frame-ancestors 'self' https://a.example https://b.example; base-uri 'self'");
 }
 
 TEST(SecurityHeadersTest, AnEmptyFrameListAllowsOnlyTheStudiosOwnPages) {
     EXPECT_EQ(BuildContentSecurityPolicy(std::nullopt, Sites({})),
         "default-src 'self'; script-src 'self'; style-src 'self' 'unsafe-inline'; "
         "img-src 'self' data: blob:; connect-src 'self'; frame-src 'self' https://www.google.com; "
-        "frame-ancestors 'self'; base-uri 'none'");
+        "frame-ancestors 'self'; base-uri 'self'");
 }
 
 TEST(SecurityHeadersTest, ABadFrameEntryNeverReachesThePolicy) {
@@ -624,7 +725,7 @@ TEST(SecurityHeadersTest, PaymentSourcesAndAFrameListEachLandInTheirOwnDirective
     EXPECT_NE(csp.find("script-src 'self' https://js.stripe.com;"), std::string::npos) << csp;
     EXPECT_NE(csp.find("frame-src 'self' https://www.google.com https://js.stripe.com "
                        "https://hooks.stripe.com;"), std::string::npos) << csp;
-    EXPECT_NE(csp.find("frame-ancestors 'self' https://a.example; base-uri 'none'"),
+    EXPECT_NE(csp.find("frame-ancestors 'self' https://a.example; base-uri 'self'"),
         std::string::npos) << csp;
     // The partner site is named once: it may frame us, and nothing else.
     EXPECT_EQ(csp.find("a.example"), csp.rfind("a.example")) << csp;
