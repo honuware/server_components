@@ -298,6 +298,16 @@ std::string SourcesIn(const std::string& policy, const std::string& directive) {
     return policy.substr(from, policy.find(';', from) - from) + " ";
 }
 
+// Where a response's policy lets styles and fonts come from. Not the whole policy:
+// the program these tests run in may have a component that adds to the rest of it.
+std::string StylesAndFonts(crow::response& resp) {
+    const std::string policy = resp.get_header_value("Content-Security-Policy");
+    return "styles:" + SourcesIn(policy, "style-src") + "fonts:" + SourcesIn(policy, "font-src");
+}
+
+// StylesAndFonts for a response that allows no other site's.
+constexpr const char* kOnlyOurOwn = "styles: 'self' 'unsafe-inline' fonts:";
+
 // The addresses of the page's links of one kind, in the order they're in.
 std::vector<std::string> LinksIn(const std::string& html, const std::string& rel) {
     const std::string start = "<link rel=\"" + rel + "\" href=\"";
@@ -363,9 +373,9 @@ TEST(PageRouteTest, ThePolicyNamesEverySiteTheHeadLoadsAStylesheetFrom) {
         EXPECT_EQ(unchanged.get_header_value("Content-Security-Policy"), policy);
 
         // What isn't a page is allowed none of it.
-        EXPECT_EQ(GetWithPolicy(endpointHelper, "/api/site_info")
-                      .get_header_value("Content-Security-Policy"),
-                  BuildContentSecurityPolicy(std::nullopt));
+        crow::response siteInfo = GetWithPolicy(endpointHelper, "/api/site_info");
+        EXPECT_EQ(siteInfo.code, 200);
+        EXPECT_EQ(StylesAndFonts(siteInfo), kOnlyOurOwn);
     });
     Auth::ServerConfig::Shutdown();
 }
@@ -386,22 +396,21 @@ TEST(PageRouteTest, AStudiosFontSiteIsInThePolicyOfItsNextPageAndNoOtherIs) {
         ShellServer shellServer;
         endpointHelper.GetWebApp().SetPageShellSource(shellServer.MakeSource());
 
-        // With no fonts of its own, a page's policy is everyone's.
-        EXPECT_EQ(GetWithPolicy(endpointHelper, "/").get_header_value("Content-Security-Policy"),
-                  BuildContentSecurityPolicy(std::nullopt));
+        crow::response noFonts = GetWithPolicy(endpointHelper, "/");
+        EXPECT_EQ(noFonts.code, 200);
+        EXPECT_EQ(StylesAndFonts(noFonts), kOnlyOurOwn);
 
         AddFontSite(transaction, testDb, "studio", "https://type.example/css",
                     "https://type-files.example|true");
-        const std::string expected = BuildContentSecurityPolicy(
-            std::nullopt, std::nullopt, {}, false, {},
-            {{"https://type.example"}, {"https://type.example", "https://type-files.example"}});
-        EXPECT_FALSE(Contains(expected, "googleapis"));
+        const std::string expected =
+            "styles: 'self' 'unsafe-inline' https://type.example "
+            "fonts: 'self' https://type.example https://type-files.example ";
         crow::response page = GetWithPolicy(endpointHelper, "/");
         EXPECT_EQ(page.code, 200);
-        EXPECT_EQ(page.get_header_value("Content-Security-Policy"), expected);
+        EXPECT_EQ(StylesAndFonts(page), expected);
         crow::response missing = GetWithPolicy(endpointHelper, "/missing");
         EXPECT_EQ(missing.code, 404);
-        EXPECT_EQ(missing.get_header_value("Content-Security-Policy"), expected);
+        EXPECT_EQ(StylesAndFonts(missing), expected);
     });
     Auth::ServerConfig::Shutdown();
 }
@@ -420,8 +429,9 @@ TEST(PageRouteTest, WhenTheFontsCantBeReadThePolicyIsSentWithoutThem) {
 
         crow::response page = GetWithPolicy(endpointHelper, "/");
         EXPECT_EQ(page.code, 500);
-        EXPECT_EQ(page.get_header_value("Content-Security-Policy"),
-                  BuildContentSecurityPolicy(std::nullopt));
+        EXPECT_EQ(StylesAndFonts(page), kOnlyOurOwn);
+        EXPECT_EQ(SourcesIn(page.get_header_value("Content-Security-Policy"), "base-uri"),
+                  " 'self' ");
     });
     Auth::ServerConfig::Shutdown();
 }
