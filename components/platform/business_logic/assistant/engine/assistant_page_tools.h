@@ -19,7 +19,9 @@ struct PageState {
 // page_point_to and page_show_choices. Each checks what it's asked against
 // `mine` (the catalogs already narrowed to the person, AssistantCatalogs::For),
 // so the browser is only ever sent somewhere they may go. One with nothing to
-// offer (no routes, forms or anchors) is left out. The tools' names, schemas
+// offer (no routes, forms or anchors) is left out. page_open says in words which
+// pages need an id and which tool gives it (NeedsText), and says it again when it
+// refuses one opened without it. The tools' names, schemas
 // and descriptions depend only on `mine`, never on `page`.
 //
 // What the browser gets:

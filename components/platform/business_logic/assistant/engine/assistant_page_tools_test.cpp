@@ -64,6 +64,26 @@ TEST(AssistantPageToolsTest, OpenBuildsThePathAndKeepsTheStateApart) {
     EXPECT_EQ(other.page->route, "");
 }
 
+TEST(AssistantPageToolsTest, OpenSaysWhichPagesNeedAnIdAndARefusalNamesTheTool) {
+    PageBench bench;
+    EXPECT_THAT(bench.tools.Find("page_open")->description,
+        HasSubstr("look it up first: booking needs id (which booking, from things_find)."));
+    EXPECT_THAT(bench.tools.Find("page_open")->description, Not(HasSubstr("home")));
+    for (const char* input : {R"({"route":"booking","params":[]})",
+             R"({"route":"booking","params":[{"name":"id","value":""}]})",
+             R"({"route":"booking","params":[{"name":"id","value":"massage"}]})"}) {
+        EXPECT_THAT(bench.Refusal("page_open", input), HasSubstr("which booking. Call things_find"));
+    }
+
+    AssistantCatalogs plain;
+    CatalogRoute home;
+    home.name = "home";
+    home.path = "/";
+    plain.routes = {home};
+    const ToolSet tools(MakePageTools(plain, std::make_shared<PageState>()), {});
+    EXPECT_THAT(tools.Find("page_open")->description, Not(HasSubstr("look it up first")));
+}
+
 // The stand-in's own rules, for a site with the two pages they open.
 TEST(AssistantPageToolsTest, OpenTakesWhatTheStandInsRulesSend) {
     AssistantCatalogs catalogs;

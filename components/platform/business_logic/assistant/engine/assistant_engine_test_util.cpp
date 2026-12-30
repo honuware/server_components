@@ -36,7 +36,8 @@ AssistantCatalogs MakeCatalogs() {
     booking.title = "Your booking";
     booking.path = "/bookings/:id";
     booking.parameters = {
-        {{"id", ValueType::Id, {}}, CatalogParameter::Place::Path, true},
+        {{"id", ValueType::Id, {}}, CatalogParameter::Place::Path, true,
+            "which booking", "things_find"},
         {{"day", ValueType::Date, {}}, CatalogParameter::Place::Query, false},
         {{"forPersonId", ValueType::Id, {}}, CatalogParameter::Place::State, false},
     };

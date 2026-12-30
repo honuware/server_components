@@ -71,6 +71,34 @@ TEST(AssistantCatalogsTest, ThePathIsBuiltFromCheckedValues) {
     EXPECT_EQ(BuildPath(tag, {{"name", ".."}}, &problem), std::nullopt);
 }
 
+TEST(AssistantCatalogsTest, APageSaysWhatItNeedsAndWhereToGetIt) {
+    const AssistantCatalogs catalogs = Assistant::Test::MakeCatalogs();
+    const CatalogRoute& booking = *catalogs.FindRoute("booking");
+    EXPECT_EQ(NeedsText(*catalogs.FindRoute("home")), "");
+    EXPECT_EQ(NeedsText(booking), "booking needs id (which booking, from things_find)")
+        << "and not the day, which it can do without";
+    std::string problem;
+    EXPECT_EQ(BuildPath(booking, {{"day", "2026-12-29"}}, &problem), std::nullopt);
+    EXPECT_EQ(problem,
+        "booking needs id: which booking. Call things_find to get it, then open the page again.");
+    EXPECT_EQ(BuildPath(booking, {{"id", "Caleb"}}, &problem), std::nullopt);
+    EXPECT_THAT(problem, HasSubstr("Call things_find"));
+    EXPECT_EQ(BuildPath(booking, {{"id", "7"}, {"day", "soon"}}, &problem), std::nullopt);
+    EXPECT_THAT(problem, Not(HasSubstr("things_find"))) << "an id tool has no days";
+
+    // Values that aren't in the address, and a site that names no tool.
+    CatalogRoute desk;
+    desk.name = "desk";
+    desk.path = "/desk/:id";
+    desk.parameters = {{{"id", ValueType::Id, {}}, CatalogParameter::Place::Path, true},
+        {{"person", ValueType::Id, {}}, CatalogParameter::Place::State, true, "", "people_find"}};
+    EXPECT_EQ(NeedsText(desk), "desk needs id and person (from people_find)");
+    EXPECT_EQ(BuildPath(desk, {}, &problem), std::nullopt);
+    EXPECT_EQ(problem, "desk needs id. Look it up with a tool, then open the page again.");
+    EXPECT_EQ(BuildPath(desk, {{"id", "7"}}, &problem), std::nullopt);
+    EXPECT_EQ(problem, "desk needs person. Call people_find to get it, then open the page again.");
+}
+
 TEST(AssistantCatalogsTest, ARouteKnowsItsOwnAddresses) {
     const AssistantCatalogs catalogs = Assistant::Test::MakeCatalogs();
     const CatalogRoute& booking = *catalogs.FindRoute("booking");
