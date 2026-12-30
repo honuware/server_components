@@ -103,8 +103,8 @@ std::string RenderPageHead(const PageHead& head);
 
 // Where the page's font links lead, for its security policy. A stylesheet's
 // origin is in both lists, as a font may be kept beside it; a preconnect's is in
-// `fonts` alone. An address that has no plain https origin (http, a wildcard, an
-// IP address) is left out, and so is one with no scheme.
+// `fonts` alone. An address that has no plain https origin (http, a wildcard in
+// the host, an IP address) is left out, and so is one with no scheme.
 PageSources PageSourcesOf(const PageHead& head);
 
 // Beta feedback 13.1 — what GET /api/page_head answers: the page's own fields,

@@ -347,6 +347,24 @@ TEST(PageHeadTest, AnAddressWithNoPlainHttpsOriginIsNoSource) {
     }
 }
 
+TEST(PageHeadTest, AWildcardAfterTheHostLeavesTheAddressItsOrigin) {
+    using Origins = std::vector<std::string>;
+    for (const std::string address : {
+             "https://type.example/css/*/all?family=Lora", "https://type.example/css?family=*",
+             "https://type.example?family=*", "https://type.example/a.css#*"}) {
+        // An admin can save it as a font source, so the page's head can have it.
+        ASSERT_TRUE(IsValidFontSourceUrl(address)) << address;
+        PageHead head;
+        head.stylesheets = {address};
+        EXPECT_EQ(PageSourcesOf(head).styles, Origins{"https://type.example"}) << address;
+        EXPECT_EQ(PageSourcesOf(head).fonts, Origins{"https://type.example"}) << address;
+
+        head.stylesheets.clear();
+        head.preconnects = {{address, true}};
+        EXPECT_EQ(PageSourcesOf(head).fonts, Origins{"https://type.example"}) << address;
+    }
+}
+
 TEST(PageHeadTest, PageHeadToJsonCarriesThePagesFieldsAsStrings) {
     PageHead head;
     head.siteName = "Studio Q";

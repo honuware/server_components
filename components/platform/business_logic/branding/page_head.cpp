@@ -32,7 +32,9 @@ void AddOrigin(std::vector<std::string>& origins, std::string_view address) {
     if (!address.starts_with("https://")) {
         return;
     }
-    const std::string origin = Util::NormalizeHttpsOrigin(address).origin;
+    // It refuses a '*' anywhere in what it is given. One in the path or the query
+    // says nothing about the site, so it is given the origin alone.
+    const std::string origin = Util::NormalizeHttpsOrigin(OriginOf(address)).origin;
     if (!origin.empty() && std::find(origins.begin(), origins.end(), origin) == origins.end()) {
         origins.push_back(origin);
     }
