@@ -31,9 +31,21 @@ inline constexpr int64_t kLongestConversationTokens = 95'000;
 // Claude Haiku 5.5 costs five times as much on a prompt over 100,000 tokens
 // (Claude::kLongPromptTokens). A request that could reach this many goes without
 // tools, so the answer comes now, and a result that would pass it isn't sent.
-// What's left over is for the answer before it, up to 2,048 tokens, and the short
-// notes that go with refused or unread results.
+// What's left over is for the answer before it, up to kFewestReplyTokens, and the
+// short notes that go with refused or unread results.
 inline constexpr int64_t kPromptCeilingTokens = 96'000;
+// How long one reply may be, the model's thinking and the call of a tool with many
+// fields included. At 2,048 a whole class set up in one call was sometimes cut off
+// before its card. Near the ceiling a reply gets less, so that with its prompt it
+// stays under the price step.
+inline constexpr int64_t kMostReplyTokens = 8'000;
+inline constexpr int64_t kFewestReplyTokens = 2'048;
+// What a reply to a prompt of this size may be.
+constexpr int64_t ReplyTokensFor(int64_t promptTokens) {
+    const int64_t left = kPromptCeilingTokens + kFewestReplyTokens - promptTokens;
+    return left < kFewestReplyTokens ? kFewestReplyTokens
+        : left > kMostReplyTokens ? kMostReplyTokens : left;
+}
 // What a message has to find free under the ceiling for what its tools return, or
 // it starts a new conversation. The lookups of one answer have measured up to 4,800
 // tokens, which MostTokens, counting 2 bytes a token and not 2.75, makes 6,600.

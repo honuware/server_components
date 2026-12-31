@@ -610,6 +610,7 @@ void TurnRunner::Loop(Turn& turn) {
         request.system = turn.system;
         request.messages = turn.messages;
         request.cacheConversation = true;
+        request.maxTokens = static_cast<int>(ReplyTokensFor(turn.promptTokens));
         request.deadline = deadline_;
         request.userProfileId = turn.settings.userProfileId;
         request.userId = userId;

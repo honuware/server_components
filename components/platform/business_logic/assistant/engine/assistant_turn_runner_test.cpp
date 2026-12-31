@@ -243,7 +243,7 @@ TEST(AssistantTurnRunnerTest, WordsGoOutAndTheReplyComesBack) {
         EXPECT_EQ(request.system[0].cache, Claude::CacheLifetime::None);
         EXPECT_EQ(request.system[1].cache, Claude::CacheLifetime::OneHour);
         EXPECT_TRUE(request.cacheConversation);
-        EXPECT_EQ(request.maxTokens, 2048);
+        EXPECT_EQ(request.maxTokens, kMostReplyTokens);
         EXPECT_THAT(request.toolsJson, HasSubstr("page_open"));
         EXPECT_THAT(request.toolsJson, Not(HasSubstr("staff_find")));
         EXPECT_NE(bench.Field(DbSchema::kAssistantConversationsCostMicros), "0");
@@ -1060,7 +1060,30 @@ TEST(TurnLimitTest, TheCeilingIsUnderThePriceStepAndOverTheChatLimit) {
     EXPECT_EQ(kLongestConversationTokens, 95'000);
     EXPECT_LT(kLongestConversationTokens, kPromptCeilingTokens);
     // With room for the longest answer before the last request.
-    EXPECT_LT(kPromptCeilingTokens + Claude::MessagesRequest().maxTokens, Claude::kLongPromptTokens);
+    EXPECT_LT(kPromptCeilingTokens + ReplyTokensFor(kPromptCeilingTokens), Claude::kLongPromptTokens);
+}
+
+TEST(TurnLimitTest, AReplyHasRoomForALongCallAndNeverReachesThePriceStep) {
+    EXPECT_EQ(ReplyTokensFor(0), 8'000);
+    EXPECT_EQ(ReplyTokensFor(70'000), 8'000) << "an admin's first message";
+    EXPECT_EQ(ReplyTokensFor(94'000), 4'048);
+    EXPECT_EQ(ReplyTokensFor(kPromptCeilingTokens), 2'048);
+    EXPECT_EQ(ReplyTokensFor(kPromptCeilingTokens + 5'000), 2'048);
+    for (int64_t prompt = 0; prompt <= kPromptCeilingTokens; prompt += 500) {
+        EXPECT_LT(prompt + ReplyTokensFor(prompt), Claude::kLongPromptTokens) << prompt;
+    }
+}
+
+TEST(TurnLimitTest, AReplyLateInALongChatIsAskedToBeShorter) {
+    WithBench("ReplyRoom", [](TurnBench& bench) {
+        bench.claude->QueueResponse(Call("t1", "things_find", "a", 94'000));
+        bench.claude->QueueResponse(Words("Fine.", 94'100));
+        bench.Say("A long chat");
+        EXPECT_EQ(bench.claude->GetRequests().front().maxTokens, kMostReplyTokens);
+        const int last = bench.LastRequest().maxTokens;
+        EXPECT_LT(last, kMostReplyTokens);
+        EXPECT_GE(last, kFewestReplyTokens);
+    });
 }
 
 TEST(TurnLimitTest, AnAnswerThatPassesTheChatLimitKeepsItsToolsAndTheNextMessageStartsAgain) {
