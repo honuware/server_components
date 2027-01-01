@@ -16,6 +16,7 @@
 #include <gtest/gtest.h>
 
 #include "business_logic/assistant/engine/assistant_engine_test_util.h"
+#include "business_logic/assistant/engine/assistant_tool_picker.h"
 #include "db_schema/assistant_tables.h"
 #include "sql_util/database_access/pooled_transaction_provider.h"
 #include "sql_util/table_helpers/admin_alerts.h"
@@ -2216,6 +2217,7 @@ TEST(AssistantTurnRunnerTest, WithPickingOffTheRequestsAreWhatTheyWere) {
 TEST(AssistantTurnRunnerTest, APickedAreaReachesTheModelAndNothingElseDoes) {
     WithBench("PickArea", [](TurnBench& bench) {
         TurnOnPicking(bench);
+        bench.secrets->AddSecretTest(Secrets::kAssistantUserProfileId, "uprof_one");
         bench.loading.areas["page_open"] = "things";
         bench.conversation = bench.Runner().StartConversation(bench.txn);
         bench.page.route = "home";
@@ -2234,6 +2236,7 @@ TEST(AssistantTurnRunnerTest, APickedAreaReachesTheModelAndNothingElseDoes) {
         EXPECT_TRUE(IsPick(requests[0]));
         EXPECT_FALSE(requests[0].toolChanges);
         EXPECT_EQ(requests[0].userId, requests[1].userId);
+        EXPECT_EQ(requests[0].userProfileId, "uprof_one");
         EXPECT_EQ(*requests[0].deadline, bench.now + kLongestPick);
         const std::string asked = Claude::BuildRequestBody(requests[0], "m");
         for (const char* part : {"a member of the public", "Page: home", "Any secret mats?", "thing_change"}) {
@@ -2412,6 +2415,10 @@ TEST(AssistantTurnRunnerTest, AnAnswerThatSaysItCantIsWrittenAgainWithTheToolsIt
         EXPECT_THAT(requests[2].messages[0].contentJson, HasSubstr("<answer>\\nI can't change mats."));
         EXPECT_THAT(Loaded(requests[3]), ElementsAre("things_find", "thing_change"));
         ExpectPlacesTheApiTakes(requests[3]);
+        // It hears why it's asked again, just before the new tools.
+        const std::vector<Claude::Message>& sent = requests[3].messages;
+        EXPECT_THAT(sent[sent.size() - 2].contentJson, HasSubstr(std::string(kNowHasMoreTools)));
+        EXPECT_THAT(ToolsAdded(sent.back().contentJson), ElementsAre("thing_change"));
         EXPECT_THAT(BodyStart(requests[3]), StartsWith(BodyStart(requests[1])));
         EXPECT_EQ(requests[3].toolsJson, requests[1].toolsJson);
         EXPECT_THAT(bench.Troubles(), IsEmpty());
@@ -2505,7 +2512,15 @@ TEST(AssistantTurnRunnerTest, ACardsAnswerKeepsWhatWasLoadedAndPicksOnlyForACant
         bench.claude->QueueText("I can't: it closed.");
         bench.claude->QueueText("cart_add");
         bench.claude->QueueText("It closed, so I can add one to your cart.");
+        bench.page.route = "booking";
         EXPECT_EQ(bench.Answer(card.card->actionId, true).text, "It closed, so I can add one to your cart.");
+        // That pick too reads who is asking, when, and the page the card was answered on.
+        const auto requests = bench.claude->GetRequests();
+        const Claude::MessagesRequest& pick = requests[requests.size() - 2];
+        ASSERT_TRUE(IsPick(pick));
+        for (const char* part : {"Who is asking: a member of the public", "It is ", "Page: booking"}) {
+            EXPECT_THAT(pick.messages[0].contentJson, HasSubstr(part));
+        }
         EXPECT_THAT(Loaded(bench.LastRequest()), ElementsAre("thing_change", "cart_add"));
 
         // Tools that changed since the card was shown aren't the chat's, so none is added.
@@ -2516,6 +2531,58 @@ TEST(AssistantTurnRunnerTest, ACardsAnswerKeepsWhatWasLoadedAndPicksOnlyForACant
         bench.claude->QueueText("I can't say more.");
         EXPECT_EQ(bench.Answer(card.card->actionId, true).text, "I can't say more.");
         EXPECT_EQ(bench.claude->GetRequests().size(), calls + 1);
+    });
+}
+
+// The API refuses a stored tool_addition sent without its header.
+TEST(AssistantTurnRunnerTest, AChatThatLoadedToolsSaysSoAlsoOncePickingIsOff) {
+    WithBench("PickTurnedOff", [](TurnBench& bench) {
+        const auto answerAfter = [&](const std::string& text, const std::function<void()>& change) {
+            TurnOnPicking(bench);
+            bench.claude->QueueText("thing_change");
+            const TurnReply card = bench.Card(text);
+            change();
+            bench.claude->QueueText("Done.");
+            EXPECT_EQ(bench.Answer(card.card->actionId, true).text, "Done.");
+            EXPECT_THAT(Loaded(bench.LastRequest()), ElementsAre("thing_change"));
+            EXPECT_TRUE(bench.LastRequest().toolChanges);
+        };
+        answerAfter("a", [&] { bench.secrets->AddSecretTest(Secrets::kAssistantPickTools, "false"); });
+        answerAfter("b", [&] { bench.loading.pickOver = 100; });
+    });
+}
+
+// The API counts a loaded tool only in its next answer, so until then we do.
+TEST(AssistantTurnRunnerTest, ToolsLoadedSinceTheLastAnswerCountTowardTheCeiling) {
+    WithBench("PickUncounted", [](TurnBench& bench) {
+        bench.toolNote = std::string(100'000, 'x');  // each tool about 36,000 tokens
+        // A chat of `tokens`, then a tool loaded for an answer that never came.
+        const auto loadWithoutAnswer = [&](int64_t tokens) {
+            TurnOnPicking(bench);
+            bench.claude->QueueText("page_open");
+            bench.claude->QueueResponse(
+                ResponseJson(R"([{"type":"text","text":"Hello."}])", "end_turn", tokens));
+            bench.Say("Hi");
+            bench.claude->QueueText("things_find");
+            bench.claude->QueueFailure(Claude::Failure::Overloaded, 529);
+            bench.Say("Any mats?");
+            EXPECT_THAT(Loaded(bench.LastRequest()), ElementsAre("things_find"));
+        };
+        // A second one doesn't fit beside it, as it would in the 40,000 alone.
+        loadWithoutAnswer(40'000);
+        bench.claude->QueueText("cart_add");
+        bench.claude->QueueText("Hello.");
+        EXPECT_FALSE(bench.Say("Add a mat").newConversation);
+        EXPECT_THAT(Loaded(bench.LastRequest()), ElementsAre("things_find"));
+
+        // And a chat that is full with it starts again.
+        loadWithoutAnswer(49'000);
+        const int64_t full = bench.conversation;
+        bench.claude->QueueText("page_open");
+        bench.claude->QueueText("Hello.");
+        EXPECT_TRUE(bench.Say(std::string(5'000, 'a')).newConversation);
+        bench.conversation = full;
+        EXPECT_EQ(bench.Status(), "capped");
     });
 }
 

@@ -59,6 +59,23 @@ TEST(AssistantContextTest, ItIsNotForTheSchedulerOrAPasswordThatMustChange) {
     });
 }
 
+// An application that gives its instructions in one part.
+class OnePartContext : public AssistantContextProvider {
+public:
+    std::vector<std::string> StaffPermissions() const override { return {}; }
+    std::string StudioName(const Studio&) override { return "Test Studio"; }
+    std::string StudioTimeZone(const Studio&) override { return "America/Los_Angeles"; }
+    std::string KnowledgeText(const Studio&, const AssistantPerson&) override { return "Everything."; }
+    std::string PersonFacts(const Studio&, const AssistantPerson&) override { return ""; }
+};
+
+TEST(AssistantContextTest, NothingIsSharedUnlessTheApplicationSaysSo) {
+    OnePartContext context;
+    for (const Tier tier : {Tier::Visitor, Tier::Member, Tier::Staff, Tier::Admin}) {
+        EXPECT_EQ(context.SharedText(tier, {"sell"}), "");
+    }
+}
+
 TEST(AssistantContextTest, ItIsNotForThePlatformsSupport) {
     TestDatabaseUtil testDb;
     testDb.RunInTransaction("AssistantSupport", [&](Transaction& transaction) {
