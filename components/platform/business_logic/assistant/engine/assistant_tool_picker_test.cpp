@@ -4,6 +4,7 @@
 #include <gtest/gtest.h>
 
 #include "business_logic/assistant/engine/assistant_engine_test_util.h"
+#include "util/claude/claude_stand_in.h"
 
 namespace Assistant {
 namespace {
@@ -127,6 +128,19 @@ TEST(AssistantToolPickerTest, TheReplysNamesAreReadHoweverTheyAreLaidOut) {
 TEST(AssistantToolPickerTest, AToolThePersonMayNotUseIsntPickedWhenTheReplyNamesIt) {
     EXPECT_THAT(PickedTools("staff_find\nthings_find", SiteTools()), ElementsAre("things_find"));
     EXPECT_THAT(PickedTools("staff_find\nthing_change", SiteTools({"staff_access"})), ElementsAre("staff_find"));
+}
+
+TEST(AssistantToolPickerTest, TheWalkthroughsStandInPicksByTheLastWords) {
+    Claude::RulesClaude standIn(R"json({"rules": [
+      {"when": "mats", "steps": [{"tool": "things_find", "input": {}}, {"text": "One."}]},
+      {"when": "change", "steps": [{"tool": "thing_change", "input": {}}, {"text": "Done."}]}],
+    "otherwise": "Off topic."})json");
+    ToolPick pick = PickFor("Any mats?");
+    pick.messages.push_back({Claude::Role::Assistant, TextContent({"One."})});
+    pick.messages.push_back({Claude::Role::User, UserContent({}, "Change it")});
+    const Claude::SendResult sent = standIn.Send(PickToolsRequest(SiteTools(), pick));
+    ASSERT_TRUE(sent.Ok());
+    EXPECT_THAT(PickedTools(sent.response->text, SiteTools()), ElementsAre("thing_change"));
 }
 
 TEST(AssistantToolPickerTest, WhatTheChatLoadedIsReadBackFromItsMessages) {

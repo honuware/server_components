@@ -2450,6 +2450,29 @@ TEST(AssistantTurnRunnerTest, AnAnswerThatSaysItCantStandsWhenThereIsNothingMore
     });
 }
 
+TEST(AssistantTurnRunnerTest, NobodyPicksAgainWhenTheModelCouldntUseWhatIsFound) {
+    WithBench("PickAgainSteps", [](TurnBench& bench) {
+        const auto say = [&](int lookups) {
+            TurnOnPicking(bench);
+            bench.claude->QueueText("things_find");
+            for (int i = 0; i < lookups; ++i) {
+                bench.claude->QueueToolUse("t" + std::to_string(i), "things_find", R"({"text":"mat"})");
+            }
+            bench.claude->QueueText("I can't change mats.");
+            const size_t before = bench.claude->GetRequests().size();
+            EXPECT_EQ(bench.Say("Change the mat").text, "I can't change mats.");
+            return bench.claude->GetRequests().size() - before;
+        };
+        // The pick, the lookups and the answer: the call after it would be the last,
+        // which has no tools.
+        EXPECT_EQ(say(kMostModelCalls - 2), static_cast<size_t>(kMostModelCalls));
+        EXPECT_EQ(say(kMostModelCalls - 1), static_cast<size_t>(kMostModelCalls + 1));
+        // One lookup fewer, and there's a pick again (which has no reply left here).
+        EXPECT_EQ(say(kMostModelCalls - 3), static_cast<size_t>(kMostModelCalls));
+        EXPECT_TRUE(IsPick(bench.LastRequest()));
+    });
+}
+
 TEST(AssistantTurnRunnerTest, AnAnswerWrittenAgainIsStillLookedAtOnce) {
     WithBench("PickThenLook", [](TurnBench& bench) {
         TurnOnPicking(bench);

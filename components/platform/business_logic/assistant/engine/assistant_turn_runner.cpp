@@ -887,8 +887,7 @@ void TurnRunner::Loop(Turn& turn) {
             }
             const std::string answer = Joined(turn.said, response.text);
             // Only while the model could still use a tool and then answer.
-            if (!turn.pickedAgain && !answerNow && call + 1 < kMostModelCalls && toolCalls < kMostToolCalls
-                && SaysItCant(answer)) {
+            if (!turn.pickedAgain && !answerNow && call + 1 < kMostModelCalls && SaysItCant(answer)) {
                 turn.pickedAgain = true;
                 if (const std::vector<std::string> tools = PickTools(turn, answer); !tools.empty()) {
                     PutRight(turn, response, answer, std::string(kNowHasMoreTools), tools);
