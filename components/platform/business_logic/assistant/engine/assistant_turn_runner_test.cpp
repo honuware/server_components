@@ -2457,6 +2457,53 @@ TEST(AssistantTurnRunnerTest, AnAnswerThatSaysItCantStandsWhenThereIsNothingMore
     });
 }
 
+// A search in the reply that says it can't has loaded what it found already.
+TEST(AssistantTurnRunnerTest, AToolFoundInTheReplyThatSaysItCantIsntLoadedAgain) {
+    WithBench("PickAgainFound", [](TurnBench& bench) {
+        const auto reply = [](const std::string& found, int64_t tokens) {
+            return ResponseJson("[" + ToolSearch("s1", "change", {found})
+                + R"(,{"type":"text","text":"I can't change that mat: it's sold."}])", "end_turn", tokens);
+        };
+        const auto start = [&] {
+            TurnOnPicking(bench);
+            bench.claude->QueueText("things_find");
+        };
+        start();
+        // Another tool of the same area isn't a reason to write it again either.
+        bench.loading.areas["cart_add"] = "changes";
+        bench.conversation = bench.Runner().StartConversation(bench.txn);
+        bench.claude->QueueResponse(reply("thing_change", 1'000));
+        bench.claude->QueueText("thing_change");
+        EXPECT_EQ(bench.Say("Change the mat").text, "I can't change that mat: it's sold.");
+        EXPECT_EQ(bench.claude->GetRequests().size(), 3u) << "two picks and one answer";
+        EXPECT_EQ(Shown(bench), "[I can't change that mat: it's sold.]");
+
+        // One the search didn't find is loaded, without the one it did.
+        start();
+        bench.claude->QueueResponse(reply("thing_change", 1'000));
+        bench.claude->QueueText("thing_change\ncart_add");
+        bench.claude->QueueText("It's sold, so I can add one to your cart.");
+        EXPECT_EQ(bench.Say("Change the mat").text, "It's sold, so I can add one to your cart.");
+        EXPECT_THAT(Loaded(bench.LastRequest()), ElementsAre("things_find", "cart_add"));
+
+        // With everything loaded nobody is asked.
+        start();
+        bench.loading.areas["cart_add"] = "things";
+        bench.conversation = bench.Runner().StartConversation(bench.txn);
+        bench.claude->QueueResponse(reply("thing_change", 1'000));
+        const size_t before = bench.claude->GetRequests().size();
+        EXPECT_EQ(bench.Say("Change the mat").text, "I can't change that mat: it's sold.");
+        EXPECT_EQ(bench.claude->GetRequests().size(), before + 2);
+
+        // What that reply's prompt took, with what it found, leaves no room for more.
+        start();
+        bench.claude->QueueResponse(reply("thing_change", kPromptCeilingTokens - kLookupRoomTokens));
+        bench.claude->QueueText("cart_add");
+        EXPECT_EQ(bench.Say("Change the mat").text, "I can't change that mat: it's sold.");
+        EXPECT_EQ(bench.claude->RepliesLeft(), 0u);
+    });
+}
+
 TEST(AssistantTurnRunnerTest, NobodyPicksAgainWhenTheModelCouldntUseWhatIsFound) {
     WithBench("PickAgainSteps", [](TurnBench& bench) {
         const auto say = [&](int lookups) {

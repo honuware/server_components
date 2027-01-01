@@ -239,12 +239,15 @@ private:
     // The tools to load for the person's message, by whole areas, in a picking call of
     // its own whose cost is recorded. Every tool there is when that call fails, runs
     // late or names none of them. Only what stays under the ceiling.
-    // With `answer`, one that says something can't be done: only what the call names.
-    std::vector<std::string> PickTools(Turn& turn, const std::string& answer = "");
-    // Of `areas` (all of them when it's empty), the tools the chat hasn't loaded and has
-    // room for. An area that doesn't fit is left out whole, and counted in `leftOut`.
-    std::vector<std::string> ToolsThatFit(
-        const Turn& turn, const std::set<std::string>& areas, size_t& leftOut) const;
+    // With `answer`, one that says something can't be done, and the `response` it came
+    // in: only the areas of tools the call names that weren't loaded for it.
+    std::vector<std::string> PickTools(
+        Turn& turn, const std::string& answer = "", const Claude::Response* response = nullptr);
+    // Of `areas` (all of them when it's empty), the tools that aren't in `loaded` and that
+    // the chat has room for after the `used` tokens (0 when none are counted yet). An area
+    // that doesn't fit is left out whole, and counted in `leftOut`.
+    std::vector<std::string> ToolsThatFit(const Turn& turn, const std::set<std::string>& loaded,
+        int64_t used, const std::set<std::string>& areas, size_t& leftOut) const;
     ToolsRun RunTools(Turn& turn, const Claude::Response& response, int& toolCalls);
     // Asks once more, without tools, a model that stopped without a word.
     void AskForWords(Turn& turn, const Claude::Response& response);

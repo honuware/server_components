@@ -670,9 +670,8 @@ void TurnRunner::AskForWords(Turn& turn, const Claude::Response& response) {
 }
 
 std::vector<std::string> TurnRunner::ToolsThatFit(
-    const Turn& turn, const std::set<std::string>& areas, size_t& leftOut) const {
-    const std::set<std::string> loaded = LoadedTools(turn.messages);
-    int64_t used = turn.promptTokens;
+    const Turn& turn, const std::set<std::string>& loaded, int64_t used,
+    const std::set<std::string>& areas, size_t& leftOut) const {
     if (used == 0) {
         // Nothing has been counted yet.
         size_t bytes = turn.toolsJson.size();
@@ -715,9 +714,16 @@ std::vector<std::string> TurnRunner::ToolsThatFit(
     return names;
 }
 
-std::vector<std::string> TurnRunner::PickTools(Turn& turn, const std::string& answer) {
-    const bool again = !answer.empty();
-    const std::set<std::string> loaded = LoadedTools(turn.messages);
+std::vector<std::string> TurnRunner::PickTools(
+    Turn& turn, const std::string& answer, const Claude::Response* response) {
+    const bool again = response != nullptr;
+    std::set<std::string> loaded = LoadedTools(turn.messages);
+    int64_t used = turn.promptTokens;
+    if (again) {
+        // It isn't in the chat yet, and what its own searches found is loaded with it.
+        loaded.insert(response->toolsFound.begin(), response->toolsFound.end());
+        used = response->usage.PromptTokens() + response->usage.outputTokens;
+    }
     // A card's answer may come after the person's tools changed, and the API refuses a
     // tool that the conversation's own list doesn't have.
     if (!turn.settings.pickTools || turn.tools.ToolsJson() != turn.toolsJson
@@ -745,7 +751,10 @@ std::vector<std::string> TurnRunner::PickTools(Turn& turn, const std::string& an
             picked = !names.empty();
             result = picked ? "picked" : "none_known";
             for (const std::string& name : names) {
-                if (turn.tools.IsDeferred(name)) areas.insert(turn.tools.AreaOf(name));
+                // An answer written with the tool that is named had what it needed.
+                if (turn.tools.IsDeferred(name) && !(again && loaded.count(name) > 0)) {
+                    areas.insert(turn.tools.AreaOf(name));
+                }
             }
         } else {
             result = Claude::FailureText(sent.failure);
@@ -754,7 +763,7 @@ std::vector<std::string> TurnRunner::PickTools(Turn& turn, const std::string& an
     size_t leftOut = 0;
     std::vector<std::string> names;
     // An answer that is there already stands when nothing better is known.
-    if (picked ? !areas.empty() : !again) names = ToolsThatFit(turn, areas, leftOut);
+    if (picked ? !areas.empty() : !again) names = ToolsThatFit(turn, loaded, used, areas, leftOut);
     LogInfo() << "[assistant] event=pick_tools conversation=" << turn.conversationId << " again="
               << (again ? 1 : 0) << " result=" << result << " tools=" << turn.tools.Tools().size()
               << " areas=" << (picked ? WithCommas(areas) : again ? "" : "all") << " added=" << names.size()
@@ -889,7 +898,8 @@ void TurnRunner::Loop(Turn& turn) {
             // Only while the model could still use a tool and then answer.
             if (!turn.pickedAgain && !answerNow && call + 1 < kMostModelCalls && SaysItCant(answer)) {
                 turn.pickedAgain = true;
-                if (const std::vector<std::string> tools = PickTools(turn, answer); !tools.empty()) {
+                if (const std::vector<std::string> tools = PickTools(turn, answer, &response);
+                    !tools.empty()) {
                     PutRight(turn, response, answer, std::string(kNowHasMoreTools), tools);
                     continue;
                 }
