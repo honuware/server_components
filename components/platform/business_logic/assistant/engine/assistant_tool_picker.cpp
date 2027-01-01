@@ -67,6 +67,14 @@ struct Chat {
     std::string lastWords;  // the person's
 };
 
+// The start and the end of a long text: what someone asks for often comes after what
+// they pasted, and a question after what was found.
+std::string StartAndEnd(const std::string& text) {
+    if (CharacterCount(text) <= kLongestPickLine) return text;
+    constexpr size_t kOfTheStart = kLongestPickLine / 3;
+    return FirstCharacters(text, kOfTheStart) + " ... " + LastCharacters(text, kLongestPickLine - kOfTheStart);
+}
+
 // Who wrote what and which tools were used, without what they returned: one long
 // result would leave no room for the words.
 Chat ReadChat(const std::vector<Claude::Message>& messages) {
@@ -83,9 +91,8 @@ Chat ReadChat(const std::vector<Claude::Message>& messages) {
             if (type != "text") continue;
             const std::string text = TextOf(block, "text");
             if (IsBlank(text) || (person && text.starts_with(kNoteStart))) continue;
-            const std::string words = FirstCharacters(text, kLongestPickLine);
-            if (person) chat.lastWords = words;
-            lines.push_back((person ? "The person wrote: " : "The helpdesk wrote: ") + words);
+            if (person) chat.lastWords = text;
+            lines.push_back((person ? "The person wrote: " : "The helpdesk wrote: ") + StartAndEnd(text));
         }
     }
     auto first = lines.end();
@@ -117,7 +124,7 @@ Claude::MessagesRequest PickToolsRequest(const ToolSet& tools, const ToolPick& p
         + "</chat>";
     if (!pick.answer.empty()) {
         context += "\n\nThe helpdesk is about to answer this, with only some of its tools loaded:\n<answer>\n"
-            + FirstCharacters(pick.answer, kLongestPickLine)
+            + pick.answer
             + "\n</answer>\nIt says that something can't be done or found. Name the tools that could do or find "
               "it, if there are any.";
     }

@@ -20,7 +20,8 @@ namespace Assistant {
 // then loaded by a system message in the chat, where they stay. What isn't loaded
 // is still there for Claude's own tool search to find.
 
-// As much as is read of a tool's description, one line of the chat, and the chat.
+// As much as is read of a tool's description, one line of the chat (its start and its
+// end), and the chat. The person's last words and an answer to pick for are read whole.
 inline constexpr size_t kLongestToolStart = 220;
 inline constexpr size_t kLongestPickLine = 1'500;
 inline constexpr size_t kLongestPickChat = 6'000;

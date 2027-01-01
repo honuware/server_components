@@ -93,8 +93,27 @@ TEST(AssistantToolPickerTest, ALongChatLosesItsOldestLinesAndNeverTheLastWords) 
     const Claude::MessagesRequest request = PickToolsRequest(SiteTools(), pick);
     EXPECT_THAT(TextOf(request.messages[0]), Not(HasSubstr("the first words")));
     EXPECT_LT(TextOf(request.messages[0]).size(), kLongestPickChat + 200);
-    EXPECT_THAT(TextOf(request.messages[1]), HasSubstr("lasty"));
-    EXPECT_LT(TextOf(request.messages[1]).size(), kLongestPickLine + 100);
+    EXPECT_THAT(TextOf(request.messages[1]), HasSubstr("last" + std::string(5'000, 'y')));
+}
+
+// What someone wants often comes after what they pasted, and what an answer can't do
+// after what it found.
+TEST(AssistantToolPickerTest, TheEndOfALongMessageOrAnswerIsRead) {
+    const std::string email = "From: Caleb. " + std::string(1'600, 'x');
+    ToolPick pick = PickFor(email + " Is she in a class?");
+    pick.messages.push_back(
+        {Claude::Role::Assistant, TextContent({"Found: " + email + " Shall I add her to Saturday's class?"})});
+    pick.messages.push_back({Claude::Role::User, UserContent({}, email + " Add her to Saturday's class")});
+    pick.answer = "Here they are. " + std::string(8'000, 'z') + " But I can't change them." + std::string(8'000, 'z');
+    const Claude::MessagesRequest request = PickToolsRequest(SiteTools(), pick);
+    EXPECT_THAT(TextOf(request.messages[1]), HasSubstr(email + " Add her to Saturday's class"));
+    const std::string context = TextOf(request.messages[0]);
+    EXPECT_THAT(context, HasSubstr("The person wrote: From: Caleb. "));
+    EXPECT_THAT(context, HasSubstr("x Is she in a class?\n"));
+    EXPECT_THAT(context, HasSubstr("The helpdesk wrote: Found: From: Caleb. "));
+    EXPECT_THAT(context, HasSubstr("x Shall I add her to Saturday's class?\n"));
+    EXPECT_THAT(context, HasSubstr("x Add her to Saturday's class\n</chat>"));
+    EXPECT_THAT(context, HasSubstr("<answer>\n" + pick.answer + "\n</answer>"));
 }
 
 TEST(AssistantToolPickerTest, WhoAndWhereHasTheTierTheDateAndThePage) {
