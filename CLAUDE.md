@@ -48,7 +48,13 @@ Layer intent:
   mostly deferred, for Claude's tool search to find: the app's `toolLoading`
   (`assistant_tool.h`) names the tools always loaded and the size past which the
   rest are deferred, and a `ToolSet` with nothing deferred must stay the request
-  it was, byte for byte (the cached prefix). Wrapping those in
+  it was, byte for byte (the cached prefix). With `assistant_pick_tools` on, a short
+  call before the answer picks which areas of tools (`ToolLoading::areas`) a message
+  needs (`assistant_tool_picker.h`), and a system message in the chat loads them.
+  Never change a chat's `tools` to load one: the API refuses the thinking it has
+  already sent. Instructions that are the same at every studio go in
+  `AssistantContextProvider::SharedText`, which is cached for all of them together,
+  so nothing of one studio's goes in it. Wrapping those in
   `WithPlatformRequests` (`endpoints/platform_request_tool.h`) lets staff and
   admins write to the platform team; the requests are kept on the site
   `HONUWARE_PLATFORM_SITE_KEY` names (`endpoints/platform_requests.h`). Never open

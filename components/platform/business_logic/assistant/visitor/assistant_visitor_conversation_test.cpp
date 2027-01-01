@@ -103,6 +103,34 @@ TEST(AssistantVisitorConversationTest, ChangedToolsStartANewConversationWithTheV
     });
 }
 
+// Open, as its last answer stayed under the limit, but without room for another.
+TEST(AssistantVisitorConversationTest, AFullChatGoesOnInANewOneWithTheVisitorsRules) {
+    TestDatabaseUtil testDb;
+    testDb.RunInTransaction("VisitorFull", [&](Transaction& transaction) {
+        Visit visit(transaction, testDb);
+        const auto answer = [](int64_t promptTokens) {
+            return Assistant::Test::ResponseJson(
+                R"([{"type":"text","text":"Hello."}])", "end_turn", promptTokens);
+        };
+        const int64_t first = visit.Turns().StartConversation(transaction);
+        visit.claude->QueueResponse(answer(80'000));
+        visit.claude->QueueResponse(answer(89'000));
+        visit.Say(first);
+        EXPECT_FALSE(visit.Say(first).newConversation) << "there was room";
+        EXPECT_EQ(visit.Status(first), "open");
+
+        visit.claude->QueueText("Hello again.");
+        const TurnReply next = visit.Say(first);
+        EXPECT_EQ(next.text, "Hello again.");
+        EXPECT_TRUE(next.newConversation);
+        EXPECT_NE(next.conversationId, first);
+        EXPECT_EQ(visit.Status(first), "capped");
+        EXPECT_EQ(visit.Status(next.conversationId), "open");
+        EXPECT_EQ(visit.claude->GetRequests().back().system[0].text, "The rules.");
+        EXPECT_EQ(visit.claude->GetRequests().back().messages.size(), 2u);
+    });
+}
+
 TEST(AssistantVisitorConversationTest, AMessageThatCantBeSentStartsNothing) {
     TestDatabaseUtil testDb;
     testDb.RunInTransaction("VisitorLimitedStart", [&](Transaction& transaction) {
@@ -170,6 +198,32 @@ TEST(AssistantVisitorConversationTest, AToolTheSiteKeepsLoadedIsLoadedForAVisito
         EXPECT_EQ(reply.text, "Hello.");
         EXPECT_EQ(reply.conversationId, first);
         EXPECT_THAT(visit.claude->GetRequests().back().toolsJson, Not(HasSubstr("defer_loading")));
+    });
+}
+
+TEST(AssistantVisitorConversationTest, AVisitorsToolsArePickedTooAndTheSharedTextGoesFirst) {
+    TestDatabaseUtil testDb;
+    testDb.RunInTransaction("VisitorPick", [&](Transaction& transaction) {
+        Visit visit(transaction, testDb);
+        visit.secrets->AddSecretTest(Secrets::kAssistantPickTools, "true");
+        visit.siteTools = {Assistant::Test::MakeSiteTools(std::make_shared<Assistant::Test::ToolLog>()).front()};
+        visit.parts.toolLoading.areas = {{"things_find", "things"}};
+        VisitorTurns turns(visit.parts, [](const AssistantContextProvider::Studio&) {
+            return VisitorTurns::Prompt{"The rules.", "The facts.", "For every studio."};
+        }, visit.asker);
+        const int64_t first = turns.StartConversation(transaction);
+        visit.claude->QueueText("things_find");
+        visit.claude->QueueText("Hello.");
+        const TurnReply reply = turns.AnswerMessage(
+            first, "Any mats?", {}, std::chrono::steady_clock::now() + kLongestTurn);
+        EXPECT_EQ(reply.text, "Hello.");
+        EXPECT_EQ(reply.conversationId, first) << "both send the same tools";
+        const auto requests = visit.claude->GetRequests();
+        ASSERT_EQ(requests.size(), 2u);
+        EXPECT_THAT(requests[0].messages[0].contentJson, HasSubstr("isn't signed in"));
+        EXPECT_THAT(requests[1].messages.back().contentJson, HasSubstr("tool_addition"));
+        ASSERT_EQ(requests[1].system.size(), 3u);
+        EXPECT_EQ(requests[1].system[0].text, "For every studio.");
     });
 }
 

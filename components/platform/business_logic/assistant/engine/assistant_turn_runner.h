@@ -5,6 +5,7 @@
 #include <functional>
 #include <memory>
 #include <optional>
+#include <set>
 #include <string>
 #include <string_view>
 #include <vector>
@@ -54,6 +55,9 @@ inline constexpr int64_t kLookupRoomTokens = 8'000;
 // the turn: the time it gets, and the time to write the answer again.
 inline constexpr std::chrono::seconds kLongestSecondLook{6};
 inline constexpr std::chrono::seconds kTimeToPutRight{5};
+// What picking tools (assistant_tool_picker.h) gets, also with kTimeToPutRight left
+// after it.
+inline constexpr std::chrono::seconds kLongestPick{6};
 inline constexpr int64_t kCardLifeUs = 10LL * 60 * 1'000'000;
 // The same question within this long of the last time is asked again because the
 // answer didn't do (kAssistantTroubleAskedAgain). Later, "What's on today?" is a
@@ -94,8 +98,9 @@ struct TurnReply {
     std::optional<int64_t> messagesLeft;
 };
 
-// A source without tool search gets every tool loaded, and the log says so once
-// for as long as the program runs. This lets it be said again, for a test.
+// A source without tool search, or that can't load tools during a chat for a studio
+// that picks them, gets every tool loaded, and the log says so once for as long as
+// the program runs. This lets it be said again, for a test.
 void ForgetToolSearchWasMissing();
 
 // Runs turns: the person's words or their answer to a card, the model's calls,
@@ -133,6 +138,15 @@ public:
         std::function<SteadyTime()> steadyNow = [] { return std::chrono::steady_clock::now(); };
     };
 
+    // The tools `person` has, as their requests send them.
+    static ToolSet MakeToolSet(const Parts& parts, Transaction& transaction, const AssistantPerson& person,
+        std::shared_ptr<PageState> page, const AssistantSettings& settings);
+
+    // Whether an open conversation, though under its limit, has no room left for these
+    // words and for what the answer's lookups return, so they need a new one.
+    static bool IsFull(const Parts& parts, Transaction& transaction, int64_t conversationId,
+        const ToolSet& tools, const std::string& timeZone, const std::string& text, const PageContext& page);
+
     // `deadline`: when the browser's request has to be answered.
     TurnRunner(Parts parts, AssistantPerson person, SteadyTime deadline);
 
@@ -162,6 +176,14 @@ private:
         TurnReply reply;
         // The most tokens the next request's prompt could have (NextPromptTokens).
         int64_t promptTokens = 0;
+        // For picking tools: who asks, when and where from.
+        std::string whoAndWhere;
+        // This turn's own system message, which can grow until a request has it.
+        int64_t noticeId = 0;
+        // A tool_addition is in the chat, or may come to be in it.
+        bool toolChanges = false;
+        bool pickedAgain = false;
+        bool secondLooked = false;
         // The answer so far: words said beside calls that only acted for the
         // person, as opening a page does, or that tried to open one and were
         // refused. Words beside a lookup aren't the answer.
@@ -171,7 +193,8 @@ private:
         // A lookup, or anything else that isn't only acting, came after `said`, so
         // what it found hasn't been answered yet.
         bool lookedUpSince = false;
-        // The answer a second look found fault with. The person gets it after all when
+        // The answer a second look found fault with, or that said something can't be
+        // done when there were more tools for it. The person gets it after all when
         // the turn can't finish another, and what went wrong with that one isn't
         // kept: `troublesBefore` is how many there were.
         std::optional<std::string> held;
@@ -198,7 +221,6 @@ private:
     // The same for the same person each time, and nobody else can tell whose it is.
     std::string UserId() const;
     AssistantLimits Limits(const Turn& turn) const;
-    ToolSet Tools(Transaction& transaction, std::shared_ptr<PageState> page) const;
     void LoadStudio(Transaction& transaction, Turn& turn) const;
     // Reads what the conversation has stored so far into the turn.
     void LoadConversation(Transaction& transaction, Turn& turn) const;
@@ -219,6 +241,18 @@ private:
     // is marked as over.
     TurnReply RunGuarded(Turn& turn, const std::function<void(Transaction&)>& first = {});
     void Loop(Turn& turn);
+    // The tools to load for the person's message, by whole areas, in a picking call of
+    // its own whose cost is recorded. Every tool there is when that call fails, runs
+    // late or names none of them. Only what stays under the ceiling.
+    // With `answer`, one that says something can't be done, and the `response` it came
+    // in: only the areas of tools the call names that weren't loaded for it.
+    std::vector<std::string> PickTools(
+        Turn& turn, const std::string& answer = "", const Claude::Response* response = nullptr);
+    // Of `areas` (all of them when it's empty), the tools that aren't in `loaded` and that
+    // the chat has room for after the `used` tokens (0 when none are counted yet). An area
+    // that doesn't fit is left out whole, and counted in `leftOut`.
+    std::vector<std::string> ToolsThatFit(const Turn& turn, const std::set<std::string>& loaded,
+        int64_t used, const std::set<std::string>& areas, size_t& leftOut) const;
     ToolsRun RunTools(Turn& turn, const Claude::Response& response, int& toolCalls);
     // Asks once more, without tools, a model that stopped without a word.
     void AskForWords(Turn& turn, const Claude::Response& response);
@@ -228,9 +262,9 @@ private:
     // `unsent`: what the record has after the turn's own messages.
     std::vector<std::string> SecondLookFinds(Turn& turn, const std::string& answer,
         std::vector<Claude::Message> unsent = {}, const std::string& card = "");
-    // Keeps the answer back and tells the model what was found in it.
+    // Keeps the answer back and tells the model why, with `tools` loaded to do better.
     void PutRight(Turn& turn, const Claude::Response& response, const std::string& answer,
-        const std::vector<std::string>& notHeld);
+        const std::string& why, const std::vector<std::string>& tools = {});
     // What was said while acting isn't shown again, as the answer took its place.
     void TakeBackSaid(Transaction& transaction, Turn& turn);
     void RecordCall(Transaction& transaction, const Turn& turn, const Claude::Response& response,

@@ -239,10 +239,26 @@ bool IsDeferred(const MessagesRequest& request, const std::string& tool) {
     return false;
 }
 
-// Whether a search earlier in the conversation found `tool`: the API keeps a
-// found tool loaded from there on.
+// Whether a system message's content loads `tool`.
+bool Adds(const std::string& contentJson, const std::string& tool) {
+    // Kept while its array is read.
+    const Json::Value content = Json::Value::FromText(contentJson);
+    if (!content.IsArray()) return false;
+    for (const Json::Value& block : content.GetArray()) {
+        const Json::Value* added = nullptr;
+        if (TextMember(block, "type") == "tool_addition" && block.HasChild("tool", &added)
+            && TextMember(*added, "name") == tool) {
+            return true;
+        }
+    }
+    return false;
+}
+
+// Whether a search earlier in the conversation found `tool`, or a system message
+// loaded it: the API keeps it loaded from there on.
 bool WasFound(const MessagesRequest& request, const std::string& tool) {
     for (const Message& message : request.messages) {
+        if (message.role == Role::System && Adds(message.contentJson, tool)) return true;
         if (message.role != Role::Assistant) continue;
         const std::optional<Response> reply =
             ParseResponse(R"({"type":"message","content":)" + message.contentJson + "}");
@@ -364,6 +380,15 @@ Json::Value FillAll(const Json::Value& value, const Turn& turn) {
     return value;
 }
 
+// The tools a rule uses, one a line.
+std::string ToolNames(const Rule& rule) {
+    std::string names;
+    for (const Step& step : rule.steps) {
+        if (!step.tool.empty()) names += (names.empty() ? "" : "\n") + step.tool;
+    }
+    return names;
+}
+
 void AllowOnly(const Json::Value& object, const std::vector<std::string>& names,
     const std::string& where) {
     if (!object.HasChildren()) throw std::runtime_error(where + " isn't a JSON object");
@@ -475,6 +500,7 @@ SendResult RulesClaude::Send(const MessagesRequest& request) {
             const Step& step = rule.steps[std::min(turn.repliesSince, rule.steps.size() - 1)];
             try {
                 if (step.tool.empty()) return say(Fill(step.text, turn).ToSimpleString());
+                if (request.toolsJson.empty() && !request.system.empty()) return say(ToolNames(rule));
                 const std::string call = ToolUseBlocks("toolu_standin_" + number, step.tool,
                     FillAll(step.input, turn).ToString());
                 if (IsDeferred(request, step.tool) && !WasFound(request, step.tool)) {

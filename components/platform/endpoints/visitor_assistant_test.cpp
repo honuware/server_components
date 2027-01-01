@@ -378,6 +378,24 @@ TEST(AssistantVisitorEndpointTest, AMessageIsAnsweredWithAVisitorsOwnRulesAndToo
     });
 }
 
+TEST(AssistantVisitorEndpointTest, WhatEveryStudioSharesGoesAheadOfThisOnes) {
+    WithSite("VisitorShared", [](Site& site) {
+        VisitorAssistantParts parts = MakeVisitorParts();
+        parts.sharedKnowledge = [] { return std::string("For every studio."); };
+        Claude::ClaudeConfig config;
+        config.source = Claude::Source::StandIn;
+        InstallVisitorAssistant(site.helper.GetWebApp(), config, std::move(parts));
+        site.GotIt();
+        site.claude->QueueText("Hello.");
+        EXPECT_EQ(site.Say(site.Start(), "Hi").code, 200);
+        const auto system = site.claude->GetRequests().back().system;
+        ASSERT_EQ(system.size(), 3u);
+        EXPECT_EQ(system[0].text, "For every studio.");
+        EXPECT_EQ(system[0].cache, Claude::CacheLifetime::OneHour);
+        EXPECT_EQ(system[2].text, "Published: opens at 9.");
+    }, /*install=*/false);
+}
+
 TEST(AssistantVisitorEndpointTest, AQuestionItCantAnswerIsPutInTheContactForm) {
     WithSite("VisitorHandOff", [](Site& site) {
         site.GotIt();

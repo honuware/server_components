@@ -36,6 +36,9 @@ public:
     // As a source without tool search; it has it unless told otherwise.
     void SetOffersToolSearch(bool offers) { offersToolSearch_ = offers; }
     bool OffersToolSearch() const override { return offersToolSearch_; }
+    // As one that has tool search but can't load a tool later on.
+    void SetOffersToolChanges(bool offers) { offersToolChanges_ = offers; }
+    bool OffersToolChanges() const override { return offersToolSearch_ && offersToolChanges_; }
 
     std::vector<MessagesRequest> GetRequests() const;
     size_t RepliesLeft() const;
@@ -45,6 +48,7 @@ private:
     std::queue<SendResult> replies_;
     std::vector<MessagesRequest> requests_;
     bool offersToolSearch_ = true;
+    bool offersToolChanges_ = true;
 };
 
 // For walkthroughs: answers from a JSON file of rules.
@@ -80,7 +84,12 @@ private:
 //
 // A step whose tool the request defers ("defer_loading": true) is searched for
 // first, as Claude would: the reply has the search and what it found ahead of
-// the call, unless an earlier reply in the conversation found the tool already.
+// the call, unless an earlier reply in the conversation found the tool already or
+// a system message loaded it (tool_addition).
+//
+// A request with system text but no tools can't be answered with a call. Where a rule would make
+// one, the reply is the names of all the rule's tools, one a line, which is what a
+// request that asks which tools some words need is after.
 class RulesClaude : public ClaudeClient {
 public:
     // Throws std::runtime_error, saying what's wrong, for rules it can't play.

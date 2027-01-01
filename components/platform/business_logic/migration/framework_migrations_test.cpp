@@ -652,7 +652,7 @@ TEST(FrameworkMigrationsTest, AssistantMigrationCreatesTheTablesAndSeedsTheSetti
         EXPECT_NO_THROW(assistant->apply(transaction));
         EXPECT_EQ(messages.GetMessages(transaction, conversation).size(), 1u);
         EXPECT_EQ(transaction.RunSqlStatementReturningOneValue(
-                      "SELECT count(*) FROM config_secrets"), "27");
+                      "SELECT count(*) FROM config_secrets"), "28");
 
         people.DeletePerson(transaction, person);
         EXPECT_TRUE(messages.GetMessages(transaction, conversation).empty());

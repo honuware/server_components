@@ -54,19 +54,18 @@ VisitorTurns::VisitorTurns(TurnRunner::Parts parts, MakePrompt makePrompt, int64
     : parts_(std::move(parts)), makePrompt_(std::move(makePrompt)), visitor_(VisitorAsPerson(visitorAskerId)) {
 }
 
-// Sent as the runner sends them (TurnRunner::Tools): it compares its own hash
-// with the one saved here, and takes a difference for changed tools.
+// Sent as the runner sends them: it compares its own hash with the one saved here,
+// and takes a difference for changed tools.
 ToolSet VisitorTurns::Tools(Transaction& transaction) const {
-    return ToolSet(
-        parts_.makeTools(transaction, visitor_, std::make_shared<PageState>()), visitor_.permissions,
-        parts_.toolLoading, parts_.claude->OffersToolSearch());
+    return TurnRunner::MakeToolSet(parts_, transaction, visitor_, std::make_shared<PageState>(),
+        LoadAssistantSettings(transaction, *parts_.secrets));
 }
 
 int64_t VisitorTurns::StartConversation(Transaction& transaction) {
     const AssistantContextProvider::Studio studio{transaction, parts_.database, *parts_.secrets};
     const ToolSet tools = Tools(transaction);
     const Prompt prompt = makePrompt_(studio);
-    const std::string systemJson = SystemJson({prompt.rules, prompt.knowledge});
+    const std::string systemJson = SystemJson({prompt.rules, prompt.knowledge}, prompt.shared);
     const std::string systemHash = Aws::Sha256Hex(systemJson);
     TableHelpers::AssistantPromptSnapshots(parts_.database)
         .SaveSnapshot(transaction, tools.Hash(), systemHash, tools.ToolsJson(), systemJson);
@@ -100,19 +99,24 @@ TurnReply VisitorTurns::AnswerMessage(int64_t conversationId, const std::string&
         }
         const bool open = Column(conversation, DbSchema::kAssistantConversationsStatus)
             == DbSchema::kAssistantConversationsStatusOpen;
-        if (open && Column(conversation, DbSchema::kAssistantConversationsToolsHash)
-                == Tools(transaction).Hash()) {
+        const AssistantContextProvider::Studio studio{transaction, parts_.database, *parts_.secrets};
+        const ToolSet tools = Tools(transaction);
+        const bool full = open
+            && TurnRunner::IsFull(parts_, transaction, conversationId, tools,
+                parts_.context->StudioTimeZone(studio), text, page);
+        if (open && !full
+            && Column(conversation, DbSchema::kAssistantConversationsToolsHash) == tools.Hash()) {
             return;
         }
         // Not for a message that can't be sent: the runner turns it away.
-        const AssistantContextProvider::Studio studio{transaction, parts_.database, *parts_.secrets};
         const AssistantLimits limits(parts_.database,
             LoadAssistantSettings(transaction, *parts_.secrets),
             parts_.context->StudioTimeZone(studio), parts_.secrets);
         if (!limits.Check(transaction, Tier::Visitor, visitor_.id).Allowed()) return;
         if (open) {
-            conversations.SetStatus(
-                transaction, conversationId, DbSchema::kAssistantConversationsStatusEnded);
+            conversations.SetStatus(transaction, conversationId,
+                full ? DbSchema::kAssistantConversationsStatusCapped
+                     : DbSchema::kAssistantConversationsStatusEnded);
         }
         current = StartConversation(transaction);
     });

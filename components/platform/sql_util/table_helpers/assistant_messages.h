@@ -48,6 +48,9 @@ public:
     void SetFeedback(
         Transaction& transaction, int64_t id, std::string_view feedback, std::string_view note);
 
+    // For a message no request has sent yet: what Claude has read never changes.
+    void ReplaceContent(Transaction& transaction, int64_t id, const std::string& contentJson);
+
     // Words the person won't be shown again, as others took their place. The model
     // still gets what it wrote.
     void HideWords(Transaction& transaction, int64_t id);

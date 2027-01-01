@@ -68,6 +68,14 @@ void AssistantMessages::SetFeedback(
         });
 }
 
+void AssistantMessages::ReplaceContent(
+    Transaction& transaction, int64_t id, const std::string& contentJson) {
+    DbCrud::UpdateRow(
+        transaction, databaseHelper_, DbSchema::kAssistantMessagesTable,
+        DbSchema::kAssistantMessagesId, StringFromInt(id),
+        { { std::string(DbSchema::kAssistantMessagesContentJson), contentJson } });
+}
+
 void AssistantMessages::HideWords(Transaction& transaction, int64_t id) {
     DbCrud::UpdateRow(
         transaction, databaseHelper_, DbSchema::kAssistantMessagesTable,

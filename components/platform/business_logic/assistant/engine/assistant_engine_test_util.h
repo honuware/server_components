@@ -1,6 +1,7 @@
 #pragma once
 
 #include <memory>
+#include <set>
 #include <string>
 #include <vector>
 
@@ -24,8 +25,14 @@ public:
     std::string StudioName(const Studio&) override { return "Test Studio"; }
     std::string StudioTimeZone(const Studio&) override { return "America/Los_Angeles"; }
     std::string KnowledgeText(const Studio&, const AssistantPerson&) override { return knowledge; }
+    std::string SharedText(Tier tier, const std::set<std::string>& permissions) override {
+        sharedPermissions = permissions;
+        return shared.empty() ? "" : shared + std::string(TierName(tier));
+    }
     std::string PersonFacts(const Studio&, const AssistantPerson&) override { return "Has a pass."; }
 
+    std::string shared;  // with the tier's name after it
+    std::set<std::string> sharedPermissions;  // whose it was last asked for
     std::string knowledge = "The studio opens at 9.";
 };
 

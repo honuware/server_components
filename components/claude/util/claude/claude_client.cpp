@@ -267,6 +267,7 @@ HttpClaudeClient::Attempt HttpClaudeClient::SendOnce(
     http.body = body;
     http.headers["content-type"] = "application/json";
     http.headers["anthropic-version"] = kApiVersion;
+    if (request.toolChanges) http.headers["anthropic-beta"] = kToolChangesBeta;
     if (WhereTheProfileGoes() == ProfilePlace::Header && !request.userProfileId.empty()) {
         http.headers[kUserProfileHeader] = request.userProfileId;
     }

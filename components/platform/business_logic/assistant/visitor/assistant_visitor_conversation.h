@@ -24,14 +24,16 @@ AssistantPerson VisitorAsPerson(int64_t visitorAskerId);
 AssistantContextProviderPtr MakeVisitorContext(AssistantContextProviderPtr inner);
 
 // Runs one message. `parts` is the runner's, with MakeVisitorTools' tools and
-// MakeVisitorContext's context. A conversation that has ended, or whose tools have changed, is
-// followed by a new one, as the runner does for others.
+// MakeVisitorContext's context. A conversation that has ended or is full, or whose tools have
+// changed, is followed by a new one, as the runner does for others.
 class VisitorTurns {
 public:
     // The two system blocks: VisitorRulesText, and what the site publishes.
     struct Prompt {
         std::string rules;
         std::string knowledge;
+        // AssistantContextProvider::SharedText, for visitors.
+        std::string shared;
     };
     using MakePrompt = std::function<Prompt(const AssistantContextProvider::Studio&)>;
 

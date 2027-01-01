@@ -80,6 +80,7 @@ const std::vector<Rule>& PlatformRules() {
         std::vector<Rule> all = AllowanceRules();
         all.push_back({ Secrets::kAssistantUserProfileId, Kind::Id, 0, 200 });
         all.push_back({ Secrets::kAssistantSecondLook, Kind::Switch });
+        all.push_back({ Secrets::kAssistantPickTools, Kind::Switch });
         return all;
     }();
     return rules;
@@ -240,6 +241,7 @@ AssistantSettings LoadAssistantSettings(
     settings.shareFlagged = isOn(Secrets::kAssistantShareFlagged);
     settings.userProfileId = text(Secrets::kAssistantUserProfileId);
     settings.secondLook = isOn(Secrets::kAssistantSecondLook);
+    settings.pickTools = isOn(Secrets::kAssistantPickTools);
     settings.allowance = AllowanceFrom(values);
     return settings;
 }

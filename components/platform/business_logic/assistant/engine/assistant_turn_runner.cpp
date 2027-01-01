@@ -9,6 +9,7 @@
 #include "business_logic/assistant/engine/assistant_same_question.h"
 #include "business_logic/assistant/engine/assistant_second_look.h"
 #include "business_logic/assistant/engine/assistant_text.h"
+#include "business_logic/assistant/engine/assistant_tool_picker.h"
 #include "db_schema/assistant_tables.h"
 #include "sql_util/database_access/database_crud_helpers.h"
 #include "sql_util/table_helpers/assistant_actions.h"
@@ -143,10 +144,16 @@ std::string Joined(const std::string& before, const std::string& last) {
 
 std::atomic<bool> toolSearchMissingSaid{false};
 
-std::string Joined(const std::vector<std::string>& names) {
+template <typename Names>
+std::string WithCommas(const Names& names) {
     std::string joined;
     for (const std::string& name : names) joined += (joined.empty() ? "" : ",") + name;
     return joined;
+}
+
+// What loading one of `tools` adds to the prompt.
+std::function<int64_t(const std::string&)> ToolTokens(const ToolSet& tools) {
+    return [&tools](const std::string& name) { return LikelyTokens(tools.DefinitionBytes(name)); };
 }
 
 ToolResultText ResultFor(const std::string& toolUseId, const ToolOutcome& outcome) {
@@ -186,14 +193,30 @@ AssistantLimits TurnRunner::Limits(const Turn& turn) const {
     return AssistantLimits(parts_.database, turn.settings, turn.timeZone, parts_.secrets);
 }
 
-ToolSet TurnRunner::Tools(Transaction& transaction, std::shared_ptr<PageState> page) const {
-    ToolSet tools(parts_.makeTools(transaction, person_, std::move(page)), person_.permissions,
-        parts_.toolLoading, parts_.claude->OffersToolSearch());
+ToolSet TurnRunner::MakeToolSet(const Parts& parts, Transaction& transaction, const AssistantPerson& person,
+    std::shared_ptr<PageState> page, const AssistantSettings& settings) {
+    const bool offered = parts.claude->OffersToolSearch()
+        && (!settings.pickTools || parts.claude->OffersToolChanges());
+    ToolSet tools(parts.makeTools(transaction, person, std::move(page)), person.permissions,
+        parts.toolLoading, offered, settings.pickTools);
     if (tools.LoadedForLackOfSearch() && !toolSearchMissingSaid.exchange(true)) {
-        LogWarning() << "[assistant] event=tool_search_unavailable tools=" << tools.Tools().size()
-                     << " note=\"this source has no tool search, so every tool is sent loaded\"\n";
+        LogWarning() << "[assistant] event="
+                     << (settings.pickTools ? "pick_tools_unavailable" : "tool_search_unavailable")
+                     << " tools=" << tools.Tools().size() << " note=\"this source "
+                     << (settings.pickTools ? "can't load tools during a chat" : "has no tool search")
+                     << ", so every tool is sent loaded\"\n";
     }
     return tools;
+}
+
+bool TurnRunner::IsFull(const Parts& parts, Transaction& transaction, int64_t conversationId,
+    const ToolSet& tools, const std::string& timeZone, const std::string& text, const PageContext& page) {
+    return NextPromptTokens(TableHelpers::AssistantMessages(parts.database)
+               .GetMessages(transaction, conversationId), ToolTokens(tools))
+        + MostTokens(UserContent({}, text))
+        + MostTokens(TextContent({TurnNoticeText(NowUs(transaction), timeZone, page, 0)}))
+        + kLookupRoomTokens
+        >= kPromptCeilingTokens;
 }
 
 void TurnRunner::LoadStudio(Transaction& transaction, Turn& turn) const {
@@ -205,9 +228,11 @@ void TurnRunner::LoadStudio(Transaction& transaction, Turn& turn) const {
 int64_t TurnRunner::StartConversation(Transaction& transaction) {
     Turn turn;
     LoadStudio(transaction, turn);
-    const ToolSet tools = Tools(transaction, std::make_shared<PageState>());
+    const ToolSet tools =
+        MakeToolSet(parts_, transaction, person_, std::make_shared<PageState>(), turn.settings);
     const std::string systemJson = SystemJson({RulesText(turn.studioName),
-        parts_.context->KnowledgeText(Studio(transaction), person_)});
+        parts_.context->KnowledgeText(Studio(transaction), person_)},
+        parts_.context->SharedText(person_.tier, person_.permissions));
     const std::string systemHash = Aws::Sha256Hex(systemJson);
     TableHelpers::AssistantPromptSnapshots(parts_.database)
         .SaveSnapshot(transaction, tools.Hash(), systemHash, tools.ToolsJson(), systemJson);
@@ -228,7 +253,11 @@ void TurnRunner::LoadConversation(Transaction& transaction, Turn& turn) const {
     const KeyValueTableArray rows = TableHelpers::AssistantMessages(parts_.database)
         .GetMessages(transaction, turn.conversationId);
     turn.messages = MessagesFromRows(rows);
-    turn.promptTokens = NextPromptTokens(rows);
+    turn.promptTokens = NextPromptTokens(rows, ToolTokens(turn.tools));
+    turn.toolChanges = (turn.settings.pickTools && turn.tools.DeferredCount() > 0)
+        || std::any_of(turn.messages.begin(), turn.messages.end(), [](const Claude::Message& message) {
+               return message.role == Claude::Role::System && !ToolsAdded(message.contentJson).empty();
+           });
     turn.nextPosition = rows.empty()
         ? 0 : std::stoi(Column(rows.back(), DbSchema::kAssistantMessagesPosition)) + 1;
 }
@@ -337,19 +366,13 @@ TurnReply TurnRunner::AnswerMessage(
                 refused = Limited(std::move(early));
                 return;
             }
-            turn.tools = Tools(transaction, std::make_shared<PageState>(PageState{page.route}));
+            turn.tools = MakeToolSet(parts_, transaction, person_,
+                std::make_shared<PageState>(PageState{page.route}), turn.settings);
             turn.conversationId = conversationId;
             const bool open = Column(conversation, DbSchema::kAssistantConversationsStatus)
                 == DbSchema::kAssistantConversationsStatusOpen;
-            // Under its limit, but with no room for these words and for what the
-            // answer's lookups return.
             const bool full = open
-                && NextPromptTokens(TableHelpers::AssistantMessages(parts_.database)
-                       .GetMessages(transaction, conversationId))
-                    + MostTokens(UserContent({}, text))
-                    + MostTokens(TextContent({TurnNoticeText(NowUs(transaction), turn.timeZone, page, 0)}))
-                    + kLookupRoomTokens
-                    >= kPromptCeilingTokens;
+                && IsFull(parts_, transaction, conversationId, turn.tools, turn.timeZone, text, page);
             if (!open || full
                 || Column(conversation, DbSchema::kAssistantConversationsToolsHash)
                     != turn.tools.Hash()) {
@@ -393,7 +416,8 @@ TurnReply TurnRunner::AnswerMessage(
             }
             notices.push_back(TurnNoticeText(
                 NowUs(transaction), turn.timeZone, page, decision.messagesLeft));
-            Add(transaction, turn, DbSchema::kAssistantMessagesRoleSystem, TextContent(notices), "");
+            turn.whoAndWhere = WhoAndWhereText(person_.tier, NowUs(transaction), turn.timeZone, page);
+            turn.noticeId = Add(transaction, turn, DbSchema::kAssistantMessagesRoleSystem, TextContent(notices), "");
             LoadConversation(transaction, turn);
         });
     } catch (const Stop& stop) {
@@ -439,7 +463,9 @@ TurnReply TurnRunner::AnswerCard(int64_t actionId, bool confirm, const PageConte
             if (expired) return;
             turn.conversationId = std::stoll(Column(action, DbSchema::kAssistantActionsConversationId));
             LoadStudio(transaction, turn);
-            turn.tools = Tools(transaction, std::make_shared<PageState>(PageState{page.route}));
+            turn.tools = MakeToolSet(parts_, transaction, person_,
+                std::make_shared<PageState>(PageState{page.route}), turn.settings);
+            turn.whoAndWhere = WhoAndWhereText(person_.tier, nowUs, turn.timeZone, page);
             LoadConversation(transaction, turn);
             turn.reply.conversationOver =
                 Column(conversations.GetConversation(transaction, turn.conversationId),
@@ -571,14 +597,14 @@ void TurnRunner::TakeBackSaid(Transaction& transaction, Turn& turn) {
 std::vector<std::string> TurnRunner::SecondLookFinds(Turn& turn, const std::string& answer,
     std::vector<Claude::Message> unsent, const std::string& card) {
     const auto start = parts_.steadyNow();
-    if (!turn.settings.secondLook || turn.held || IsBlank(answer)
+    if (!turn.settings.secondLook || turn.secondLooked || IsBlank(answer)
         || start + kLongestSecondLook + kTimeToPutRight >= deadline_) {
         return {};
     }
     SecondLook look;
     look.studioName = turn.studioName;
-    // The first block is the house rules, which are about how to write.
-    for (size_t i = 1; i < turn.system.size(); ++i) look.knowledge += turn.system[i].text;
+    // Not the house rules, which are about how to write.
+    look.knowledge = KnowledgeIn(turn.system);
     for (const AssistantTool& tool : turn.tools.Tools()) look.toolNames.push_back(tool.name);
     look.messages = turn.messages;
     for (Claude::Message& message : unsent) look.messages.push_back(std::move(message));
@@ -608,7 +634,7 @@ std::vector<std::string> TurnRunner::SecondLookFinds(Turn& turn, const std::stri
 }
 
 void TurnRunner::PutRight(Turn& turn, const Claude::Response& response, const std::string& answer,
-    const std::vector<std::string>& notHeld) {
+    const std::string& why, const std::vector<std::string>& tools) {
     turn.held = answer;
     turn.troublesBefore = turn.troubles.size();
     parts_.transactions->RunInTransaction([&](Transaction& transaction) {
@@ -616,7 +642,10 @@ void TurnRunner::PutRight(Turn& turn, const Claude::Response& response, const st
         Add(transaction, turn, DbSchema::kAssistantMessagesRoleAssistant,
             IsBlank(response.text) ? TextContent({kDone}) : response.contentJson, "", &response);
         Add(transaction, turn, DbSchema::kAssistantMessagesRoleUser,
-            UserContent({}, PutRightText(notHeld)), "");
+            UserContent({}, why), "");
+        if (!tools.empty()) {
+            Add(transaction, turn, DbSchema::kAssistantMessagesRoleSystem, WithTools("", tools), "");
+        }
         RecordCall(transaction, turn, response, Claude::CostMicros(response.usage, parts_.prices));
         LoadConversation(transaction, turn);
     });
@@ -643,7 +672,121 @@ void TurnRunner::AskForWords(Turn& turn, const Claude::Response& response) {
     });
 }
 
+std::vector<std::string> TurnRunner::ToolsThatFit(
+    const Turn& turn, const std::set<std::string>& loaded, int64_t used,
+    const std::set<std::string>& areas, size_t& leftOut) const {
+    if (used == 0) {
+        // Nothing has been counted yet.
+        size_t bytes = turn.toolsJson.size();
+        for (const std::string& name : turn.tools.Deferred()) {
+            if (loaded.count(name) == 0) bytes -= turn.tools.DefinitionBytes(name);
+        }
+        for (const Claude::SystemBlock& block : turn.system) bytes += block.text.size();
+        for (const Claude::Message& message : turn.messages) bytes += message.contentJson.size();
+        used = LikelyTokens(bytes);
+    }
+    // At the ceiling a request goes without any tools, and the new ones need room
+    // for what they return.
+    int64_t room = kPromptCeilingTokens - kLookupRoomTokens - used;
+    const auto toolTokens = ToolTokens(turn.tools);
+    std::vector<std::string> names;
+    std::set<std::string> seen;
+    for (const AssistantTool& first : turn.tools.Tools()) {
+        const std::string area = turn.tools.AreaOf(first.name);
+        if (!turn.tools.IsDeferred(first.name) || (!areas.empty() && areas.count(area) == 0)
+            || !seen.insert(area).second) {
+            continue;
+        }
+        std::vector<std::string> ofArea;
+        int64_t tokens = 0;
+        for (const AssistantTool& tool : turn.tools.Tools()) {
+            if (!turn.tools.IsDeferred(tool.name) || turn.tools.AreaOf(tool.name) != area
+                || loaded.count(tool.name) > 0) {
+                continue;
+            }
+            ofArea.push_back(tool.name);
+            tokens += toolTokens(tool.name);
+        }
+        if (tokens > room) {
+            leftOut += ofArea.size();
+            continue;
+        }
+        room -= tokens;
+        names.insert(names.end(), ofArea.begin(), ofArea.end());
+    }
+    return names;
+}
+
+std::vector<std::string> TurnRunner::PickTools(
+    Turn& turn, const std::string& answer, const Claude::Response* response) {
+    const bool again = response != nullptr;
+    std::set<std::string> loaded = LoadedTools(turn.messages);
+    int64_t used = turn.promptTokens;
+    if (again) {
+        // It isn't in the chat yet, and what its own searches found is loaded with it.
+        loaded.insert(response->toolsFound.begin(), response->toolsFound.end());
+        used = response->usage.PromptTokens() + response->usage.outputTokens;
+    }
+    // A card's answer may come after the person's tools changed, and the API refuses a
+    // tool that the conversation's own list doesn't have.
+    if (!turn.settings.pickTools || turn.tools.ToolsJson() != turn.toolsJson
+        || std::all_of(turn.tools.Deferred().begin(), turn.tools.Deferred().end(),
+            [&](const std::string& name) { return loaded.count(name) > 0; })) {
+        return {};
+    }
+    const auto start = parts_.steadyNow();
+    std::string result = "no_time";
+    std::set<std::string> areas;
+    bool picked = false;
+    if (start + kLongestPick + kTimeToPutRight < deadline_) {
+        Claude::MessagesRequest request =
+            PickToolsRequest(turn.tools, {turn.whoAndWhere, turn.messages, answer});
+        request.deadline = start + kLongestPick;
+        request.userProfileId = turn.settings.userProfileId;
+        request.userId = UserId();
+        const Claude::SendResult sent = parts_.claude->Send(request);
+        if (sent.Ok()) {
+            parts_.transactions->RunInTransaction([&](Transaction& transaction) {
+                RecordCall(transaction, turn, *sent.response,
+                    Claude::CostMicros(sent.response->usage, parts_.prices));
+            });
+            const std::set<std::string> names = PickedTools(sent.response->text, turn.tools);
+            picked = !names.empty();
+            result = picked ? "picked" : "none_known";
+            for (const std::string& name : names) {
+                // An answer written with the tool that is named had what it needed.
+                if (turn.tools.IsDeferred(name) && !(again && loaded.count(name) > 0)) {
+                    areas.insert(turn.tools.AreaOf(name));
+                }
+            }
+        } else {
+            result = Claude::FailureText(sent.failure);
+        }
+    }
+    size_t leftOut = 0;
+    std::vector<std::string> names;
+    // An answer that is there already stands when nothing better is known.
+    if (picked ? !areas.empty() : !again) names = ToolsThatFit(turn, loaded, used, areas, leftOut);
+    LogInfo() << "[assistant] event=pick_tools conversation=" << turn.conversationId << " again="
+              << (again ? 1 : 0) << " result=" << result << " tools=" << turn.tools.Tools().size()
+              << " areas=" << (picked ? WithCommas(areas) : again ? "" : "all") << " added=" << names.size()
+              << " left_out=" << leftOut << " ms="
+              << std::chrono::duration_cast<std::chrono::milliseconds>(parts_.steadyNow() - start).count()
+              << "\n";
+    return names;
+}
+
 void TurnRunner::Loop(Turn& turn) {
+    // Only for the person's own message: a card's answer has the tools it came from.
+    if (turn.noticeId != 0) {
+        if (const std::vector<std::string> tools = PickTools(turn); !tools.empty()) {
+            parts_.transactions->RunInTransaction([&](Transaction& transaction) {
+                TableHelpers::AssistantMessages(parts_.database).ReplaceContent(
+                    transaction, turn.noticeId, WithTools(turn.messages.back().contentJson, tools));
+                LoadConversation(transaction, turn);
+            });
+        }
+    }
     int toolCalls = 0;
     const std::string userId = UserId();
     bool askedForWords = false;
@@ -679,6 +822,7 @@ void TurnRunner::Loop(Turn& turn) {
         request.system = turn.system;
         request.messages = turn.messages;
         request.cacheConversation = true;
+        request.toolChanges = turn.toolChanges;
         request.maxTokens = static_cast<int>(ReplyTokensFor(turn.promptTokens));
         request.deadline = deadline_;
         request.userProfileId = turn.settings.userProfileId;
@@ -699,7 +843,7 @@ void TurnRunner::Loop(Turn& turn) {
             // needs better words.
             LogInfo() << "[assistant] event=tool_search conversation=" << turn.conversationId
                       << " searches=" << response.toolSearches << " found="
-                      << Joined(response.toolsFound) << "\n";
+                      << WithCommas(response.toolsFound) << "\n";
         }
         if (response.usage.PromptTokens() > kLongestConversationTokens) {
             turn.reply.conversationOver = true;
@@ -754,8 +898,18 @@ void TurnRunner::Loop(Turn& turn) {
                 return EndWith(turn, didSomething ? kDidButNoWords : kNoWords, &response);
             }
             const std::string answer = Joined(turn.said, response.text);
+            // Only while the model could still use a tool and then answer.
+            if (!turn.pickedAgain && !answerNow && call + 1 < kMostModelCalls && SaysItCant(answer)) {
+                turn.pickedAgain = true;
+                if (const std::vector<std::string> tools = PickTools(turn, answer, &response);
+                    !tools.empty()) {
+                    PutRight(turn, response, answer, std::string(kNowHasMoreTools), tools);
+                    continue;
+                }
+            }
             if (const std::vector<std::string> notHeld = SecondLookFinds(turn, answer); !notHeld.empty()) {
-                PutRight(turn, response, answer, notHeld);
+                turn.secondLooked = true;
+                PutRight(turn, response, answer, PutRightText(notHeld));
                 continue;
             }
             turn.reply.text = answer;

@@ -159,7 +159,7 @@ bool HoldsAny(const std::set<std::string>& held, const std::vector<std::string>&
 }
 
 ToolSet::ToolSet(std::vector<AssistantTool> tools, const std::set<std::string>& permissions,
-    const ToolLoading& loading, bool searchOffered) {
+    const ToolLoading& loading, bool searchOffered, bool pick) {
     for (AssistantTool& tool : tools) {
         if (!HoldsAny(permissions, tool.permissions)) continue;
         Require(tool, !tool.name.empty() && Find(tool.name) == nullptr, "needs a name of its own");
@@ -175,11 +175,15 @@ ToolSet::ToolSet(std::vector<AssistantTool> tools, const std::set<std::string>& 
     // By the size of what this person has, not of what the site has.
     const bool sized = loading.deferOver > 0;
     const bool large = sized && tools_.size() > loading.deferOver;
+    const bool picks = pick && tools_.size() > loading.pickOver;
     std::set<std::string> wanted;
     for (const AssistantTool& tool : tools_) {
         const bool always = std::find(loading.alwaysLoaded.begin(), loading.alwaysLoaded.end(),
             tool.name) != loading.alwaysLoaded.end();
-        if (!always && (large || (!sized && tool.deferred))) wanted.insert(tool.name);
+        const auto area = loading.areas.find(tool.name);
+        const bool hasArea = area != loading.areas.end() && !area->second.empty();
+        if (hasArea) areas_[tool.name] = area->second;
+        if (!always && (pick ? picks && hasArea : large || (!sized && tool.deferred))) wanted.insert(tool.name);
     }
     if (searchOffered) deferred_ = std::move(wanted);
     else loadedForLackOfSearch_ = !wanted.empty();
@@ -196,9 +200,20 @@ ToolSet::ToolSet(std::vector<AssistantTool> tools, const std::set<std::string>& 
         // Only when it's so: a tool that isn't deferred goes out as it always has.
         if (deferred_.count(tool.name) > 0) one["defer_loading"] = Json::Value(true);
         json.push_back(Json::Value(std::move(one)));
+        definitionBytes_[tool.name] = json.back().ToString().size();
     }
     if (!json.empty()) toolsJson_ = Json::Value(std::move(json)).ToString();
     hash_ = Aws::Sha256Hex(toolsJson_);
+}
+
+std::string ToolSet::AreaOf(std::string_view name) const {
+    const auto found = areas_.find(name);
+    return found == areas_.end() ? "" : found->second;
+}
+
+size_t ToolSet::DefinitionBytes(std::string_view name) const {
+    const auto found = definitionBytes_.find(name);
+    return found == definitionBytes_.end() ? 0 : found->second;
 }
 
 const AssistantTool* ToolSet::Find(std::string_view name) const {
