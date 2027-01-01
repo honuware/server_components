@@ -171,13 +171,44 @@ bool SaysItCant(std::string_view answer) {
             text += c >= 'A' && c <= 'Z' ? static_cast<char>(c - 'A' + 'a') : c;
         }
     }
-    static constexpr std::string_view kWays[] = {"can't", "cannot", "can not", "couldn't", "could not",
-        "unable to", "not able to", "won't let", "doesn't let", "don't let", "not possible", "isn't possible",
-        "impossible", "no way to", "don't have a way", "don't have a tool", "don't have access",
-        "don't have the ability", "not something i", "isn't something i", "doesn't support", "not supported",
-        "isn't supported", "beyond what i"};
-    return std::any_of(std::begin(kWays), std::end(kWays),
-        [&](std::string_view way) { return text.find(way) != std::string::npos; });
+    if (text.find("beyond what i") != std::string::npos) return true;
+
+    // A "no" or a "not", and soon after it in the same clause what it's about: "isn't
+    // currently a way", "wasn't able", "didn't find".
+    static constexpr std::string_view kAlone[] = {
+        "can't", "cannot", "couldn't", "unable", "impossible", "unsupported", "unavailable"};
+    static constexpr std::string_view kNo[] = {"no", "not", "never", "nothing", "none", "nobody"};
+    static constexpr std::string_view kAbout[] = {"able", "possible", "way", "ways", "find", "found", "see", "let",
+        "lets", "allow", "allows", "allowed", "support", "supports", "supported", "access", "available", "ability",
+        "permission", "tool", "tools", "something", "result", "results", "record", "records", "match", "matches"};
+    constexpr int kSoon = 5;
+    const auto isOneOf = [](const auto& words, std::string_view word) {
+        return std::find(std::begin(words), std::end(words), word) != std::end(words);
+    };
+    int sinceNo = kSoon;
+    std::string_view before;
+    for (size_t at = 0; at < text.size();) {
+        size_t end = at;
+        while (end < text.size() && ((text[end] >= 'a' && text[end] <= 'z') || text[end] == '\'')) ++end;
+        if (end == at) {
+            if (std::string_view(".,;:!?()\n").find(text[at]) != std::string_view::npos) {
+                sinceNo = kSoon;
+                before = {};
+            }
+            ++at;
+            continue;
+        }
+        const std::string_view word = std::string_view(text).substr(at, end - at);
+        at = end;
+        if (isOneOf(kAlone, word) || (sinceNo++ < kSoon && isOneOf(kAbout, word))) return true;
+        if (isOneOf(kNo, word) || word.ends_with("n't")) {
+            // "can not", and "found no clients".
+            if (before == "can" || before == "could" || before == "found") return true;
+            sinceNo = 0;
+        }
+        before = word;
+    }
+    return false;
 }
 
 }  // namespace Assistant

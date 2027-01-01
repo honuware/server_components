@@ -51,7 +51,8 @@ std::set<std::string> PickedTools(std::string_view reply, const ToolSet& tools);
 std::set<std::string> LoadedTools(const std::vector<Claude::Message>& messages);
 
 // Whether an answer says that something can't be done or couldn't be found, by its
-// words, in English. One taken for such by mistake costs a picking call, no more.
+// words, in English. One taken for such by mistake costs a picking call, and another
+// answer at most.
 bool SaysItCant(std::string_view answer);
 
 // For a model that gets more tools after an answer like that. It's in a user

@@ -165,10 +165,17 @@ TEST(AssistantToolPickerTest, WhatTheChatLoadedIsReadBackFromItsMessages) {
 TEST(AssistantToolPickerTest, AnAnswerThatSaysItCantIsKnownByItsWords) {
     for (const char* cant : {"I can't do that.", "I can\xE2\x80\x99t do that.", "Sorry, I CANNOT see it.",
              "I couldn't find Caleb.", "There's no way to move it.", "I'm not able to.",
-             "The website doesn't support that."}) {
+             "The website doesn't support that.", "I wasn't able to change the mat.",
+             "The website isn't able to do that.", "I am not currently able to do that.",
+             "There isn't a way to move it.", "There isn't currently any way to move it.", "That is not possible.",
+             "I didn't find Caleb.", "I did not find anyone called Caleb.", "I don't see a Caleb.",
+             "No clients were found.", "I found nothing for Caleb.", "I have no way\nto move it.",
+             "I don't have access to that.", "The website won't let me.", "I was unable to move it."}) {
         EXPECT_TRUE(SaysItCant(cant)) << cant;
     }
-    for (const char* fine : {"", "We open at 9.", "You can do it on this page.", "Your cantata class is at 5."}) {
+    for (const char* fine : {"", "We open at 9.", "You can do it on this page.", "Your cantata class is at 5.",
+             "I found Caleb.", "No problem! I was able to move it.", "No, there is a way: open the page.",
+             "It's not on Friday.\nYou can see it on Saturday."}) {
         EXPECT_FALSE(SaysItCant(fine)) << fine;
     }
 }
