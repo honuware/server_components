@@ -104,6 +104,23 @@ TEST(AssistantMessagesTableTest, FeedbackIsSetWithItsNoteAndTakenBack) {
     });
 }
 
+TEST(AssistantMessagesTableTest, ContentIsReplacedForThatMessageAlone) {
+    TestDatabaseUtil testDb;
+    testDb.RunInTransaction("MessagesReplace", [&](Transaction& transaction) {
+        AssistantMessages messages(testDb.GetDatabaseHelper());
+        NewAssistantMessage message;
+        message.conversationId = AddConversation(transaction, testDb);
+        message.role = DbSchema::kAssistantMessagesRoleSystem;
+        message.contentJson = "[ 1]";
+        const int64_t changed = messages.AddMessage(transaction, message);
+        message.position = 1;
+        const int64_t other = messages.AddMessage(transaction, message);
+        messages.ReplaceContent(transaction, changed, "[ 1, 2 ]");
+        EXPECT_EQ(Column(messages.LookupMessage(transaction, changed), DbSchema::kAssistantMessagesContentJson), "[ 1, 2 ]");
+        EXPECT_EQ(Column(messages.LookupMessage(transaction, other), DbSchema::kAssistantMessagesContentJson), "[ 1]");
+    });
+}
+
 TEST(AssistantMessagesTableTest, HiddenWordsAreGoneForThePersonAndKeptForTheModel) {
     TestDatabaseUtil testDb;
     testDb.RunInTransaction("MessagesHide", [&](Transaction& transaction) {

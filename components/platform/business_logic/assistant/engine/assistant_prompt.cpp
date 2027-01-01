@@ -191,8 +191,9 @@ std::string NoticeText(std::string_view displayName, std::string_view studioName
         {"{days}", retentionDays == 1 ? "1 day" : std::to_string(retentionDays) + " days"}});
 }
 
-std::string SystemJson(const std::vector<std::string>& blocks) {
+std::string SystemJson(const std::vector<std::string>& blocks, std::string_view shared) {
     std::string json = "[";
+    if (!shared.empty()) json += R"({"shared":)" + JsonString(shared) + "}";
     for (const std::string& block : blocks) {
         if (block.empty()) continue;  // the API refuses an empty block
         if (json.size() > 1) json += ',';
@@ -206,10 +207,25 @@ std::vector<Claude::SystemBlock> SystemBlocks(std::string_view systemJson) {
     if (!texts) throw std::invalid_argument("the stored system text isn't a JSON array");
     std::vector<Claude::SystemBlock> blocks;
     for (std::string_view text : *texts) {
+        if (const auto shared = Claude::RawMember(text, "shared")) {
+            blocks.push_back({Claude::StringFromJson(*shared).value_or(""), Claude::CacheLifetime::OneHour});
+            continue;
+        }
         blocks.push_back({Claude::StringFromJson(text).value_or(""), Claude::CacheLifetime::None});
     }
     if (!blocks.empty()) blocks.back().cache = Claude::CacheLifetime::OneHour;
     return blocks;
+}
+
+std::string KnowledgeIn(const std::vector<Claude::SystemBlock>& blocks) {
+    // Only a shared block is cached with others after it, and the rules follow it.
+    const bool shared = blocks.size() > 1 && blocks.front().cache != Claude::CacheLifetime::None;
+    std::string knowledge;
+    for (size_t i = 0; i < blocks.size(); ++i) {
+        if (i == (shared ? 1u : 0u)) continue;
+        knowledge += blocks[i].text + (shared && i == 0 ? "\n\n" : "");
+    }
+    return knowledge;
 }
 
 PageContext ReadPageContext(const Json::Value& json, const AssistantCatalogs& mine) {
@@ -263,24 +279,29 @@ std::string AboutPersonText(const AssistantPerson& person, std::string_view fact
     return text;
 }
 
-std::string TurnNoticeText(
-    int64_t nowUs, std::string_view timeZone, const PageContext& page, int64_t messagesLeft) {
+std::string NowText(int64_t nowUs, std::string_view timeZone) {
     const int64_t todayUs = DateTimeUtil::LocalDateTokenUs(nowUs, timeZone);
     const LocalDay today = DayOf(todayUs);
     // A date token is a calendar date, so a day more is always the next one.
     const LocalDay tomorrow = DayOf(todayUs + 24LL * 3600 * 1'000'000);
-    std::string notice = "It is " + today.weekday + " " + today.date + ", "
+    return "It is " + today.weekday + " " + today.date + ", "
         + DateTimeUtil::FormatTimeFromMicroseconds(nowUs, timeZone) + " at the studio. Tomorrow is "
         + tomorrow.weekday + " " + tomorrow.date + ".";
+}
+
+std::string PageText(const PageContext& page) {
+    return "Page: " + page.route + ", title " + JsonString(page.title) + ", path " + JsonString(page.path);
+}
+
+std::string TurnNoticeText(
+    int64_t nowUs, std::string_view timeZone, const PageContext& page, int64_t messagesLeft) {
+    std::string notice = NowText(nowUs, timeZone);
     if (messagesLeft < kFewMessagesLeft) {
         notice += "\nMessages the person has left after this one: " + std::to_string(messagesLeft) + ".";
     }
 
     std::vector<std::string> lines;
-    if (!page.route.empty()) {
-        lines.push_back("Page: " + page.route + ", title " + JsonString(page.title) + ", path "
-            + JsonString(page.path));
-    }
+    if (!page.route.empty()) lines.push_back(PageText(page));
     if (!page.form.empty()) lines.push_back("Form on the page: " + page.form);
     for (const auto& [name, value] : page.fields) {
         lines.push_back("Form field " + name + ": " + JsonString(value));
@@ -355,7 +376,12 @@ int64_t MostTokens(std::string_view text) {
     return static_cast<int64_t>(text.size() / 2 + 1);
 }
 
-int64_t NextPromptTokens(const KeyValueTableArray& rows) {
+int64_t LikelyTokens(size_t bytes) {
+    return static_cast<int64_t>(bytes * 4 / 11 + 1);
+}
+
+int64_t NextPromptTokens(const KeyValueTableArray& rows,
+    const std::function<int64_t(const std::string& tool)>& toolTokens) {
     int64_t added = 0;
     for (auto row = rows.rbegin(); row != rows.rend(); ++row) {
         const auto tokens = [&](std::string_view column) { return std::stoll(Column(*row, column)); };
@@ -364,13 +390,42 @@ int64_t NextPromptTokens(const KeyValueTableArray& rows) {
             + tokens(DbSchema::kAssistantMessagesCacheWrite5mTokens)
             + tokens(DbSchema::kAssistantMessagesCacheWrite1hTokens);
         if (prompt > 0) return prompt + tokens(DbSchema::kAssistantMessagesOutputTokens) + added;
-        added += MostTokens(Column(*row, DbSchema::kAssistantMessagesContentJson));
+        const std::string& content = Column(*row, DbSchema::kAssistantMessagesContentJson);
+        added += MostTokens(content);
+        if (toolTokens && Column(*row, DbSchema::kAssistantMessagesRole) == DbSchema::kAssistantMessagesRoleSystem) {
+            for (const std::string& tool : ToolsAdded(content)) added += toolTokens(tool);
+        }
     }
     return 0;
 }
 
 std::vector<std::string> ToolsCalled(std::string_view contentJson) {
     return BlockIds(contentJson, "tool_use", "name");
+}
+
+std::string WithTools(std::string_view contentJson, const std::vector<std::string>& names) {
+    std::string content(contentJson.empty() ? "[" : contentJson.substr(0, contentJson.rfind(']')));
+    for (const std::string& name : names) {
+        if (content.size() > 1) content += ',';
+        content += R"({"type":"tool_addition","tool":{"type":"tool_reference","name":)"
+            + JsonString(name) + "}}";
+    }
+    return content + "]";
+}
+
+std::vector<std::string> ToolsAdded(std::string_view contentJson) {
+    const auto text = [](std::string_view object, std::string_view key) {
+        const auto raw = Claude::RawMember(object, key);
+        return raw ? Claude::StringFromJson(*raw).value_or("") : std::string();
+    };
+    std::vector<std::string> names;
+    for (std::string_view block : Claude::RawElements(contentJson).value_or(std::vector<std::string_view>{})) {
+        const auto tool = Claude::RawMember(block, "tool");
+        if (text(block, "type") != "tool_addition" || !tool) continue;
+        std::string name = text(*tool, "name");
+        if (!name.empty()) names.push_back(std::move(name));
+    }
+    return names;
 }
 
 std::vector<std::string> UnansweredToolUses(const KeyValueTableArray& rows) {

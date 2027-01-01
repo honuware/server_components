@@ -15,6 +15,8 @@ target_sources(honuware_platform PRIVATE
     assistant_context.cpp
     assistant_prompt.h
     assistant_prompt.cpp
+    assistant_tool_picker.h
+    assistant_tool_picker.cpp
     assistant_second_look.h
     assistant_second_look.cpp
     assistant_worker_pool.h
@@ -33,6 +35,7 @@ target_sources(${HONUWARE_TESTS_TARGET} PUBLIC
     assistant_page_tools_test.cpp
     assistant_context_test.cpp
     assistant_prompt_test.cpp
+    assistant_tool_picker_test.cpp
     assistant_second_look_test.cpp
     assistant_worker_pool_test.cpp
     assistant_turn_runner_test.cpp

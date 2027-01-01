@@ -216,6 +216,9 @@ public:
         if (!WorksHere(person)) return knowledge;
         return std::string(kDoesTheSiteDoThis) + (knowledge.empty() ? "" : "\n\n" + knowledge);
     }
+    std::string SharedText(Assistant::Tier tier, const std::set<std::string>& permissions) override {
+        return inner_->SharedText(tier, permissions);
+    }
     std::string PersonFacts(const Studio& studio, const AssistantPerson& person) override {
         return inner_->PersonFacts(studio, person);
     }

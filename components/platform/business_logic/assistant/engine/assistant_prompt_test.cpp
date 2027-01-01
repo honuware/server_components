@@ -92,6 +92,24 @@ TEST(AssistantPromptTest, TheSystemBlocksComeBackAndAreCachedTogetherForAnHour) 
     EXPECT_EQ(blocks[1].cache, Claude::CacheLifetime::OneHour);
 }
 
+TEST(AssistantPromptTest, WhatStudiosShareGoesFirstAndIsCachedByItself) {
+    const std::vector<Claude::SystemBlock> blocks =
+        SystemBlocks(SystemJson({"Rules", "Knowledge"}, "Shared \"words\""));
+    ASSERT_EQ(blocks.size(), 3u);
+    EXPECT_EQ(blocks[0].text, "Shared \"words\"");
+    EXPECT_EQ(blocks[0].cache, Claude::CacheLifetime::OneHour);
+    EXPECT_EQ(blocks[1].text, "Rules");
+    EXPECT_EQ(blocks[1].cache, Claude::CacheLifetime::None);
+    EXPECT_EQ(blocks[2].cache, Claude::CacheLifetime::OneHour);
+    EXPECT_EQ(KnowledgeIn(blocks), "Shared \"words\"\n\nKnowledge");
+
+    // One part: what is stored and sent is what it was.
+    EXPECT_EQ(SystemJson({"Rules", "Knowledge"}, ""), R"(["Rules","Knowledge"])");
+    EXPECT_EQ(KnowledgeIn(SystemBlocks(R"(["Rules","Knowledge"])")), "Knowledge");
+    EXPECT_EQ(KnowledgeIn(SystemBlocks(R"(["Rules"])")), "");
+    EXPECT_EQ(KnowledgeIn({}), "");
+}
+
 TEST(AssistantPromptTest, OnlyWhatTheCatalogsKnowIsKeptOfThePage) {
     const AssistantCatalogs mine = Assistant::Test::MakeCatalogs().For({});
     const PageContext page = ReadPageContext(Json::Value::FromText(R"({
@@ -203,6 +221,15 @@ TEST(AssistantPromptTest, TheNextPromptIsWhatWasCountedAndWhatWasAddedSince) {
     EXPECT_EQ(NextPromptTokens({row("[]", 900, 900, 900), row("[]", 10, 5, 100),
                   row(std::string(100, 'a'), 0, 0, 0), row(std::string(20, 'a'), 0, 0, 0)}),
         10 + 5 + 300 + 51 + 11);
+
+    // A tool that was loaded since counts, and one the count had already doesn't.
+    EXPECT_EQ(LikelyTokens(11'000), 4'001);
+    KeyValueTable loads = row(WithTools("", {"a", "b"}), 0, 0, 0);
+    loads[std::string(DbSchema::kAssistantMessagesRole)] = DbSchema::kAssistantMessagesRoleSystem;
+    const int64_t itself = MostTokens(WithTools("", {"a", "b"}));
+    const auto each = [](const std::string& tool) { return tool == "a" ? 1'000 : 2'000; };
+    EXPECT_EQ(NextPromptTokens({loads, row("[]", 10, 5, 0), loads}, each), 10 + 5 + itself + 3'000);
+    EXPECT_EQ(NextPromptTokens({loads, row("[]", 10, 5, 0), loads}), 10 + 5 + itself);
 }
 
 TEST(AssistantPromptTest, ACallWithNoResultIsFound) {

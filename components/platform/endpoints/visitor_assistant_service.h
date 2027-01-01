@@ -32,6 +32,10 @@ struct VisitorAssistantParts {
     // contact form. It fills in the question, and the visitor sends it. Empty: it
     // gives the studio's contact details.
     std::string handOffForm;
+    // What visitors' helpdesks are told that is the same at every studio, when
+    // `knowledge` has only this one's facts (AssistantContextProvider::SharedText).
+    // Not needed.
+    std::function<std::string()> sharedKnowledge;
 };
 
 // What the /api/visitor_assistant routes use, from WebApp::GetService.

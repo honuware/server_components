@@ -2144,5 +2144,435 @@ TEST(AssistantTurnRunnerTest, ASourceWithoutToolSearchGetsEveryToolLoadedAndTheL
     });
 }
 
+// ---- Picking tools (8.1 to 8.3) ----
+
+// The studio picks tools, and the site's are in areas: finding, the cart and
+// changing. The page tools have none.
+void TurnOnPicking(TurnBench& bench) {
+    bench.secrets->AddSecretTest(Secrets::kAssistantPickTools, "true");
+    bench.loading.areas = {{"things_find", "things"}, {"cart_add", "cart"}, {"thing_change", "changes"},
+        {"staff_find", "staff"}};
+    bench.conversation = bench.Runner().StartConversation(bench.txn);
+}
+
+// Every tool the request's messages load, in order.
+std::vector<std::string> Loaded(const Claude::MessagesRequest& request) {
+    std::vector<std::string> names;
+    for (const Claude::Message& message : request.messages) {
+        const std::vector<std::string> added = ToolsAdded(message.contentJson);
+        if (!added.empty()) EXPECT_EQ(message.role, Claude::Role::System);
+        names.insert(names.end(), added.begin(), added.end());
+    }
+    return names;
+}
+
+// A picking call asks for names, and is sent no tools.
+bool IsPick(const Claude::MessagesRequest& request) { return request.toolsJson.empty(); }
+
+// The API takes a system message only after a user one, and then an answer or nothing.
+void ExpectPlacesTheApiTakes(const Claude::MessagesRequest& request) {
+    for (size_t i = 0; i < request.messages.size(); ++i) {
+        if (request.messages[i].role != Claude::Role::System) continue;
+        ASSERT_GT(i, 0u);
+        EXPECT_EQ(request.messages[i - 1].role, Claude::Role::User) << i;
+        if (i + 1 < request.messages.size()) {
+            EXPECT_EQ(request.messages[i + 1].role, Claude::Role::Assistant) << i;
+        }
+    }
+}
+
+TEST(AssistantTurnRunnerTest, WithPickingOffTheRequestsAreWhatTheyWere) {
+    std::vector<std::string> before;
+    std::vector<std::string> after;
+    const auto chat = [](TurnBench& bench, std::vector<std::string>& bodies) {
+        bench.claude->QueueToolUse("t1", "things_find", R"({"text":"mat"})");
+        bench.claude->QueueText("I can't find it.");
+        bench.claude->QueueText("Hello.");
+        bench.Say("Any mats?");
+        bench.Say("Hi");
+        for (const Claude::MessagesRequest& request : bench.claude->GetRequests()) {
+            EXPECT_FALSE(request.toolChanges);
+            std::string body = Claude::BuildRequestBody(request, "m");
+            // The time and the person's hash are each run's own.
+            for (const char* part : {"It is ", "\"user_id\":\""}) {
+                for (size_t at = 0; (at = body.find(part, at)) != std::string::npos; ++at) {
+                    body.erase(at, body.find_first_of("\\}", at) - at);
+                }
+            }
+            bodies.push_back(body);
+        }
+    };
+    WithBench("PickOffPlain", [&](TurnBench& bench) { chat(bench, before); });
+    WithBench("PickOffAreas", [&](TurnBench& bench) {
+        // The app says where its tools belong, and the studio hasn't the setting on.
+        bench.loading.areas = {{"things_find", "things"}, {"cart_add", "cart"}, {"thing_change", "changes"}};
+        chat(bench, after);
+        EXPECT_THAT(bench.LastRequest().toolsJson, Not(HasSubstr("defer_loading")));
+    });
+    EXPECT_EQ(before.size(), 3u) << "no picking call";
+    EXPECT_EQ(after, before);
+}
+
+TEST(AssistantTurnRunnerTest, APickedAreaReachesTheModelAndNothingElseDoes) {
+    WithBench("PickArea", [](TurnBench& bench) {
+        TurnOnPicking(bench);
+        bench.loading.areas["page_open"] = "things";
+        bench.conversation = bench.Runner().StartConversation(bench.txn);
+        bench.page.route = "home";
+        bench.page.title = "Home";
+        bench.claude->QueueText("things_find");
+        bench.claude->QueueToolUse("t1", "things_find", R"({"text":"mat"})");
+        bench.claude->QueueText("One mat.");
+        const LogCapture log;
+        const TurnReply reply = bench.Say("Any secret mats?");
+        EXPECT_EQ(reply.text, "One mat.");
+        EXPECT_FALSE(reply.newConversation);
+        EXPECT_THAT(bench.log->calls, ElementsAre("things_find mat"));
+
+        const auto requests = bench.claude->GetRequests();
+        ASSERT_EQ(requests.size(), 3u);
+        EXPECT_TRUE(IsPick(requests[0]));
+        EXPECT_FALSE(requests[0].toolChanges);
+        EXPECT_EQ(requests[0].userId, requests[1].userId);
+        EXPECT_EQ(*requests[0].deadline, bench.now + kLongestPick);
+        const std::string asked = Claude::BuildRequestBody(requests[0], "m");
+        for (const char* part : {"a member of the public", "Page: home", "Any secret mats?", "thing_change"}) {
+            EXPECT_THAT(asked, HasSubstr(part));
+        }
+        EXPECT_THAT(asked, Not(HasSubstr("staff_find")));
+
+        // The whole area is loaded, in the message with this turn's notices.
+        EXPECT_THAT(Loaded(requests[1]), ElementsAre("page_open", "things_find"));
+        EXPECT_EQ(requests[1].messages.size(), 2u);
+        EXPECT_THAT(requests[1].messages[1].contentJson, HasSubstr("at the studio"));
+        EXPECT_TRUE(requests[1].toolChanges);
+        const std::vector<std::string> sent = SentTools(requests[1]);
+        EXPECT_EQ(sent.front(), "tool_search_tool_bm25") << "what isn't loaded can still be searched for";
+        for (const char* deferred : {"things_find deferred", "cart_add deferred", "thing_change deferred"}) {
+            EXPECT_THAT(sent, Contains(deferred));
+        }
+        EXPECT_THAT(sent, Contains("page_show_choices")) << "a tool without an area is always loaded";
+
+        EXPECT_EQ(log.Count("event=pick_tools"), 1);
+        EXPECT_EQ(log.Count("result=picked tools=7 areas=things added=2 left_out=0 ms=0"), 1);
+        EXPECT_EQ(log.Count("secret"), 0) << "none of the person's words";
+    });
+}
+
+TEST(AssistantTurnRunnerTest, WhatWasLoadedStaysAndALaterMessageOnlyAddsToIt) {
+    WithBench("PickAdds", [](TurnBench& bench) {
+        TurnOnPicking(bench);
+        const auto say = [&](const std::string& picked) {
+            bench.claude->QueueText(picked);
+            bench.claude->QueueText("Hello.");
+            EXPECT_FALSE(bench.Say("Hi").newConversation);
+            return bench.LastRequest();
+        };
+        // Each message is a new runner, which reads the chat from the database.
+        const Claude::MessagesRequest first = say("things_find");
+        EXPECT_THAT(Loaded(first), ElementsAre("things_find"));
+        const Claude::MessagesRequest second = say("things_find\ncart_add");
+        EXPECT_THAT(Loaded(second), ElementsAre("things_find", "cart_add"));
+        const Claude::MessagesRequest third = say("cart_add\npage_show_choices");
+        EXPECT_THAT(Loaded(third), ElementsAre("things_find", "cart_add")) << "nothing new was needed";
+        const Claude::MessagesRequest fourth = say("thing_change");
+        EXPECT_THAT(Loaded(fourth), ElementsAre("things_find", "cart_add", "thing_change"));
+
+        // All are loaded, so there's nothing left to ask for.
+        const size_t calls = bench.claude->GetRequests().size();
+        bench.claude->QueueText("Hello.");
+        bench.Say("Hi");
+        EXPECT_EQ(bench.claude->GetRequests().size(), calls + 1);
+        const Claude::MessagesRequest fifth = bench.LastRequest();
+        for (const Claude::MessagesRequest& request : {second, third, fourth, fifth}) {
+            EXPECT_EQ(request.toolsJson, first.toolsJson);
+            EXPECT_TRUE(request.toolChanges);
+            ExpectPlacesTheApiTakes(request);
+        }
+        EXPECT_THAT(BodyStart(second), StartsWith(BodyStart(first)));
+        EXPECT_THAT(BodyStart(third), StartsWith(BodyStart(second)));
+        EXPECT_THAT(BodyStart(fourth), StartsWith(BodyStart(third)));
+        EXPECT_THAT(BodyStart(fifth), StartsWith(BodyStart(fourth)));
+    });
+}
+
+TEST(AssistantTurnRunnerTest, AToolThePersonMayNotUseIsNeitherListedNorLoaded) {
+    WithBench("PickNotAllowed", [](TurnBench& bench) {
+        TurnOnPicking(bench);
+        bench.claude->QueueText("staff_find\ncart_add");
+        bench.claude->QueueText("Hello.");
+        bench.Say("What is staff paid?");
+        const auto requests = bench.claude->GetRequests();
+        EXPECT_THAT(Loaded(requests[1]), ElementsAre("cart_add"));
+        for (const Claude::MessagesRequest& request : requests) {
+            EXPECT_THAT(Claude::BuildRequestBody(request, "m"), Not(HasSubstr("staff_find")));
+        }
+        // Named alone it's no name at all: everything of their own is loaded.
+        bench.claude->QueueText("staff_find");
+        bench.claude->QueueText("Hello.");
+        bench.Say("And now?");
+        EXPECT_THAT(Loaded(bench.LastRequest()), ElementsAre("cart_add", "things_find", "thing_change"));
+        EXPECT_THAT(Claude::BuildRequestBody(bench.LastRequest(), "m"), Not(HasSubstr("staff_find")));
+    });
+}
+
+// Each way the picking call can go wrong: every tool is loaded, and the person gets
+// an answer and no error.
+void ExpectEveryToolLoaded(const char* name, const std::function<void(TurnBench&)>& queue, const char* result) {
+    WithBench(name, [&](TurnBench& bench) {
+        TurnOnPicking(bench);
+        queue(bench);
+        bench.claude->QueueText("We open at 9.");
+        const LogCapture log;
+        const TurnReply reply = bench.Say("When?");
+        EXPECT_EQ(reply.outcome, TurnReply::Outcome::Answered);
+        EXPECT_EQ(reply.text, "We open at 9.");
+        EXPECT_THAT(Loaded(bench.LastRequest()), ElementsAre("things_find", "cart_add", "thing_change"));
+        EXPECT_THAT(bench.Troubles(), IsEmpty());
+        EXPECT_EQ(log.Count(std::string("result=") + result + " tools=7 areas=all added=3"), 1);
+    });
+}
+
+TEST(AssistantTurnRunnerTest, APickingCallThatFailsLoadsEveryTool) {
+    ExpectEveryToolLoaded("PickFails",
+        [](TurnBench& bench) { bench.claude->QueueFailure(Claude::Failure::Overloaded, 529); }, "overloaded");
+}
+
+TEST(AssistantTurnRunnerTest, APickingCallThatRunsOutOfTimeLoadsEveryTool) {
+    ExpectEveryToolLoaded("PickLate", [](TurnBench& bench) {
+        bench.claude->QueueFailure(Claude::Failure::DeadlinePassed);
+        // It took all it was given, and the answer still has its own time.
+        bench.claude->onSend = [&bench, first = true]() mutable {
+            if (std::exchange(first, false)) bench.now += kLongestPick;
+        };
+    }, "deadline_passed");
+}
+
+TEST(AssistantTurnRunnerTest, APickingCallThatNamesNothingLoadsEveryTool) {
+    ExpectEveryToolLoaded("PickNothing", [](TurnBench& bench) { bench.claude->QueueText("NONE"); }, "none_known");
+    ExpectEveryToolLoaded("PickEmpty",
+        [](TurnBench& bench) { bench.claude->QueueResponse(ResponseJson("[]", "end_turn")); }, "none_known");
+}
+
+TEST(AssistantTurnRunnerTest, WithoutTimeToPickEveryToolIsLoaded) {
+    WithBench("PickNoTime", [](TurnBench& bench) {
+        TurnOnPicking(bench);
+        bench.claude->QueueText("Hello.");
+        TurnRunner late = bench.Runner();
+        bench.now += kLongestTurn - kLongestPick - kTimeToPutRight;
+        EXPECT_EQ(late.AnswerMessage(bench.conversation, "Hi", bench.page).text, "Hello.");
+        EXPECT_EQ(bench.claude->GetRequests().size(), 1u);
+        EXPECT_THAT(Loaded(bench.LastRequest()), ElementsAre("things_find", "cart_add", "thing_change"));
+    });
+}
+
+TEST(AssistantTurnRunnerTest, AnAreaThatWouldReachTheCeilingIsLeftForASearch) {
+    WithBench("PickCeiling", [](TurnBench& bench) {
+        // Each tool about 36,000 tokens: two fit under the ceiling.
+        bench.toolNote = std::string(100'000, 'x');
+        TurnOnPicking(bench);
+        bench.claude->QueueFailure(Claude::Failure::Overloaded, 529);
+        bench.claude->QueueText("Hello.");
+        const LogCapture log;
+        EXPECT_EQ(bench.Say("Hi").text, "Hello.");
+        EXPECT_THAT(Loaded(bench.LastRequest()), ElementsAre("things_find", "cart_add"));
+        EXPECT_EQ(log.Count("added=2 left_out=1"), 1);
+
+        // What the chat already has counts: at 60,000 tokens not one more fits.
+        bench.conversation = bench.Runner().StartConversation(bench.txn);
+        bench.claude->QueueText("page_open");
+        bench.claude->QueueResponse(ResponseJson(R"([{"type":"text","text":"Hello."}])", "end_turn", 60'000));
+        bench.Say("Hi");
+        bench.claude->QueueText("cart_add");
+        bench.claude->QueueText("Hello.");
+        bench.Say("Hi");
+        EXPECT_THAT(Loaded(bench.LastRequest()), IsEmpty());
+        EXPECT_EQ(bench.LastRequest().toolChoice, Claude::ToolChoice::Auto);
+    });
+}
+
+TEST(AssistantTurnRunnerTest, AnAnswerThatSaysItCantIsWrittenAgainWithTheToolsItLacked) {
+    WithBench("PickAgain", [](TurnBench& bench) {
+        TurnOnPicking(bench);
+        bench.claude->QueueText("things_find");
+        bench.claude->QueueText("I can't change mats.");
+        bench.claude->QueueText("thing_change");
+        bench.claude->QueueToolUse("c1", "thing_change", R"({"text":"nothing"})");
+        // Still a can't, and nobody picks a third time.
+        bench.claude->QueueText("It can't be changed: it's so already.");
+        const LogCapture log;
+        const TurnReply reply = bench.Say("Change the mat");
+        EXPECT_EQ(reply.text, "It can't be changed: it's so already.");
+        EXPECT_EQ(Shown(bench), "[It can't be changed: it's so already.]");
+        EXPECT_THAT(bench.log->calls, ElementsAre("card nothing"));
+
+        const auto requests = bench.claude->GetRequests();
+        ASSERT_EQ(requests.size(), 5u);
+        EXPECT_TRUE(IsPick(requests[2]));
+        EXPECT_THAT(requests[2].messages[0].contentJson, HasSubstr("<answer>\\nI can't change mats."));
+        EXPECT_THAT(Loaded(requests[3]), ElementsAre("things_find", "thing_change"));
+        ExpectPlacesTheApiTakes(requests[3]);
+        EXPECT_THAT(BodyStart(requests[3]), StartsWith(BodyStart(requests[1])));
+        EXPECT_EQ(requests[3].toolsJson, requests[1].toolsJson);
+        EXPECT_THAT(bench.Troubles(), IsEmpty());
+        EXPECT_EQ(log.Count("event=pick_tools"), 2);
+        EXPECT_EQ(log.Count("again=1 result=picked tools=7 areas=changes added=1"), 1);
+    });
+}
+
+TEST(AssistantTurnRunnerTest, AnAnswerThatSaysItCantStandsWhenThereIsNothingMoreForIt) {
+    WithBench("PickAgainStands", [](TurnBench& bench) {
+        const auto say = [&](const std::function<void()>& queueSecond) {
+            TurnOnPicking(bench);
+            bench.claude->QueueText("things_find");
+            bench.claude->QueueText("I can't change mats.");
+            queueSecond();
+            EXPECT_EQ(bench.Say("Change the mat").text, "I can't change mats.");
+            EXPECT_EQ(Shown(bench), "[I can't change mats.]");
+            EXPECT_THAT(bench.Troubles(), IsEmpty());
+            EXPECT_EQ(bench.claude->RepliesLeft(), 0u);
+        };
+        // What's loaded already, nothing known, and a call that fails.
+        say([&] { bench.claude->QueueText("things_find\npage_open"); });
+        say([&] { bench.claude->QueueText("NONE"); });
+        say([&] { bench.claude->QueueFailure(Claude::Failure::Overloaded, 529); });
+        // More tools, but then the model can't be reached: the first answer is shown.
+        say([&] {
+            bench.claude->QueueText("thing_change");
+            bench.claude->QueueFailure(Claude::Failure::Overloaded, 529);
+        });
+        // And with no time to write it again nobody picks.
+        say([&] {
+            bench.claude->onSend = [&bench, call = 0]() mutable {
+                if (++call == 2) bench.now += kLongestTurn - kLongestPick - kTimeToPutRight;
+            };
+        });
+    });
+}
+
+TEST(AssistantTurnRunnerTest, AnAnswerWrittenAgainIsStillLookedAtOnce) {
+    WithBench("PickThenLook", [](TurnBench& bench) {
+        TurnOnPicking(bench);
+        TurnOnSecondLook(bench);
+        bench.claude->QueueText("things_find");
+        bench.claude->QueueText("I can't change mats.");
+        bench.claude->QueueText("thing_change");
+        bench.claude->QueueText("Mats are blue.");
+        bench.claude->QueueText("\"blue\" | they're red | WRONG");
+        bench.claude->QueueText("Mats are red.");
+        EXPECT_EQ(bench.Say("Change the mat").text, "Mats are red.");
+        EXPECT_EQ(Shown(bench), "[Mats are red.]");
+        EXPECT_EQ(bench.claude->GetRequests().size(), 6u);
+    });
+}
+
+TEST(AssistantTurnRunnerTest, ACardsAnswerKeepsWhatWasLoadedAndPicksOnlyForACant) {
+    WithBench("PickCard", [](TurnBench& bench) {
+        TurnOnPicking(bench);
+        bench.claude->QueueText("thing_change");
+        TurnReply card = bench.Card("a");
+        bench.claude->QueueText("Done.");
+        EXPECT_EQ(bench.Answer(card.card->actionId, true).text, "Done.");
+        EXPECT_THAT(Loaded(bench.LastRequest()), ElementsAre("thing_change"));
+        EXPECT_TRUE(bench.LastRequest().toolChanges);
+        EXPECT_EQ(bench.claude->GetRequests().size(), 3u);
+
+        bench.claude->QueueText("thing_change");
+        card = bench.Card("refuse");
+        bench.claude->QueueText("I can't: it closed.");
+        bench.claude->QueueText("cart_add");
+        bench.claude->QueueText("It closed, so I can add one to your cart.");
+        EXPECT_EQ(bench.Answer(card.card->actionId, true).text, "It closed, so I can add one to your cart.");
+        EXPECT_THAT(Loaded(bench.LastRequest()), ElementsAre("thing_change", "cart_add"));
+
+        // Tools that changed since the card was shown aren't the chat's, so none is added.
+        bench.claude->QueueText("thing_change");
+        card = bench.Card("b");
+        bench.toolNote = " More.";
+        const size_t calls = bench.claude->GetRequests().size();
+        bench.claude->QueueText("I can't say more.");
+        EXPECT_EQ(bench.Answer(card.card->actionId, true).text, "I can't say more.");
+        EXPECT_EQ(bench.claude->GetRequests().size(), calls + 1);
+    });
+}
+
+TEST(AssistantTurnRunnerTest, SomeoneWithFewToolsGetsThemAllAndNobodyPicks) {
+    WithBench("PickFew", [](TurnBench& bench) {
+        TurnOnPicking(bench);
+        bench.loading.pickOver = 7;  // as many as Ann has
+        bench.conversation = bench.Runner().StartConversation(bench.txn);
+        bench.claude->QueueText("I can't say.");
+        bench.Say("Hi");
+        EXPECT_EQ(bench.claude->GetRequests().size(), 1u);
+        EXPECT_THAT(bench.LastRequest().toolsJson, Not(HasSubstr("defer_loading")));
+        EXPECT_FALSE(bench.LastRequest().toolChanges);
+        bench.loading.pickOver = 6;
+        bench.claude->QueueText("things_find");
+        bench.claude->QueueText("Hello.");
+        bench.Say("Hi");
+        EXPECT_THAT(Loaded(bench.LastRequest()), ElementsAre("things_find"));
+    });
+}
+
+TEST(AssistantTurnRunnerTest, ThePickingCallCountsTowardTheBudget) {
+    WithBench("PickCost", [](TurnBench& bench) {
+        bench.claude->QueueText("Hello.");
+        bench.Say("Hi");
+        const int64_t without = std::stoll(bench.Field(DbSchema::kAssistantConversationsCostMicros));
+        ASSERT_GT(without, 0);
+        const auto month = [&] {
+            return std::stoll(bench.txn.RunSqlStatementReturningOneValue(
+                "SELECT SUM(cost_micros) FROM assistant_usage_monthly"));
+        };
+        const int64_t before = month();
+        TurnOnPicking(bench);
+        bench.claude->QueueText("things_find");
+        bench.claude->QueueText("Hello.");
+        bench.Say("Hi there");
+        EXPECT_EQ(std::stoll(bench.Field(DbSchema::kAssistantConversationsCostMicros)), 2 * without);
+        EXPECT_EQ(month() - before, 2 * without);
+    });
+}
+
+TEST(AssistantTurnRunnerTest, ASourceThatCantLoadToolsLaterGetsThemAllAndTheLogSaysSoOnce) {
+    WithBench("PickNoChanges", [](TurnBench& bench) {
+        bench.claude->QueueText("Hello.");
+        bench.Say("Hi");
+        const std::string always = bench.LastRequest().toolsJson;
+        ForgetToolSearchWasMissing();
+        bench.claude->SetOffersToolChanges(false);
+        const LogCapture log;
+        TurnOnPicking(bench);
+        bench.claude->QueueText("I can't say.");
+        bench.claude->QueueText("Hello.");
+        bench.Say("Hi");
+        bench.Say("Hi");
+        EXPECT_EQ(bench.claude->GetRequests().size(), 3u) << "nobody picks";
+        EXPECT_EQ(bench.LastRequest().toolsJson, always);
+        EXPECT_FALSE(bench.LastRequest().toolChanges);
+        EXPECT_EQ(log.Count("event=pick_tools_unavailable"), 1);
+        EXPECT_EQ(log.Count("event=tool_search_unavailable"), 0);
+    });
+}
+
+TEST(AssistantTurnRunnerTest, WhatStudiosShareIsSentFirstAndIsPartOfWhatASecondLookKnows) {
+    WithBench("SharedText", [](TurnBench& bench) {
+        bench.context->shared = "How every studio works, for a ";
+        TurnOnSecondLook(bench);
+        bench.conversation = bench.Runner().StartConversation(bench.txn);
+        bench.claude->QueueText("Hello.");
+        bench.claude->QueueText("NONE");
+        bench.Say("Hi");
+        const auto requests = bench.claude->GetRequests();
+        ASSERT_EQ(requests[0].system.size(), 3u);
+        EXPECT_EQ(requests[0].system[0].text, "How every studio works, for a member");
+        EXPECT_EQ(requests[0].system[0].cache, Claude::CacheLifetime::OneHour);
+        EXPECT_EQ(requests[0].system[1].text, RulesText("Test Studio"));
+        EXPECT_EQ(requests[0].system[2].text, "The studio opens at 9.");
+        EXPECT_THAT(requests[1].system[1].text, HasSubstr("for a member\n\nThe studio opens at 9."));
+        EXPECT_THAT(requests[1].system[1].text, Not(HasSubstr("You are the helpdesk")));
+    });
+}
+
 }  // namespace
 }  // namespace Assistant

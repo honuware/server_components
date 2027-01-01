@@ -331,6 +331,14 @@ TEST(PlatformRequestToolTest, NeitherVisitorsNorMembersGetAnythingMore) {
     });
 }
 
+TEST(PlatformRequestToolTest, TheTextEveryStudioSharesIsTheAppsOwn) {
+    AssistantParts parts = SiteParts();
+    auto context = std::make_shared<Assistant::Test::SiteContext>();
+    context->shared = "For every ";
+    parts.context = context;
+    EXPECT_EQ(WithPlatformRequests(parts).context->SharedText(Assistant::Tier::Admin, {}), "For every admin");
+}
+
 TEST(PlatformRequestToolTest, PartsThatAreMissingAreLeftForInstallAssistantToRefuse) {
     AssistantParts parts = SiteParts();
     parts.context = nullptr;

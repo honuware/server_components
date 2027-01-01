@@ -32,6 +32,8 @@ public:
     struct Prompt {
         std::string rules;
         std::string knowledge;
+        // AssistantContextProvider::SharedText, for visitors.
+        std::string shared;
     };
     using MakePrompt = std::function<Prompt(const AssistantContextProvider::Studio&)>;
 

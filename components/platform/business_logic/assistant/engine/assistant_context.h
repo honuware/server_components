@@ -54,6 +54,13 @@ public:
     // permissions shares it (and its cache), so nothing about the person goes
     // in it.
     virtual std::string KnowledgeText(const Studio& studio, const AssistantPerson& person) = 0;
+    // What is the same for everybody of a group at every studio on the server, when
+    // the application gives its instructions in two parts: KnowledgeText then has
+    // only the studio's own facts. It goes before every other system block and is
+    // cached by itself, so the studios share it. It gets neither the studio nor the
+    // person, as nothing of theirs goes in it: name a studio here and the cache
+    // isn't shared. Empty, as it is unless overridden: one part, as before.
+    virtual std::string SharedText(Tier, const std::set<std::string>& /*permissions*/) { return ""; }
     // What stays true about the person for a conversation: membership, waiver,
     // suspension. The platform adds their first name and tier.
     virtual std::string PersonFacts(const Studio& studio, const AssistantPerson& person) = 0;

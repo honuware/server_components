@@ -2,6 +2,7 @@
 
 #include <cstddef>
 #include <functional>
+#include <map>
 #include <set>
 #include <string>
 #include <string_view>
@@ -78,6 +79,16 @@ struct ToolLoading {
     // set of this many or fewer defers none, a marked one included. 0 is no size
     // at all: then only tools marked `deferred` are.
     size_t deferOver = 0;
+
+    // For a studio that has assistant_pick_tools on (assistant_tool_picker.h), the
+    // two above but alwaysLoaded don't count, and these do:
+    // Each tool's area, by name: what people do there ("schedules"), with the tools
+    // that one job uses together in one area, as an area is loaded whole. A tool
+    // without an area is always loaded.
+    std::map<std::string, std::string> areas;
+    // Someone with this many tools or fewer gets them all loaded, and nothing is
+    // picked for them.
+    size_t pickOver = 0;
 };
 
 // Schemas for tool inputs. No lengths or list sizes: the API doesn't enforce
@@ -110,9 +121,10 @@ public:
     // a tool that isn't put together right: a second one of the same name, no
     // function to run, a schema that allows fields it doesn't list, or the name
     // of Claude's own search tool. With `searchOffered` false (a source without
-    // tool search) nothing is deferred.
+    // tool search) nothing is deferred. `pick`: the server loads the areas a
+    // message needs, so all that have one go out deferred.
     ToolSet(std::vector<AssistantTool> tools, const std::set<std::string>& permissions,
-        const ToolLoading& loading = {}, bool searchOffered = true);
+        const ToolLoading& loading = {}, bool searchOffered = true, bool pick = false);
 
     // nullptr when the person has no such tool.
     const AssistantTool* Find(std::string_view name) const;
@@ -125,6 +137,11 @@ public:
     // Whether the person's tool `name` goes out deferred.
     bool IsDeferred(std::string_view name) const { return deferred_.count(std::string(name)) > 0; }
     size_t DeferredCount() const { return deferred_.size(); }
+    const std::set<std::string>& Deferred() const { return deferred_; }
+    // The area of the person's tool `name`; empty for none.
+    std::string AreaOf(std::string_view name) const;
+    // How long the definition of the person's tool `name` is in `tools`; 0 for none.
+    size_t DefinitionBytes(std::string_view name) const;
     // Tools would have been deferred, and every one is loaded only because the
     // source has no tool search.
     bool LoadedForLackOfSearch() const { return loadedForLackOfSearch_; }
@@ -134,6 +151,8 @@ private:
     std::string toolsJson_;
     std::string hash_;
     std::set<std::string> deferred_;
+    std::map<std::string, std::string, std::less<>> areas_;
+    std::map<std::string, size_t, std::less<>> definitionBytes_;
     bool loadedForLackOfSearch_ = false;
 };
 

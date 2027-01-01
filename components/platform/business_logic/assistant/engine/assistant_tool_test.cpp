@@ -158,6 +158,47 @@ TEST(AssistantToolTest, ASetOverTheSizeDefersAllButTheToolsTheAppKeepsLoaded) {
     EXPECT_THAT(all.ToolsJson(), StartsWith(R"([{"name":"tool_search_tool_bm25",)"));
 }
 
+TEST(AssistantToolTest, PickingDefersEveryToolThatHasAnArea) {
+    ToolLoading loading;
+    loading.alwaysLoaded = {"tool_0"};
+    loading.areas = {{"tool_0", "first"}, {"tool_1", "first"}, {"tool_2", "second"}, {"tool_3", ""},
+        {"not_a_tool", "second"}};
+    loading.pickOver = 4;
+    loading.deferOver = 1;
+    std::vector<AssistantTool> tools = ManyTools(5);
+    tools[4].deferred = true;  // no area, so the mark doesn't count either
+
+    const ToolSet set(tools, {}, loading, /*searchOffered=*/true, /*pick=*/true);
+    EXPECT_EQ(set.Deferred(), (std::set<std::string>{"tool_1", "tool_2"}));
+    EXPECT_THAT(set.ToolsJson(), StartsWith(R"([{"name":"tool_search_tool_bm25",)"));
+    EXPECT_EQ(set.AreaOf("tool_1"), "first");
+    EXPECT_EQ(set.AreaOf("tool_2"), "second");
+    EXPECT_EQ(set.AreaOf("tool_4"), "");
+    EXPECT_EQ(set.AreaOf("not_a_tool"), "") << "not one of the person's";
+
+    // With few tools all are loaded, whatever the size for deferring is.
+    loading.pickOver = 5;
+    const ToolSet few(tools, {}, loading, true, true);
+    EXPECT_EQ(few.DeferredCount(), 0u);
+    EXPECT_EQ(few.ToolsJson(), ToolSet(ManyTools(5), {}).ToolsJson());
+
+    // Without picking, areas change nothing.
+    ToolLoading plain;
+    plain.areas = loading.areas;
+    EXPECT_EQ(ToolSet(ManyTools(5), {}, plain).ToolsJson(), ToolSet(ManyTools(5), {}).ToolsJson());
+    // A source that can't do it gets them all, and the set says why.
+    loading.pickOver = 0;
+    const ToolSet lacking(tools, {}, loading, /*searchOffered=*/false, true);
+    EXPECT_TRUE(lacking.LoadedForLackOfSearch());
+    EXPECT_EQ(lacking.ToolsJson(), ToolSet(ManyTools(5), {}).ToolsJson());
+}
+
+TEST(AssistantToolTest, AToolsDefinitionIsAsLongAsItIsSent) {
+    const ToolSet set(ManyTools(2), {});
+    EXPECT_EQ(set.DefinitionBytes("tool_1"), AsAlways("tool_1").size());
+    EXPECT_EQ(set.DefinitionBytes("tool_2"), 0u);
+}
+
 TEST(AssistantToolTest, ASourceWithoutToolSearchGetsEveryToolLoaded) {
     ToolLoading loading;
     loading.deferOver = 2;

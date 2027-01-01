@@ -54,19 +54,18 @@ VisitorTurns::VisitorTurns(TurnRunner::Parts parts, MakePrompt makePrompt, int64
     : parts_(std::move(parts)), makePrompt_(std::move(makePrompt)), visitor_(VisitorAsPerson(visitorAskerId)) {
 }
 
-// Sent as the runner sends them (TurnRunner::Tools): it compares its own hash
-// with the one saved here, and takes a difference for changed tools.
+// Sent as the runner sends them: it compares its own hash with the one saved here,
+// and takes a difference for changed tools.
 ToolSet VisitorTurns::Tools(Transaction& transaction) const {
-    return ToolSet(
-        parts_.makeTools(transaction, visitor_, std::make_shared<PageState>()), visitor_.permissions,
-        parts_.toolLoading, parts_.claude->OffersToolSearch());
+    return TurnRunner::MakeToolSet(parts_, transaction, visitor_, std::make_shared<PageState>(),
+        LoadAssistantSettings(transaction, *parts_.secrets));
 }
 
 int64_t VisitorTurns::StartConversation(Transaction& transaction) {
     const AssistantContextProvider::Studio studio{transaction, parts_.database, *parts_.secrets};
     const ToolSet tools = Tools(transaction);
     const Prompt prompt = makePrompt_(studio);
-    const std::string systemJson = SystemJson({prompt.rules, prompt.knowledge});
+    const std::string systemJson = SystemJson({prompt.rules, prompt.knowledge}, prompt.shared);
     const std::string systemHash = Aws::Sha256Hex(systemJson);
     TableHelpers::AssistantPromptSnapshots(parts_.database)
         .SaveSnapshot(transaction, tools.Hash(), systemHash, tools.ToolsJson(), systemJson);

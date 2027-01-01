@@ -68,7 +68,8 @@ struct AssistantParts {
     // Which tools Claude always reads, and past how many of a person's tools the
     // rest are left for it to search for. As it is, nothing is deferred, and the
     // requests are what they were. A source without tool search gets every tool
-    // loaded whatever this says.
+    // loaded whatever this says. For studios with assistant_pick_tools on, it says
+    // which area each tool is in, and how many tools need no picking.
     Assistant::ToolLoading toolLoading;
 };
 

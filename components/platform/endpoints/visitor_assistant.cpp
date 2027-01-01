@@ -275,7 +275,8 @@ VisitorTurns MakeTurns(EndpointAuthHelper& helper, const crow::request& req, con
         [visitors = caller.visitors, studioName = caller.studioName](
             const AssistantContextProvider::Studio& studio) {
             return VisitorTurns::Prompt{VisitorRulesText(studioName, visitors->handOff),
-                visitors->parts.knowledge(studio)};
+                visitors->parts.knowledge(studio),
+                visitors->parts.sharedKnowledge ? visitors->parts.sharedKnowledge() : ""};
         },
         caller.askerId);
 }

@@ -1,6 +1,7 @@
 #pragma once
 
 #include <cstdint>
+#include <functional>
 #include <optional>
 #include <string>
 #include <string_view>
@@ -27,9 +28,14 @@ namespace Assistant {
 std::string RulesText(std::string_view studioName);
 
 // The blocks as one JSON text, to keep with the conversation, and back again. The
-// tools and all the blocks are cached together for an hour.
-std::string SystemJson(const std::vector<std::string>& blocks);
+// tools and all the blocks are cached together for an hour. `shared`
+// (AssistantContextProvider::SharedText) goes first, and is cached with the tools
+// for as long by itself too; empty leaves everything as it is without one.
+std::string SystemJson(const std::vector<std::string>& blocks, std::string_view shared = "");
 std::vector<Claude::SystemBlock> SystemBlocks(std::string_view systemJson);
+// What the model is told of the site, `blocks` but for the rules: the shared text
+// and the studio's own.
+std::string KnowledgeIn(const std::vector<Claude::SystemBlock>& blocks);
 
 // ---- The notice before the first message (5.3) ----
 
@@ -76,6 +82,10 @@ PageContext ReadPageContext(const Json::Value& json, const AssistantCatalogs& mi
 // Once, after the person's first words: who they are.
 std::string AboutPersonText(const AssistantPerson& person, std::string_view facts);
 
+// Parts of TurnNoticeText: the time at the studio, and the page the person is on.
+std::string NowText(int64_t nowUs, std::string_view timeZone);
+std::string PageText(const PageContext& page);
+
 inline constexpr size_t kLongestNoticeBytes = 8 * 1024;
 inline constexpr int64_t kFewMessagesLeft = 5;
 
@@ -110,14 +120,28 @@ std::vector<Claude::Message> MessagesFromRows(const KeyValueTableArray& rows);
 // about 2.75 bytes a token; this counts 2, so it's over rather than under.
 int64_t MostTokens(std::string_view text);
 
+// How many tokens this many bytes of a request most likely are, by the same
+// measure: for weighing much text at once, where counting over by a third would
+// leave out what fits.
+int64_t LikelyTokens(size_t bytes);
+
 // How many tokens a request with these rows would have in its prompt, at most:
 // what Claude counted for the last answer, that answer, and an estimate of what
 // was added since. 0 before the first answer, when nothing has been counted.
-int64_t NextPromptTokens(const KeyValueTableArray& rows);
+// `toolTokens`: what a tool takes that a row since then loads.
+int64_t NextPromptTokens(const KeyValueTableArray& rows,
+    const std::function<int64_t(const std::string& tool)>& toolTokens = {});
 
 // The names of the tools a message's content calls, in order. Claude's own
 // searches for tools aren't among them.
 std::vector<std::string> ToolsCalled(std::string_view contentJson);
+
+// A system message's content with the deferred tools `names` loaded from there on
+// (Claude::kToolChangesBeta). `contentJson`: what it has so far, "" for nothing.
+std::string WithTools(std::string_view contentJson, const std::vector<std::string>& names);
+
+// The names of the tools a message's content loads that way.
+std::vector<std::string> ToolsAdded(std::string_view contentJson);
 
 // The tool calls at the end of the conversation that have no result yet.
 std::vector<std::string> UnansweredToolUses(const KeyValueTableArray& rows);
