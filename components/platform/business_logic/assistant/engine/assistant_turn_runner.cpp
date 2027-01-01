@@ -209,6 +209,16 @@ ToolSet TurnRunner::MakeToolSet(const Parts& parts, Transaction& transaction, co
     return tools;
 }
 
+bool TurnRunner::IsFull(const Parts& parts, Transaction& transaction, int64_t conversationId,
+    const ToolSet& tools, const std::string& timeZone, const std::string& text, const PageContext& page) {
+    return NextPromptTokens(TableHelpers::AssistantMessages(parts.database)
+               .GetMessages(transaction, conversationId), ToolTokens(tools))
+        + MostTokens(UserContent({}, text))
+        + MostTokens(TextContent({TurnNoticeText(NowUs(transaction), timeZone, page, 0)}))
+        + kLookupRoomTokens
+        >= kPromptCeilingTokens;
+}
+
 void TurnRunner::LoadStudio(Transaction& transaction, Turn& turn) const {
     turn.settings = LoadAssistantSettings(transaction, *parts_.secrets);
     turn.studioName = parts_.context->StudioName(Studio(transaction));
@@ -361,15 +371,8 @@ TurnReply TurnRunner::AnswerMessage(
             turn.conversationId = conversationId;
             const bool open = Column(conversation, DbSchema::kAssistantConversationsStatus)
                 == DbSchema::kAssistantConversationsStatusOpen;
-            // Under its limit, but with no room for these words and for what the
-            // answer's lookups return.
             const bool full = open
-                && NextPromptTokens(TableHelpers::AssistantMessages(parts_.database)
-                       .GetMessages(transaction, conversationId), ToolTokens(turn.tools))
-                    + MostTokens(UserContent({}, text))
-                    + MostTokens(TextContent({TurnNoticeText(NowUs(transaction), turn.timeZone, page, 0)}))
-                    + kLookupRoomTokens
-                    >= kPromptCeilingTokens;
+                && IsFull(parts_, transaction, conversationId, turn.tools, turn.timeZone, text, page);
             if (!open || full
                 || Column(conversation, DbSchema::kAssistantConversationsToolsHash)
                     != turn.tools.Hash()) {

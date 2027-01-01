@@ -142,6 +142,11 @@ public:
     static ToolSet MakeToolSet(const Parts& parts, Transaction& transaction, const AssistantPerson& person,
         std::shared_ptr<PageState> page, const AssistantSettings& settings);
 
+    // Whether an open conversation, though under its limit, has no room left for these
+    // words and for what the answer's lookups return, so they need a new one.
+    static bool IsFull(const Parts& parts, Transaction& transaction, int64_t conversationId,
+        const ToolSet& tools, const std::string& timeZone, const std::string& text, const PageContext& page);
+
     // `deadline`: when the browser's request has to be answered.
     TurnRunner(Parts parts, AssistantPerson person, SteadyTime deadline);
 

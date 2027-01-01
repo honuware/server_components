@@ -103,6 +103,34 @@ TEST(AssistantVisitorConversationTest, ChangedToolsStartANewConversationWithTheV
     });
 }
 
+// Open, as its last answer stayed under the limit, but without room for another.
+TEST(AssistantVisitorConversationTest, AFullChatGoesOnInANewOneWithTheVisitorsRules) {
+    TestDatabaseUtil testDb;
+    testDb.RunInTransaction("VisitorFull", [&](Transaction& transaction) {
+        Visit visit(transaction, testDb);
+        const auto answer = [](int64_t promptTokens) {
+            return Assistant::Test::ResponseJson(
+                R"([{"type":"text","text":"Hello."}])", "end_turn", promptTokens);
+        };
+        const int64_t first = visit.Turns().StartConversation(transaction);
+        visit.claude->QueueResponse(answer(80'000));
+        visit.claude->QueueResponse(answer(89'000));
+        visit.Say(first);
+        EXPECT_FALSE(visit.Say(first).newConversation) << "there was room";
+        EXPECT_EQ(visit.Status(first), "open");
+
+        visit.claude->QueueText("Hello again.");
+        const TurnReply next = visit.Say(first);
+        EXPECT_EQ(next.text, "Hello again.");
+        EXPECT_TRUE(next.newConversation);
+        EXPECT_NE(next.conversationId, first);
+        EXPECT_EQ(visit.Status(first), "capped");
+        EXPECT_EQ(visit.Status(next.conversationId), "open");
+        EXPECT_EQ(visit.claude->GetRequests().back().system[0].text, "The rules.");
+        EXPECT_EQ(visit.claude->GetRequests().back().messages.size(), 2u);
+    });
+}
+
 TEST(AssistantVisitorConversationTest, AMessageThatCantBeSentStartsNothing) {
     TestDatabaseUtil testDb;
     testDb.RunInTransaction("VisitorLimitedStart", [&](Transaction& transaction) {

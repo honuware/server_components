@@ -99,19 +99,24 @@ TurnReply VisitorTurns::AnswerMessage(int64_t conversationId, const std::string&
         }
         const bool open = Column(conversation, DbSchema::kAssistantConversationsStatus)
             == DbSchema::kAssistantConversationsStatusOpen;
-        if (open && Column(conversation, DbSchema::kAssistantConversationsToolsHash)
-                == Tools(transaction).Hash()) {
+        const AssistantContextProvider::Studio studio{transaction, parts_.database, *parts_.secrets};
+        const ToolSet tools = Tools(transaction);
+        const bool full = open
+            && TurnRunner::IsFull(parts_, transaction, conversationId, tools,
+                parts_.context->StudioTimeZone(studio), text, page);
+        if (open && !full
+            && Column(conversation, DbSchema::kAssistantConversationsToolsHash) == tools.Hash()) {
             return;
         }
         // Not for a message that can't be sent: the runner turns it away.
-        const AssistantContextProvider::Studio studio{transaction, parts_.database, *parts_.secrets};
         const AssistantLimits limits(parts_.database,
             LoadAssistantSettings(transaction, *parts_.secrets),
             parts_.context->StudioTimeZone(studio), parts_.secrets);
         if (!limits.Check(transaction, Tier::Visitor, visitor_.id).Allowed()) return;
         if (open) {
-            conversations.SetStatus(
-                transaction, conversationId, DbSchema::kAssistantConversationsStatusEnded);
+            conversations.SetStatus(transaction, conversationId,
+                full ? DbSchema::kAssistantConversationsStatusCapped
+                     : DbSchema::kAssistantConversationsStatusEnded);
         }
         current = StartConversation(transaction);
     });
