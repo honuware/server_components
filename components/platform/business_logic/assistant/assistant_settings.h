@@ -41,6 +41,7 @@ struct AssistantSettings {
     bool shareFlagged = true;
     std::string userProfileId;
     bool secondLook = false;  // assistant_second_look.h
+    bool pickTools = false;   // assistant_tool_picker.h
     AllowanceSettings allowance;
 
     TierSettings& For(Tier tier) { return tiers[static_cast<std::size_t>(tier)]; }
@@ -64,9 +65,10 @@ struct AssistantSettings {
 // what keeps a studio's bill within its limit.
 std::string AssistantSettingProblem(std::string_view key, std::string_view value);
 
-// The same for those five, for the platform and for that route.
+// The same for those six, for the platform and for that route.
 //   the profile      empty, or up to 200 letters, digits, - and _
 //   the second look  "true" or "false"
+//   picking tools    "true" or "false"
 //   the allowance    0 to 1,000,000 messages
 //   the price        1 to 100,000 cents per 1,000
 //   the charge limit 0 to 100,000 cents
