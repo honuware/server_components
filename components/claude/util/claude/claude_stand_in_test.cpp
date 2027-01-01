@@ -110,8 +110,14 @@ TEST(ClaudeStandInTest, ScriptedPlaysBlocksResponsesAndFailures) {
 TEST(ClaudeStandInTest, ScriptedHasToolSearchUnlessToldOtherwise) {
     ScriptedClaude claude;
     EXPECT_TRUE(claude.OffersToolSearch());
+    EXPECT_TRUE(claude.OffersToolChanges());
+    claude.SetOffersToolChanges(false);
+    EXPECT_FALSE(claude.OffersToolChanges());
+    EXPECT_TRUE(claude.OffersToolSearch());
+    claude.SetOffersToolChanges(true);
     claude.SetOffersToolSearch(false);
     EXPECT_FALSE(claude.OffersToolSearch());
+    EXPECT_FALSE(claude.OffersToolChanges());
 }
 
 TEST(ClaudeStandInTest, ScriptedRefusesAResponseTheApiWouldNotSend) {
@@ -186,6 +192,41 @@ TEST(ClaudeStandInTest, RulesSearchForADeferredToolBeforeCallingItTheFirstTime) 
     EXPECT_EQ(third.toolCalls[0].name, "open");
     Continue(request, third, "{}");
     EXPECT_EQ(claude.Send(request).response.value().text, "Done.");
+}
+
+TEST(ClaudeStandInTest, RulesCallAToolASystemMessageLoadedWithoutASearch) {
+    RulesClaude claude(R"json({"rules": [
+      {"when": "open", "steps": [{"tool": "open", "input": {}}, {"text": "Done."}]}],
+    "otherwise": "Off topic."})json");
+    MessagesRequest request = Ask("open");
+    request.toolsJson =
+        R"([{"type":"tool_search_tool_bm25_20251119","name":"tool_search_tool_bm25"},)"
+        R"({"name":"open","description":"d","input_schema":{"type":"object"},"defer_loading":true}])";
+    const auto add = [&](const std::string& tool) {
+        request.messages.push_back({Role::System,
+            R"([{"type":"text","text":"Noon."},{"type":"tool_addition","tool":{"type":"tool_reference","name":")"
+                + tool + R"("}}])"});
+    };
+    add("another");
+    EXPECT_EQ(claude.Send(request).response.value().toolSearches, 1);
+    request.messages.pop_back();
+    add("open");
+    const Response reply = claude.Send(request).response.value();
+    EXPECT_EQ(reply.toolSearches, 0);
+    ASSERT_EQ(reply.toolCalls.size(), 1u);
+    EXPECT_EQ(reply.toolCalls[0].name, "open");
+}
+
+TEST(ClaudeStandInTest, RulesNameTheirToolsToARequestThatHasNone) {
+    RulesClaude claude(kRules);
+    MessagesRequest request = Ask("find yoga");
+    request.system = {{"Name the tools.", CacheLifetime::None}};
+    const Response names = claude.Send(request).response.value();
+    EXPECT_EQ(names.text, "find\nopen");
+    EXPECT_EQ(names.stopReason, StopReason::EndTurn);
+    EXPECT_TRUE(names.toolCalls.empty());
+    request.messages = Ask("hello").messages;
+    EXPECT_EQ(claude.Send(request).response.value().text, "Off topic.");
 }
 
 TEST(ClaudeStandInTest, RulesAnswerTheSameEveryRun) {

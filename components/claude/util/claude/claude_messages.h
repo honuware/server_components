@@ -49,6 +49,12 @@ enum class ToolChoice {
     None,  // no tool calls this time; the tools stay in the cached prefix
 };
 
+// Lets a system message of the conversation load a tool that the request defers,
+// with a block {"type":"tool_addition","tool":{"type":"tool_reference","name":...}}:
+// the request's `tools`, and so its cache and its thinking, stay as they were.
+// https://platform.claude.com/docs/en/build-with-claude/mid-conversation-system-messages
+inline constexpr const char* kToolChangesBeta = "mid-conversation-tool-changes-2026-07-01";
+
 struct MessagesRequest {
     int maxTokens = 2048;  // thinking counts toward it
     Effort effort = Effort::Low;
@@ -61,6 +67,9 @@ struct MessagesRequest {
     // Caches the conversation up to its last message for five minutes. CachePlace
     // says who places the breakpoint; the stored messages stay as they are.
     bool cacheConversation = false;
+    // Sends kToolChangesBeta, which a conversation with a tool_addition needs. Only
+    // for a client that OffersToolChanges.
+    bool toolChanges = false;
     // The end customer the request is for: the ID of their Anthropic user
     // profile, so a restriction can fall on them alone. Empty sends none.
     std::string userProfileId;

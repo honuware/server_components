@@ -601,6 +601,40 @@ TEST(ClaudeClientTest, ToolSearchIsOfferedEverywhereButBedrockRuntime) {
     EXPECT_TRUE(MakeClaudeClient(standIn, Http::Test::MakeTestHttpClient())->OffersToolSearch());
 }
 
+TEST(ClaudeClientTest, ToolChangesAreOfferedWhereToolSearchIs) {
+    const auto offers = [](Source source, BedrockService service) {
+        Bench bench(source);
+        bench.config.bedrockService = service;
+        return HttpClaudeClient(bench.config, bench.http, nullptr).OffersToolChanges();
+    };
+    EXPECT_TRUE(offers(Source::ClaudeApi, BedrockService::Runtime));
+    EXPECT_TRUE(offers(Source::ClaudePlatformAws, BedrockService::Runtime));
+    EXPECT_TRUE(offers(Source::Bedrock, BedrockService::Mantle));
+    EXPECT_FALSE(offers(Source::Bedrock, BedrockService::Runtime));
+}
+
+TEST(ClaudeClientTest, TheToolChangesBetaIsAskedForOnlyByARequestThatNeedsIt) {
+    Bench bench(Source::ClaudeApi);
+    bench.http->QueueResponse(200, kAnswer);
+    ASSERT_TRUE(bench.Send(Question()).Ok());
+    EXPECT_EQ(HeaderOf(bench.LastRequest(), "anthropic-beta"), "(none)");
+    const std::string body = bench.LastRequest().body;
+
+    MessagesRequest request = Question();
+    request.toolChanges = true;
+    bench.http->QueueResponse(200, kAnswer);
+    ASSERT_TRUE(bench.Send(request).Ok());
+    EXPECT_EQ(HeaderOf(bench.LastRequest(), "anthropic-beta"), "mid-conversation-tool-changes-2026-07-01");
+    EXPECT_EQ(bench.LastRequest().body, body) << "the header is all it changes";
+
+    // Signed with the rest where AWS checks a signature.
+    Bench aws(Source::ClaudePlatformAws);
+    aws.http->QueueResponse(200, kAnswer);
+    ASSERT_TRUE(aws.Send(request).Ok());
+    EXPECT_EQ(HeaderOf(aws.LastRequest(), "anthropic-beta"), "mid-conversation-tool-changes-2026-07-01");
+    EXPECT_NE(HeaderOf(aws.LastRequest(), "Authorization").find("anthropic-beta"), std::string::npos);
+}
+
 // Choosing the client.
 
 TEST(ClaudeClientTest, MakeClaudeClientFollowsTheSource) {

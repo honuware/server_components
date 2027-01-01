@@ -65,6 +65,10 @@ public:
     // (kToolSearchToolType). Where it may not, send every tool loaded.
     virtual bool OffersToolSearch() const { return true; }
 
+    // Whether a conversation may load a deferred tool later on (kToolChangesBeta).
+    // The sources that have the one have the other.
+    virtual bool OffersToolChanges() const { return OffersToolSearch(); }
+
 protected:
     ClaudeClient() = default;
     ClaudeClient(const ClaudeClient&) = delete;
@@ -106,7 +110,8 @@ public:
     // The Claude API, Claude Platform on AWS and Bedrock's bedrock-mantle are
     // documented to have tool search. On bedrock-runtime the documentation has it
     // for the InvokeModel API only, which isn't the address this client posts to
-    // there, so it's taken as not offered.
+    // there, so it's taken as not offered. Tool changes are documented for the same
+    // sources, and not for the InvokeModel API either.
     // https://platform.claude.com/docs/en/agents-and-tools/tool-use/tool-search-tool#availability
     bool OffersToolSearch() const override;
 
