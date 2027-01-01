@@ -336,7 +336,8 @@ TEST(PlatformRequestToolTest, TheTextEveryStudioSharesIsTheAppsOwn) {
     auto context = std::make_shared<Assistant::Test::SiteContext>();
     context->shared = "For every ";
     parts.context = context;
-    EXPECT_EQ(WithPlatformRequests(parts).context->SharedText(Assistant::Tier::Admin, {}), "For every admin");
+    EXPECT_EQ(WithPlatformRequests(parts).context->SharedText(Assistant::Tier::Admin, {"sell"}), "For every admin");
+    EXPECT_EQ(context->sharedPermissions, (std::set<std::string>{"sell"}));
 }
 
 TEST(PlatformRequestToolTest, PartsThatAreMissingAreLeftForInstallAssistantToRefuse) {

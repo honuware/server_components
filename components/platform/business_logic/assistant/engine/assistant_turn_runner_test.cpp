@@ -2480,6 +2480,32 @@ TEST(AssistantTurnRunnerTest, NobodyPicksAgainWhenTheModelCouldntUseWhatIsFound)
     });
 }
 
+// Written without tools, the answer is the turn's last: new ones would be no use to it.
+TEST(AssistantTurnRunnerTest, NobodyPicksAgainForAnAnswerWrittenWithoutTools) {
+    WithBench("PickAgainNoTools", [](TurnBench& bench) {
+        const auto say = [&](const std::string& beforeTheAnswer) {
+            TurnOnPicking(bench);
+            bench.claude->QueueText("things_find");
+            bench.claude->QueueResponse(beforeTheAnswer);
+            bench.claude->QueueText("I can't change mats.");
+            const size_t before = bench.claude->GetRequests().size();
+            EXPECT_EQ(bench.Say("Change the mat").text, "I can't change mats.");
+            EXPECT_EQ(bench.claude->GetRequests().size() - before, 3u) << "the pick and the model's two calls";
+            EXPECT_EQ(bench.LastRequest().toolChoice, Claude::ToolChoice::None);
+        };
+        // All the tool calls a turn has.
+        std::string calls;
+        for (int i = 0; i < kMostToolCalls; ++i) {
+            calls += (i > 0 ? "," : "") + ToolUse("t" + std::to_string(i), "things_find", R"({"text":"a"})");
+        }
+        say(ResponseJson("[" + calls + "]", "tool_use"));
+        // A prompt at its ceiling.
+        say(Call("full", "things_find", "a", kPromptCeilingTokens));
+        // An answer that came back empty, and was asked for once more.
+        say(kEmptyReply);
+    });
+}
+
 TEST(AssistantTurnRunnerTest, AnAnswerWrittenAgainIsStillLookedAtOnce) {
     WithBench("PickThenLook", [](TurnBench& bench) {
         TurnOnPicking(bench);
@@ -2575,6 +2601,15 @@ TEST(AssistantTurnRunnerTest, ToolsLoadedSinceTheLastAnswerCountTowardTheCeiling
         EXPECT_FALSE(bench.Say("Add a mat").newConversation);
         EXPECT_THAT(Loaded(bench.LastRequest()), ElementsAre("things_find"));
 
+        // Also before any answer has been counted: two fit, and then no third.
+        TurnOnPicking(bench);
+        for (const char* tool : {"things_find", "cart_add", "thing_change"}) {
+            bench.claude->QueueText(tool);
+            bench.claude->QueueFailure(Claude::Failure::Overloaded, 529);
+            EXPECT_FALSE(bench.Say(std::string("Use ") + tool).newConversation);
+        }
+        EXPECT_THAT(Loaded(bench.LastRequest()), ElementsAre("things_find", "cart_add"));
+
         // And a chat that is full with it starts again.
         loadWithoutAnswer(49'000);
         const int64_t full = bench.conversation;
@@ -2656,6 +2691,7 @@ TEST(AssistantTurnRunnerTest, WhatStudiosShareIsSentFirstAndIsPartOfWhatASecondL
         const auto requests = bench.claude->GetRequests();
         ASSERT_EQ(requests[0].system.size(), 3u);
         EXPECT_EQ(requests[0].system[0].text, "How every studio works, for a member");
+        EXPECT_EQ(bench.context->sharedPermissions, bench.person.permissions);
         EXPECT_EQ(requests[0].system[0].cache, Claude::CacheLifetime::OneHour);
         EXPECT_EQ(requests[0].system[1].text, RulesText("Test Studio"));
         EXPECT_EQ(requests[0].system[2].text, "The studio opens at 9.");
