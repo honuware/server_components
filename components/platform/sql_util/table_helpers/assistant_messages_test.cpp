@@ -104,5 +104,24 @@ TEST(AssistantMessagesTableTest, FeedbackIsSetWithItsNoteAndTakenBack) {
     });
 }
 
+TEST(AssistantMessagesTableTest, HiddenWordsAreGoneForThePersonAndKeptForTheModel) {
+    TestDatabaseUtil testDb;
+    testDb.RunInTransaction("MessagesHide", [&](Transaction& transaction) {
+        AssistantMessages messages(testDb.GetDatabaseHelper());
+        NewAssistantMessage message;
+        message.conversationId = AddConversation(transaction, testDb);
+        message.role = DbSchema::kAssistantMessagesRoleAssistant;
+        message.contentJson = "[ 1]";
+        message.displayText = "Hello";
+        const int64_t hidden = messages.AddMessage(transaction, message);
+        message.position = 1;
+        const int64_t other = messages.AddMessage(transaction, message);
+        messages.HideWords(transaction, hidden);
+        EXPECT_EQ(Column(messages.LookupMessage(transaction, hidden), DbSchema::kAssistantMessagesDisplayText), "");
+        EXPECT_EQ(Column(messages.LookupMessage(transaction, hidden), DbSchema::kAssistantMessagesContentJson), "[ 1]");
+        EXPECT_EQ(Column(messages.LookupMessage(transaction, other), DbSchema::kAssistantMessagesDisplayText), "Hello");
+    });
+}
+
 }  // namespace
 }  // namespace TableHelpers

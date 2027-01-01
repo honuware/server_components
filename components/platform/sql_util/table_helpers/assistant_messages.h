@@ -48,6 +48,10 @@ public:
     void SetFeedback(
         Transaction& transaction, int64_t id, std::string_view feedback, std::string_view note);
 
+    // Words the person won't be shown again, as others took their place. The model
+    // still gets what it wrote.
+    void HideWords(Transaction& transaction, int64_t id);
+
 private:
     DatabaseHelper databaseHelper_;
 };

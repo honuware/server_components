@@ -68,4 +68,11 @@ void AssistantMessages::SetFeedback(
         });
 }
 
+void AssistantMessages::HideWords(Transaction& transaction, int64_t id) {
+    DbCrud::UpdateRow(
+        transaction, databaseHelper_, DbSchema::kAssistantMessagesTable,
+        DbSchema::kAssistantMessagesId, StringFromInt(id),
+        { { std::string(DbSchema::kAssistantMessagesDisplayText), "" } });
+}
+
 }  // namespace TableHelpers

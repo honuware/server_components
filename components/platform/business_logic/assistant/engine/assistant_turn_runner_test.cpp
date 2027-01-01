@@ -1760,6 +1760,183 @@ TEST(ChatTroubleTest, AMessagePastALimitRecordsNothing) {
 
 // Tool search.
 
+// ---- The second look (7.7) ----
+
+void TurnOnSecondLook(TurnBench& bench) {
+    bench.secrets->AddSecretTest(Secrets::kAssistantSecondLook, "true");
+}
+
+// What the chat shows when it's loaded again: the words of the model's messages.
+std::string Shown(TurnBench& bench) {
+    std::string shown;
+    for (const KeyValueTable& row : TableHelpers::AssistantMessages(bench.db.GetDatabaseHelper())
+             .GetMessages(bench.txn, bench.conversation)) {
+        const std::string& text = row.at(std::string(DbSchema::kAssistantMessagesDisplayText));
+        if (row.at(std::string(DbSchema::kAssistantMessagesRole)) == "assistant" && !text.empty()) {
+            shown += "[" + text + "]";
+        }
+    }
+    return shown;
+}
+
+TEST(SecondLookTurnTest, ItIsOffUntilThePlatformTurnsItOn) {
+    WithBench("SecondLookOff", [](TurnBench& bench) {
+        bench.claude->QueueText("We open at 9.");
+        EXPECT_EQ(bench.Say("When?").text, "We open at 9.");
+        EXPECT_EQ(bench.claude->GetRequests().size(), 1u);
+    });
+}
+
+TEST(SecondLookTurnTest, AnAnswerThatHoldsIsShownAsItWas) {
+    WithBench("SecondLookHolds", [](TurnBench& bench) {
+        TurnOnSecondLook(bench);
+        bench.claude->QueueToolUse("t1", "things_find", R"({"text":"mat"})");
+        bench.claude->QueueText("One mat.");
+        bench.claude->QueueText("NONE");
+        EXPECT_EQ(bench.Say("Any mats?").text, "One mat.");
+        EXPECT_EQ(Shown(bench), "[One mat.]");
+        const Claude::MessagesRequest look = bench.LastRequest();
+        EXPECT_TRUE(look.toolsJson.empty());
+        ASSERT_EQ(look.messages.size(), 1u);
+        for (const char* part : {"Any mats?", "things_find", "It returned: ", "One mat."}) {
+            EXPECT_THAT(look.messages[0].contentJson, HasSubstr(part));
+        }
+        EXPECT_THAT(look.system.at(1).text, HasSubstr("The studio opens at 9."));
+        // The next turn's history doesn't have it.
+        bench.claude->QueueText("Bye.");
+        bench.claude->QueueText("NONE");
+        bench.Say("Bye");
+        const auto requests = bench.claude->GetRequests();
+        EXPECT_THAT(BodyStart(requests[3]), StartsWith(BodyStart(requests[1])));
+        EXPECT_THAT(BodyStart(requests[3]), Not(HasSubstr("NONE")));
+    });
+}
+
+TEST(SecondLookTurnTest, AnAnswerThatDoesntHoldIsWrittenAgainAndMayLookThingsUp) {
+    WithBench("SecondLookFinds", [](TurnBench& bench) {
+        TurnOnSecondLook(bench);
+        bench.claude->QueueText("There are no mats.");
+        bench.claude->QueueText("\"no mats\" | nobody looked | WRONG");
+        bench.claude->QueueToolUse("t1", "things_find", R"({"text":"mat"})");
+        bench.claude->QueueText("There is one mat.");
+        const TurnReply reply = bench.Say("Any mats?");
+        EXPECT_EQ(reply.text, "There is one mat.");
+        EXPECT_EQ(Shown(bench), "[There is one mat.]") << "also when the chat is loaded again";
+        EXPECT_THAT(bench.log->calls, ElementsAre("things_find mat"));
+        EXPECT_THAT(bench.Troubles(), IsEmpty());
+        const auto requests = bench.claude->GetRequests();
+        ASSERT_EQ(requests.size(), 4u) << "one second look in a turn";
+        EXPECT_THAT(requests[2].messages.back().contentJson, HasSubstr("nobody looked"));
+        EXPECT_THAT(BodyStart(requests[2]), StartsWith(BodyStart(requests[0])));
+    });
+}
+
+TEST(SecondLookTurnTest, WordsSaidWhileActingAreCheckedAndReplacedToo) {
+    WithBench("SecondLookSaid", [](TurnBench& bench) {
+        TurnOnSecondLook(bench);
+        bench.claude->QueueResponse(WordsBeside("t", "It costs 5 dollars.", {"cart_add"}));
+        bench.claude->QueueText("It's in your cart.");
+        bench.claude->QueueText("\"5 dollars\" | it's 6 | WRONG");
+        bench.claude->QueueText("It costs 6 dollars, and it's in your cart.");
+        const TurnReply reply = bench.Say("Book it");
+        EXPECT_EQ(reply.text, "It costs 6 dollars, and it's in your cart.");
+        EXPECT_EQ(reply.actions.size(), 1u);
+        EXPECT_EQ(Shown(bench), "[It costs 6 dollars, and it's in your cart.]");
+    });
+}
+
+TEST(SecondLookTurnTest, WordsThatDontHoldAreLeftOutBesideACard) {
+    WithBench("SecondLookCard", [](TurnBench& bench) {
+        TurnOnSecondLook(bench);
+        bench.claude->QueueResponse(WordsBeside("t", "Everyone gets an email.", {"thing_change"}));
+        bench.claude->QueueText("\"Everyone\" | the card says nobody | WRONG");
+        const TurnReply reply = bench.Say("Change a");
+        ASSERT_TRUE(reply.card);
+        EXPECT_EQ(reply.text, "");
+        EXPECT_NE(reply.messageId, 0);
+        EXPECT_EQ(Shown(bench), "");
+        EXPECT_THAT(bench.LastContent(), HasSubstr("Change a")) << "it was given the card";
+
+        // Confirmed, the turn goes on from what the model wrote.
+        bench.claude->QueueText("Done, it's changed.");
+        bench.claude->QueueText("NONE");
+        EXPECT_EQ(bench.Answer(reply.card->actionId, true).text, "Done, it's changed.");
+
+        bench.claude->QueueResponse(WordsBeside("u", "Nobody is emailed.", {"thing_change"}));
+        bench.claude->QueueText("NONE");
+        EXPECT_EQ(bench.Say("Change a").text, "Nobody is emailed.");
+    });
+}
+
+TEST(SecondLookTurnTest, ACardWithoutWordsIsntChecked) {
+    WithBench("SecondLookBareCard", [](TurnBench& bench) {
+        TurnOnSecondLook(bench);
+        bench.Card("a");
+        EXPECT_EQ(bench.claude->GetRequests().size(), 1u);
+    });
+}
+
+TEST(SecondLookTurnTest, TheAnswerStandsWhenTheLookFails) {
+    WithBench("SecondLookFails", [](TurnBench& bench) {
+        TurnOnSecondLook(bench);
+        bench.claude->QueueText("One mat.");
+        bench.claude->QueueFailure(Claude::Failure::Overloaded, 529);
+        EXPECT_EQ(bench.Say("Any mats?").text, "One mat.");
+        EXPECT_EQ(Shown(bench), "[One mat.]");
+    });
+}
+
+TEST(SecondLookTurnTest, TheFirstAnswerIsShownWhenThereIsNoOther) {
+    WithBench("SecondLookNoOther", [](TurnBench& bench) {
+        TurnOnSecondLook(bench);
+        const auto start = [&] {
+            bench.claude->QueueText("One mat.");
+            bench.claude->QueueText("\"One\" | it's two | WRONG");
+        };
+        start();
+        bench.claude->QueueFailure(Claude::Failure::Overloaded, 529);
+        const TurnReply failed = bench.Say("Any mats?");
+        EXPECT_EQ(failed.text, "One mat.");
+        EXPECT_EQ(Shown(bench), "[One mat.]");
+
+        start();
+        bench.claude->QueueResponse(ResponseJson("[]", "end_turn"));
+        EXPECT_EQ(bench.Say("And blocks?").text, "One mat.");
+
+        start();
+        bench.claude->QueueResponse(ResponseJson(R"([{"type":"text","text":"Well"}])", "max_tokens"));
+        EXPECT_EQ(bench.Say("And ropes?").text, "One mat.");
+        EXPECT_THAT(bench.Troubles(), IsEmpty()) << "the person got an answer";
+        bench.claude->QueueText("Hello.");
+        bench.claude->QueueText("NONE");
+        EXPECT_EQ(bench.Say("Hi").text, "Hello.");
+    });
+}
+
+TEST(SecondLookTurnTest, WithoutTimeToWriteItAgainNobodyLooks) {
+    WithBench("SecondLookLate", [](TurnBench& bench) {
+        TurnOnSecondLook(bench);
+        bench.onTool = [&] { bench.now += kLongestTurn - kLongestSecondLook - kTimeToPutRight; };
+        bench.claude->QueueToolUse("t1", "things_find", R"({"text":"mat"})");
+        bench.claude->QueueText("One mat.");
+        EXPECT_EQ(bench.Say("Any mats?").text, "One mat.");
+        EXPECT_EQ(bench.claude->GetRequests().size(), 2u);
+    });
+}
+
+TEST(SecondLookTurnTest, WhatItCostsIsCounted) {
+    WithBench("SecondLookCost", [](TurnBench& bench) {
+        bench.claude->QueueText("Hello.");
+        bench.Say("Hi");
+        const int64_t without = std::stoll(bench.Field(DbSchema::kAssistantConversationsCostMicros));
+        TurnOnSecondLook(bench);
+        bench.claude->QueueText("Hello.");
+        bench.claude->QueueText("NONE");
+        bench.Say("Hi there");
+        EXPECT_EQ(std::stoll(bench.Field(DbSchema::kAssistantConversationsCostMicros)), 3 * without);
+    });
+}
+
 TEST(AssistantTurnRunnerTest, WithNothingDeferredTheRequestsToolsAreWhatTheyAlwaysWere) {
     WithBench("TurnNothingDeferred", [](TurnBench& bench) {
         bench.claude->QueueText("Hello.");

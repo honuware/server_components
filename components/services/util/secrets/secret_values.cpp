@@ -254,6 +254,7 @@ void FillInAssistantSecrets(std::function<void(std::string_view, std::string_vie
     addSecret(kAssistantHouseRules, kAssistantHouseRulesValue);
     addSecret(kAssistantShareFlagged, kAssistantShareFlaggedValue);
     addSecret(kAssistantUserProfileId, kAssistantNoProfileValue);
+    addSecret(kAssistantSecondLook, kAssistantOffValue);
     addSecret(kAssistantIncludedMessages, kAssistantNoAllowanceValue);
     addSecret(kAssistantExtraMessagePriceCentsPerThousand, kAssistantExtraMessagePriceValue);
     addSecret(kAssistantExtraChargeLimitCents, kAssistantNoExtraChargeValue);

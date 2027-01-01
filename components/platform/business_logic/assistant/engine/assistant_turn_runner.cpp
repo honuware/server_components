@@ -7,6 +7,7 @@
 #include <utility>
 
 #include "business_logic/assistant/engine/assistant_same_question.h"
+#include "business_logic/assistant/engine/assistant_second_look.h"
 #include "business_logic/assistant/engine/assistant_text.h"
 #include "db_schema/assistant_tables.h"
 #include "sql_util/database_access/database_crud_helpers.h"
@@ -175,6 +176,10 @@ TurnRunner::TurnRunner(Parts parts, AssistantPerson person, SteadyTime deadline)
 
 AssistantContextProvider::Studio TurnRunner::Studio(Transaction& transaction) const {
     return {transaction, parts_.database, *parts_.secrets};
+}
+
+std::string TurnRunner::UserId() const {
+    return Aws::Sha256Hex("assistant-user:" + parts_.studioKey + ":" + StringFromInt(person_.id));
 }
 
 AssistantLimits TurnRunner::Limits(const Turn& turn) const {
@@ -526,14 +531,17 @@ void TurnRunner::TakeBackUnanswered(Transaction& transaction, const Turn& turn) 
     }
 }
 
-void TurnRunner::EndWith(Turn& turn, const std::string& text, const Claude::Response* response) {
+void TurnRunner::EndWith(Turn& turn, const std::string& words, const Claude::Response* response) {
+    const std::string& text = turn.held ? *turn.held : words;
+    if (turn.held) turn.troubles.resize(turn.troublesBefore);
     // The model was told that what it said is part of the reply, so it is here too.
-    turn.reply.text = Joined(turn.said, text);
-    const bool gotNothing = response == nullptr && turn.reply.actions.empty();
+    turn.reply.text = turn.held ? text : Joined(turn.said, text);
+    const bool gotNothing = response == nullptr && turn.reply.actions.empty() && !turn.held;
     if (gotNothing && turn.unanswered) {
         turn.reply.messagesLeft = turn.unanswered->messagesLeft + 1;
     }
     parts_.transactions->RunInTransaction([&](Transaction& transaction) {
+        if (turn.held) TakeBackSaid(transaction, turn);
         turn.reply.messageId = Add(transaction, turn, DbSchema::kAssistantMessagesRoleAssistant,
             TextContent({text}), text, response);
         if (response != nullptr) {
@@ -550,6 +558,69 @@ void TurnRunner::EndWith(Turn& turn, const std::string& text, const Claude::Resp
         }
         Finish(transaction, turn);
     });
+}
+
+void TurnRunner::TakeBackSaid(Transaction& transaction, Turn& turn) {
+    TableHelpers::AssistantMessages messages(parts_.database);
+    for (int64_t id : turn.saidMessageIds) messages.HideWords(transaction, id);
+    turn.said.clear();
+    turn.saidMessageId = 0;
+    turn.saidMessageIds.clear();
+}
+
+std::vector<std::string> TurnRunner::SecondLookFinds(Turn& turn, const std::string& answer,
+    std::vector<Claude::Message> unsent, const std::string& card) {
+    const auto start = parts_.steadyNow();
+    if (!turn.settings.secondLook || turn.held || IsBlank(answer)
+        || start + kLongestSecondLook + kTimeToPutRight >= deadline_) {
+        return {};
+    }
+    SecondLook look;
+    look.studioName = turn.studioName;
+    // The first block is the house rules, which are about how to write.
+    for (size_t i = 1; i < turn.system.size(); ++i) look.knowledge += turn.system[i].text;
+    for (const AssistantTool& tool : turn.tools.Tools()) look.toolNames.push_back(tool.name);
+    look.messages = turn.messages;
+    for (Claude::Message& message : unsent) look.messages.push_back(std::move(message));
+    look.card = card;
+    look.answer = answer;
+    Claude::MessagesRequest request = SecondLookRequest(look);
+    request.deadline = start + kLongestSecondLook;
+    request.userProfileId = turn.settings.userProfileId;
+    request.userId = UserId();
+    const Claude::SendResult sent = parts_.claude->Send(request);
+    if (!sent.Ok()) {
+        LogWarning() << "[assistant] event=second_look_failed failure=\"" << Claude::FailureText(sent.failure)
+                     << "\" conversation=" << turn.conversationId << "\n";
+        return {};
+    }
+    parts_.transactions->RunInTransaction([&](Transaction& transaction) {
+        RecordCall(transaction, turn, *sent.response,
+            Claude::CostMicros(sent.response->usage, parts_.prices));
+    });
+    std::vector<std::string> found;
+    if (sent.response->stopReason == Claude::StopReason::EndTurn) found = NotHeld(sent.response->text);
+    LogInfo() << "[assistant] event=second_look conversation=" << turn.conversationId
+              << " found=" << found.size() << " card=" << (card.empty() ? 0 : 1) << " ms="
+              << std::chrono::duration_cast<std::chrono::milliseconds>(parts_.steadyNow() - start).count()
+              << "\n";
+    return found;
+}
+
+void TurnRunner::PutRight(Turn& turn, const Claude::Response& response, const std::string& answer,
+    const std::vector<std::string>& notHeld) {
+    turn.held = answer;
+    turn.troublesBefore = turn.troubles.size();
+    parts_.transactions->RunInTransaction([&](Transaction& transaction) {
+        TakeBackSaid(transaction, turn);
+        Add(transaction, turn, DbSchema::kAssistantMessagesRoleAssistant,
+            IsBlank(response.text) ? TextContent({kDone}) : response.contentJson, "", &response);
+        Add(transaction, turn, DbSchema::kAssistantMessagesRoleUser,
+            UserContent({}, PutRightText(notHeld)), "");
+        RecordCall(transaction, turn, response, Claude::CostMicros(response.usage, parts_.prices));
+        LoadConversation(transaction, turn);
+    });
+    turn.lookedUpSince = false;
 }
 
 void TurnRunner::AskForWords(Turn& turn, const Claude::Response& response) {
@@ -574,9 +645,7 @@ void TurnRunner::AskForWords(Turn& turn, const Claude::Response& response) {
 
 void TurnRunner::Loop(Turn& turn) {
     int toolCalls = 0;
-    // The same for the same person each time, and nobody else can tell whose it is.
-    const std::string userId = Aws::Sha256Hex(
-        "assistant-user:" + parts_.studioKey + ":" + StringFromInt(person_.id));
+    const std::string userId = UserId();
     bool askedForWords = false;
     const auto outOfTime = [&] {
         turn.troubles.push_back(DbSchema::kAssistantTroubleOutOfTime);
@@ -591,10 +660,10 @@ void TurnRunner::Loop(Turn& turn) {
         const bool outOfRoom = turn.promptTokens >= kPromptCeilingTokens;
         const bool answerNow = outOfSteps || outOfRoom || askedForWords;
         // A second try for words goes without tools whatever is left.
-        if (outOfSteps && !askedForWords) {
+        if (outOfSteps && !askedForWords && !turn.held) {
             turn.troubles.push_back(DbSchema::kAssistantTroubleOutOfSteps);
         }
-        if (outOfRoom && !askedForWords) turn.troubles.push_back(DbSchema::kAssistantTroubleLostTools);
+        if (outOfRoom && !askedForWords && !turn.held) turn.troubles.push_back(DbSchema::kAssistantTroubleLostTools);
         const auto tooManySteps = [&](const Claude::Response& response) {
             // Unless its tools were taken away, which is why it stopped. A second try
             // for words at the ceiling never had any.
@@ -669,6 +738,7 @@ void TurnRunner::Loop(Turn& turn) {
             break;
         default:
             const bool blank = IsBlank(response.text);
+            if (blank && turn.held && turn.said.empty()) return EndWith(turn, *turn.held, &response);
             if (blank && (turn.said.empty() || turn.lookedUpSince)) {
                 if (!askedForWords) {
                     askedForWords = true;
@@ -683,7 +753,12 @@ void TurnRunner::Loop(Turn& turn) {
                     || turn.reply.cardStatus == DbSchema::kAssistantActionsStatusDone;
                 return EndWith(turn, didSomething ? kDidButNoWords : kNoWords, &response);
             }
-            turn.reply.text = Joined(turn.said, response.text);
+            const std::string answer = Joined(turn.said, response.text);
+            if (const std::vector<std::string> notHeld = SecondLookFinds(turn, answer); !notHeld.empty()) {
+                PutRight(turn, response, answer, notHeld);
+                continue;
+            }
+            turn.reply.text = answer;
             parts_.transactions->RunInTransaction([&](Transaction& transaction) {
                 // An empty answer can't be sent back, and what was said is stored already.
                 const int64_t messageId = Add(transaction, turn, DbSchema::kAssistantMessagesRoleAssistant,
@@ -705,11 +780,20 @@ void TurnRunner::Loop(Turn& turn) {
         const std::string note = !saidWhileActing ? ""
             : run.pageRefused                      ? std::string(kAlreadySaid) + kOneDidNothing
                                                    : kAlreadySaid;
+        // Beside a card the words can't be written again, as the card waits for its
+        // answer. Words that don't hold are left out, and the card says what it does.
+        bool leaveOutWords = false;
+        if (run.cardCall != nullptr) {
+            leaveOutWords = !SecondLookFinds(turn, Joined(turn.said, response.text),
+                {{Claude::Role::Assistant, response.contentJson},
+                    {Claude::Role::User, UserContent(run.results, "")}}, run.card.ToString()).empty();
+        }
         // The calls and their results together, so a server that stops in
         // between leaves nothing half said.
         parts_.transactions->RunInTransaction([&](Transaction& transaction) {
             const int64_t storedId = Add(transaction, turn, DbSchema::kAssistantMessagesRoleAssistant,
-                response.contentJson, shown, &response);
+                response.contentJson, leaveOutWords ? "" : shown, &response);
+            if (leaveOutWords) TakeBackSaid(transaction, turn);
             const int64_t messageId = again ? turn.saidMessageId : storedId;
             if (!run.results.empty()) {
                 Add(transaction, turn, DbSchema::kAssistantMessagesRoleUser,
@@ -729,8 +813,8 @@ void TurnRunner::Loop(Turn& turn) {
                     + std::stoll(Column(actions.GetAction(transaction, card.actionId),
                         DbSchema::kAssistantActionsCreatedUs));
                 turn.reply.card = std::move(card);
-                turn.reply.messageId = messageId;
-                turn.reply.text = Joined(turn.said, response.text);
+                turn.reply.messageId = leaveOutWords ? storedId : messageId;
+                turn.reply.text = leaveOutWords ? "" : Joined(turn.said, response.text);
                 if (turn.reply.conversationOver) {
                     TableHelpers::AssistantConversations(parts_.database).SetStatus(transaction,
                         turn.conversationId, DbSchema::kAssistantConversationsStatusCapped);
@@ -740,6 +824,7 @@ void TurnRunner::Loop(Turn& turn) {
                 if (saidWhileActing) {
                     turn.said = Joined(turn.said, response.text);
                     turn.saidMessageId = messageId;
+                    turn.saidMessageIds.push_back(messageId);
                     turn.lookedUpSince = false;
                 } else if (!run.onlyActed) {
                     turn.lookedUpSince = true;

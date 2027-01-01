@@ -279,6 +279,9 @@ inline constexpr std::string_view kAssistantShareFlagged = "assistant_share_flag
 // The studio's Anthropic user profile, sent with each of its requests. Empty:
 // none, which only a deployment's one studio may do.
 inline constexpr std::string_view kAssistantUserProfileId = "assistant_user_profile_id";
+// Whether an answer is checked against what the tools returned before the person
+// reads it, which costs a short model call more: "true" or "false".
+inline constexpr std::string_view kAssistantSecondLook = "assistant_second_look";
 // Messages a month the studio's plan includes. 0: no allowance, only the budget.
 inline constexpr std::string_view kAssistantIncludedMessages = "assistant_included_messages";
 // What 1,000 messages beyond those cost the studio, in US cents.

@@ -63,7 +63,7 @@ TEST(AssistantSettingsTest, EveryDefaultPassesItsOwnCheck) {
         ++(studio ? studios : platforms);
     });
     EXPECT_EQ(studios, 22);
-    EXPECT_EQ(platforms, 4);
+    EXPECT_EQ(platforms, 5);
 }
 
 TEST(AssistantSettingsTest, WhatThePlatformSetsIsReadAndASettingsPageCantSaveIt) {
@@ -72,6 +72,7 @@ TEST(AssistantSettingsTest, WhatThePlatformSetsIsReadAndASettingsPageCantSaveIt)
         auto secrets = Secrets::Test::MakeTestSecretsHelper();
         for (const auto& [key, value] : std::vector<std::pair<std::string_view, std::string_view>>{
                  { Secrets::kAssistantUserProfileId, "uprof_011CZkZCu8hGbp5mYRQgUmz9" },
+                 { Secrets::kAssistantSecondLook, "true" },
                  { Secrets::kAssistantIncludedMessages, "2000" },
                  { Secrets::kAssistantExtraMessagePriceCentsPerThousand, "500" },
                  { Secrets::kAssistantExtraChargeLimitCents, "2000" } }) {
@@ -81,6 +82,7 @@ TEST(AssistantSettingsTest, WhatThePlatformSetsIsReadAndASettingsPageCantSaveIt)
         }
 
         const AssistantSettings settings = LoadAssistantSettings(transaction, *secrets);
+        EXPECT_TRUE(settings.secondLook);
         EXPECT_EQ(settings.userProfileId, "uprof_011CZkZCu8hGbp5mYRQgUmz9");
         for (const AllowanceSettings& allowance :
              { settings.allowance, LoadAllowanceSettings(transaction, *secrets) }) {

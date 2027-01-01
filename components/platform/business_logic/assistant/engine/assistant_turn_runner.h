@@ -50,6 +50,10 @@ constexpr int64_t ReplyTokensFor(int64_t promptTokens) {
 // it starts a new conversation. The lookups of one answer have measured up to 4,800
 // tokens, which MostTokens, counting 2 bytes a token and not 2.75, makes 6,600.
 inline constexpr int64_t kLookupRoomTokens = 8'000;
+// A second look (assistant_second_look.h) starts only with both of these left of
+// the turn: the time it gets, and the time to write the answer again.
+inline constexpr std::chrono::seconds kLongestSecondLook{6};
+inline constexpr std::chrono::seconds kTimeToPutRight{5};
 inline constexpr int64_t kCardLifeUs = 10LL * 60 * 1'000'000;
 // The same question within this long of the last time is asked again because the
 // answer didn't do (kAssistantTroubleAskedAgain). Later, "What's on today?" is a
@@ -163,9 +167,15 @@ private:
         // refused. Words beside a lookup aren't the answer.
         std::string said;
         int64_t saidMessageId = 0;
+        std::vector<int64_t> saidMessageIds;  // all of them; the one above is the last
         // A lookup, or anything else that isn't only acting, came after `said`, so
         // what it found hasn't been answered yet.
         bool lookedUpSince = false;
+        // The answer a second look found fault with. The person gets it after all when
+        // the turn can't finish another, and what went wrong with that one isn't
+        // kept: `troublesBefore` is how many there were.
+        std::optional<std::string> held;
+        size_t troublesBefore = 0;
         // How the turn has gone wrong so far (kAssistantTrouble*), kept with the
         // conversation when it finishes.
         std::vector<std::string_view> troubles;
@@ -185,6 +195,8 @@ private:
     };
 
     AssistantContextProvider::Studio Studio(Transaction& transaction) const;
+    // The same for the same person each time, and nobody else can tell whose it is.
+    std::string UserId() const;
     AssistantLimits Limits(const Turn& turn) const;
     ToolSet Tools(Transaction& transaction, std::shared_ptr<PageState> page) const;
     void LoadStudio(Transaction& transaction, Turn& turn) const;
@@ -210,12 +222,23 @@ private:
     ToolsRun RunTools(Turn& turn, const Claude::Response& response, int& toolCalls);
     // Asks once more, without tools, a model that stopped without a word.
     void AskForWords(Turn& turn, const Claude::Response& response);
+    // What in `answer` doesn't hold, asked of the model in a request of its own, its
+    // cost recorded. Nothing when the setting is off, one was asked before in this
+    // turn, there's no time left for it, or it failed: then the answer stands.
+    // `unsent`: what the record has after the turn's own messages.
+    std::vector<std::string> SecondLookFinds(Turn& turn, const std::string& answer,
+        std::vector<Claude::Message> unsent = {}, const std::string& card = "");
+    // Keeps the answer back and tells the model what was found in it.
+    void PutRight(Turn& turn, const Claude::Response& response, const std::string& answer,
+        const std::vector<std::string>& notHeld);
+    // What was said while acting isn't shown again, as the answer took its place.
+    void TakeBackSaid(Transaction& transaction, Turn& turn);
     void RecordCall(Transaction& transaction, const Turn& turn, const Claude::Response& response,
         int64_t costMicros);
     // Ends the turn with words that aren't the model's, after any it said while
     // acting for the person. Without a `response` it failed: the message isn't
     // counted, whatever tools it ran, unless one gave the browser something to do.
-    void EndWith(Turn& turn, const std::string& text, const Claude::Response* response = nullptr);
+    void EndWith(Turn& turn, const std::string& words, const Claude::Response* response = nullptr);
     // The turn is over: what went wrong in it is kept, and the next may start.
     void Finish(Transaction& transaction, Turn& turn);
     void TakeBackUnanswered(Transaction& transaction, const Turn& turn);
