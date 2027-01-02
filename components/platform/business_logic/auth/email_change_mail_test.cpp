@@ -71,6 +71,23 @@ R"(<!DOCTYPE html>
 </html>
 )";
 
+constexpr std::string_view kExpectedAddressTakenBody =
+R"(<!DOCTYPE html>
+<html lang="en">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <title>Your Test Studio account has not changed</title>
+</head>
+<body>
+    <h1>Test Studio</h1>
+    <p>Hello,</p>
+    <p>Someone asked to move their Test Studio account to this email address, but it already has an account of its own. Nothing about your account has changed, and there is nothing you need to do.</p>
+    <p>If it was you, use a different address for the other account.</p>
+</body>
+</html>
+)";
+
 void ExpectCrLfOnly(const std::string& body) {
     // mailio rejects a bare \n.
     for (size_t i = 0; i < body.size(); ++i) {
@@ -90,6 +107,20 @@ TEST(EmailChangeMailTest, NoticeBodyMatchesTheTemplate) {
     EXPECT_EQ(GenerateEmailChangedNoticeBody(
                   "Alice", "alice@example.com", "alice.new@example.org", MakeBranding()),
               NormalizeCrLf(kExpectedNoticeBody));
+}
+
+TEST(EmailChangeMailTest, AddressTakenBodyMatchesTheTemplate) {
+    EXPECT_EQ(GenerateEmailChangeAddressTakenMailBody(MakeBranding()),
+              NormalizeCrLf(kExpectedAddressTakenBody));
+}
+
+TEST(EmailChangeMailTest, AddressTakenMailEscapesTheStudiosNameInItsBodyOnly) {
+    ::Mail::TenantBranding branding = MakeBranding();
+    branding.studioName = "Stretch & Co";
+    EXPECT_THAT(GenerateEmailChangeAddressTakenMailBody(branding),
+                HasSubstr("<h1>Stretch &amp; Co</h1>"));
+    EXPECT_EQ(GenerateEmailChangeAddressTakenMailSubject(branding),
+              "Your Stretch & Co account has not changed");
 }
 
 TEST(EmailChangeMailTest, TypedTextIsShownAsTypedInBothBodies) {
@@ -118,6 +149,8 @@ TEST(EmailChangeMailTest, BodiesUseCrLfLineEndings) {
 TEST(EmailChangeMailTest, SubjectsNameTheStudio) {
     EXPECT_EQ(GenerateEmailChangeConfirmMailSubject(MakeBranding()),
               "Confirm your new Test Studio email address");
+    EXPECT_EQ(GenerateEmailChangeAddressTakenMailSubject(MakeBranding()),
+              "Your Test Studio account has not changed");
     EXPECT_EQ(GenerateEmailChangedNoticeSubject(MakeBranding()),
               "Your Test Studio email address was changed");
 }

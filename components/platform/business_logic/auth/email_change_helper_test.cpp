@@ -32,6 +32,7 @@ namespace {
 using ::Mail::Test::MakeTestMailHelper;
 using ::Mail::Test::TestMailHelperPtr;
 using ::testing::HasSubstr;
+using ::testing::Not;
 using RequestOutcome = EmailChangeRequestOutcome;
 using ConfirmOutcome = EmailChangeConfirmOutcome;
 
@@ -161,19 +162,121 @@ TEST(EmailChangeHelperTest, TheAccountsOwnAddressInAnyCaseIsUnchangedAndAsksForN
     });
 }
 
-TEST(EmailChangeHelperTest, AnAddressAnotherAccountHasIsRefused) {
+// Any member could otherwise ask here who has an account.
+TEST(EmailChangeHelperTest, TheOwnerOfATakenAddressIsToldWithoutSayingWhoAsked) {
     TestDatabaseUtil testDb;
     testDb.RunInTransaction("EmailChangeTaken", [&](Transaction& tx) {
         auto secrets = MakeSecrets();
+        TableHelpers::People people(testDb.GetDatabaseHelper());
+        // Names of their own, so that either one in the mail would be seen.
         const int64_t personId = AddVerifiedPerson(tx, testDb, kOldEmail);
-        AddVerifiedPerson(tx, testDb, "bob@example.com");
+        people.UpdatePerson(tx, personId, {
+            { std::string(DbSchema::kPeopleFirstName), "Askerfirst" },
+            { std::string(DbSchema::kPeopleLastName), "Askerlast" } });
+        const int64_t ownerId = AddVerifiedPerson(tx, testDb, "bob@example.com");
+        people.UpdatePerson(tx, ownerId, {
+            { std::string(DbSchema::kPeopleFirstName), "Ownerfirst" },
+            { std::string(DbSchema::kPeopleLastName), "Ownerlast" } });
         TestMailHelperPtr mail = MakeTestMailHelper();
         EmailChangeHelper helper(testDb.GetDatabaseHelper());
 
         EXPECT_EQ(helper.RequestChange(tx, secrets, mail, personId, kPassword, "Bob@example.com"),
-                  RequestOutcome::AddressTaken);
+                  RequestOutcome::Mailed);
         ThreadPool::GetInstance().Shutdown();
-        EXPECT_TRUE(mail->GetMessages().empty());
+
+        ASSERT_EQ(mail->GetMessages().size(), 1u);
+        const ::Mail::MailMessage& message = mail->GetMessages()[0];
+        ASSERT_EQ(message.GetTo().size(), 1u);
+        EXPECT_EQ(message.GetTo()[0].address, "bob@example.com");
+        EXPECT_EQ(message.GetSubject(), "Your Test Studio account has not changed");
+        EXPECT_THAT(message.GetBodyHtml(), HasSubstr("Nothing about your account has changed"));
+        // The whole message as the mail server gets it, headers included.
+        const std::string sent = ::Mail::MailMessageText(message);
+        for (const char* hidden : {
+                 "Askerfirst", "Askerlast", "alice@example.com", "Ownerfirst", "Ownerlast",
+                 "secret=", "confirm-email-change" }) {
+            EXPECT_THAT(sent, Not(HasSubstr(hidden))) << hidden;
+            EXPECT_THAT(message.GetBodyHtml(), Not(HasSubstr(hidden))) << hidden;
+        }
+        EXPECT_EQ(EmailOf(tx, testDb, personId), std::string(kOldEmail));
+        EXPECT_EQ(EmailOf(tx, testDb, ownerId), "bob@example.com");
+    });
+}
+
+TEST(EmailChangeHelperTest, AnUnverifiedAccountsAddressIsTakenToo) {
+    TestDatabaseUtil testDb;
+    testDb.RunInTransaction("EmailChangeTakenUnverified", [&](Transaction& tx) {
+        auto secrets = MakeSecrets();
+        const int64_t personId = AddVerifiedPerson(tx, testDb, kOldEmail);
+        TableHelpers::People(testDb.GetDatabaseHelper())
+            .AddPerson(tx, "bob@example.com", "Bob", "Jones", "hash");
+        TestMailHelperPtr mail = MakeTestMailHelper();
+
+        EXPECT_EQ(EmailChangeHelper(testDb.GetDatabaseHelper()).RequestChange(
+                      tx, secrets, mail, personId, kPassword, "bob@example.com"),
+                  RequestOutcome::Mailed);
+        ThreadPool::GetInstance().Shutdown();
+
+        ASSERT_EQ(mail->GetMessages().size(), 1u);
+        EXPECT_EQ(mail->GetMessages()[0].GetSubject(),
+                  "Your Test Studio account has not changed");
+    });
+}
+
+// What is kept for a taken address looks like a free one's, replaces an earlier
+// link as a free one does, and can't be confirmed, even once the address is free.
+TEST(EmailChangeHelperTest, ARequestForATakenAddressLeavesNothingToConfirm) {
+    TestDatabaseUtil testDb;
+    testDb.RunInTransaction("EmailChangeTakenNoLink", [&](Transaction& tx) {
+        auto secrets = MakeSecrets();
+        const int64_t personId = AddVerifiedPerson(tx, testDb, kOldEmail);
+        AddVerifiedPerson(tx, testDb, "bob@example.com");
+        const std::string earlier = RequestAndReadSecret(tx, testDb, secrets, personId);
+        TestMailHelperPtr mail = MakeTestMailHelper();
+        EmailChangeHelper helper(testDb.GetDatabaseHelper());
+
+        EXPECT_EQ(helper.RequestChange(tx, secrets, mail, personId, kPassword, "bob@example.com"),
+                  RequestOutcome::Mailed);
+        ThreadPool::GetInstance().Shutdown();
+        EXPECT_EQ(helper.GetPendingEmail(tx, personId), "bob@example.com");
+        // The link's secret is in no mail, so nobody has it.
+        ASSERT_EQ(mail->GetMessages().size(), 1u);
+        EXPECT_THAT(mail->GetMessages()[0].GetBodyHtml(), Not(HasSubstr("secret")));
+
+        PersonHelper(testDb.GetDatabaseHelper()).DeletePerson(tx, "bob@example.com");
+        for (const std::string& secret : { earlier, std::string(), std::string("AAAA") }) {
+            EXPECT_EQ(Confirm(tx, testDb, secrets, secret, "bob@example.com").outcome,
+                      ConfirmOutcome::InvalidLink);
+        }
+        EXPECT_EQ(Confirm(tx, testDb, secrets, earlier).outcome, ConfirmOutcome::InvalidLink);
+        EXPECT_EQ(EmailOf(tx, testDb, personId), std::string(kOldEmail));
+    });
+}
+
+TEST(EmailChangeHelperTest, TheOwnerOfATakenAddressIsMailedNoMoreThanTheCap) {
+    TestDatabaseUtil testDb;
+    testDb.RunInTransaction("EmailChangeTakenCap", [&](Transaction& tx) {
+        auto secrets = MakeSecrets();
+        secrets->AddSecretTest(Secrets::kAuthEmailChangeMaxMailsPerAddressPerWindow, "2");
+        const int64_t aliceId = AddVerifiedPerson(tx, testDb, kOldEmail);
+        const int64_t carolId = AddVerifiedPerson(tx, testDb, "carol@example.com");
+        AddVerifiedPerson(tx, testDb, "bob@example.com");
+        TestMailHelperPtr mail = MakeTestMailHelper();
+        EmailChangeHelper helper(testDb.GetDatabaseHelper());
+
+        // Whoever asks, it is the one inbox.
+        for (const int64_t personId : { aliceId, carolId }) {
+            EXPECT_EQ(helper.RequestChange(
+                          tx, secrets, mail, personId, kPassword, "bob@example.com"),
+                      RequestOutcome::Mailed);
+        }
+        for (const int64_t personId : { aliceId, carolId }) {
+            EXPECT_EQ(helper.RequestChange(
+                          tx, secrets, mail, personId, kPassword, "bob@example.com"),
+                      RequestOutcome::TooManyMails);
+        }
+        ThreadPool::GetInstance().Shutdown();
+        EXPECT_EQ(mail->GetMessages().size(), 2u);
     });
 }
 
@@ -289,7 +392,7 @@ TEST(EmailChangeHelperTest, OnlyRequestsThatMailCountTowardsTheMailCaps) {
     TestDatabaseUtil testDb;
     testDb.RunInTransaction("EmailChangeMailCount", [&](Transaction& tx) {
         auto secrets = MakeSecrets();
-        secrets->AddSecretTest(Secrets::kAuthEmailChangeMaxMailsPerAccountPerWindow, "1");
+        secrets->AddSecretTest(Secrets::kAuthEmailChangeMaxMailsPerAccountPerWindow, "2");
         const int64_t personId = AddVerifiedPerson(tx, testDb, kOldEmail);
         AddVerifiedPerson(tx, testDb, "bob@example.com");
         TestMailHelperPtr mail = MakeTestMailHelper();
@@ -298,7 +401,7 @@ TEST(EmailChangeHelperTest, OnlyRequestsThatMailCountTowardsTheMailCaps) {
         EXPECT_EQ(helper.RequestChange(tx, secrets, mail, personId, "guess", kNewEmail),
                   RequestOutcome::WrongPassword);
         EXPECT_EQ(helper.RequestChange(tx, secrets, mail, personId, kPassword, "bob@example.com"),
-                  RequestOutcome::AddressTaken);
+                  RequestOutcome::Mailed) << "a taken address mails its owner, and counts";
         EXPECT_EQ(helper.RequestChange(tx, secrets, mail, personId, kPassword, "nonsense"),
                   RequestOutcome::InvalidAddress);
         EXPECT_EQ(helper.RequestChange(tx, secrets, mail, personId, kPassword, kNewEmail),
@@ -306,7 +409,7 @@ TEST(EmailChangeHelperTest, OnlyRequestsThatMailCountTowardsTheMailCaps) {
         EXPECT_EQ(helper.RequestChange(tx, secrets, mail, personId, kPassword, "other@example.org"),
                   RequestOutcome::TooManyMails);
         ThreadPool::GetInstance().Shutdown();
-        EXPECT_EQ(mail->GetMessages().size(), 1u);
+        EXPECT_EQ(mail->GetMessages().size(), 2u);
         EXPECT_EQ(helper.GetPendingEmail(tx, personId), std::string(kNewEmail))
             << "the refused request leaves the first link good";
     });

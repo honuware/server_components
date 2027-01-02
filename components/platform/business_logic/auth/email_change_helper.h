@@ -14,8 +14,10 @@ namespace Auth {
 
 // How RequestChange ended.
 enum class EmailChangeRequestOutcome {
-    // The confirmation link went to the new address. The account keeps its
-    // old one until the link is followed.
+    // A mail went to the new address, and the account keeps its old one. The
+    // mail is the confirmation link or, when another account has the address, a
+    // note to its owner. The caller isn't told which: nobody may learn here
+    // who has an account.
     Mailed,
     // The new address is the account's own (in any case): nothing to change,
     // and no password asked for, so a form that always sends the email with
@@ -29,13 +31,12 @@ enum class EmailChangeRequestOutcome {
     // Not an address we can mail, or a reserved one
     // (TableHelpers::IsReservedEmailAddress).
     InvalidAddress,
-    // Another account already has the address.
-    AddressTaken,
     // Over the limit on wrong current passwords: the password was not looked
     // at (LoginGate::CheckBeforeCurrentPassword).
     TooManyPasswordAttempts,
-    // The new address or the account has had its confirmation mails for now
-    // (LoginGate::CheckBeforeEmailChangeMail).
+    // The new address or the account has had its mails for now
+    // (LoginGate::CheckBeforeEmailChangeMail), whether or not another account
+    // has the address.
     TooManyMails,
 };
 
@@ -69,6 +70,10 @@ struct EmailChangeConfirmResult {
 //     verified person has no other), holding the new address. The stored
 //     hash is over the link's secret AND the new address, so a link can't be
 //     pointed at another address;
+//   - an address another account has gets the same answer, counts and pending
+//     row as a free one, or any member could ask here who has an account. Its
+//     owner is mailed a note instead of the link, and the link's secret is
+//     thrown away, so that row can never be confirmed;
 //   - a link lasts kLinkTtlHours and a new request replaces it. Wrong links
 //     are not counted: the confirmation endpoint is public, and a cap anyone
 //     could reach would let a stranger spend the member's link. The 32-byte
@@ -83,7 +88,7 @@ public:
     ~EmailChangeHelper() = default;
 
     // Asks to move the verified person `personId` to `newEmail`. On Mailed,
-    // the confirmation mail is QUEUED on the ThreadPool (the queued task
+    // the mail is QUEUED on the ThreadPool (the queued task
     // never touches the database, so the caller may still run SQL); a null
     // `mail` stores the link and sends nothing. Throws when the person isn't
     // a verified account.
@@ -91,7 +96,8 @@ public:
     // The password is limited by PersonHelper::CheckCurrentPassword, whose
     // count is shared with changing the password and apart from sign-in's; ""
     // for `clientIp` skips the per-IP count. A missing password is refused but
-    // is no guess, so it isn't counted. Each mail counts towards the caps on confirmation mails. The
+    // is no guess, so it isn't counted. Each mail, the note to an address's
+    // owner too, counts towards the caps on confirmation mails. The
     // counts are written in `transaction`: commit it whatever the outcome, and
     // before anything that could fail, or a mail or a guess goes uncounted.
     EmailChangeRequestOutcome RequestChange(
@@ -103,8 +109,9 @@ public:
         std::string_view newEmail,
         std::string_view clientIp = {});
 
-    // The address the person's pending change waits on, for the account page
-    // to show; "" when there is none (or it has expired).
+    // The address the person last asked to move to, for the account page to
+    // show; "" when there is none (or it has expired). An address another
+    // account has is shown as a free one is.
     std::string GetPendingEmail(Transaction& transaction, int64_t personId);
 
     // Follows a link: `email` is the account's address now, `newEmail` and

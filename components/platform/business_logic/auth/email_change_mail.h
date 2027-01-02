@@ -9,7 +9,7 @@
 namespace Auth {
 namespace Mail {
 
-// Security finding S3: the two mails of a change of email address. Brand-free
+// Security finding S3: the mails of a change of email address. Brand-free
 // like the other framework mails: the studio name and the site address come
 // from the app-supplied TenantBranding.
 struct EmailChangeMailData {
@@ -41,6 +41,15 @@ std::string GenerateEmailChangeConfirmMailSubject(
     const ::Mail::TenantBranding& branding);
 std::string GenerateEmailChangeConfirmMailBody(
     const EmailChangeMailData& data,
+    const ::Mail::TenantBranding& branding);
+
+// To the new address INSTEAD, when it already has an account: "Your {studio
+// name} account has not changed". EmailChangeHelper::RequestChange answers the
+// same whether or not it has one, so only its owner reads that it does. Like
+// account_exists_mail.h it has nothing of whoever asked, nor the owner's name.
+std::string GenerateEmailChangeAddressTakenMailSubject(
+    const ::Mail::TenantBranding& branding);
+std::string GenerateEmailChangeAddressTakenMailBody(
     const ::Mail::TenantBranding& branding);
 
 // To the OLD address once the change is made: "Your {studio name} email

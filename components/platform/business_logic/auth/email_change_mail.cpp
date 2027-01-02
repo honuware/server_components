@@ -11,6 +11,9 @@ namespace {
 constexpr std::string_view kConfirmSubjectTemplate =
     "Confirm your new {studio_name} email address";
 
+constexpr std::string_view kAddressTakenSubjectTemplate =
+    "Your {studio_name} account has not changed";
+
 constexpr std::string_view kNoticeSubjectTemplate =
     "Your {studio_name} email address was changed";
 
@@ -32,6 +35,23 @@ R"HTML(<!DOCTYPE html>
     <p><a href="{confirm_link}">Confirm your new email address</a></p>
     <p>This link expires in {ttl_hours} hours and works once. Until it is followed, the account keeps its old address.</p>
     <p>If you didn't ask for this, ignore this email. Nothing has changed.</p>
+</body>
+</html>
+)HTML";
+
+constexpr std::string_view kAddressTakenBodyTemplate =
+R"HTML(<!DOCTYPE html>
+<html lang="en">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <title>Your {studio_name} account has not changed</title>
+</head>
+<body>
+    <h1>{studio_name}</h1>
+    <p>Hello,</p>
+    <p>Someone asked to move their {studio_name} account to this email address, but it already has an account of its own. Nothing about your account has changed, and there is nothing you need to do.</p>
+    <p>If it was you, use a different address for the other account.</p>
 </body>
 </html>
 )HTML";
@@ -90,6 +110,20 @@ std::string GenerateEmailChangeConfirmMailBody(
         data.currentEmail, data.newEmail, data.secret);
     params["ttl_hours"] = std::to_string(data.ttlHours);
     return NormalizeCrLf(FormatHtml(kConfirmBodyTemplate, params));
+}
+
+std::string GenerateEmailChangeAddressTakenMailSubject(
+    const ::Mail::TenantBranding& branding) {
+    KeyValueTable params;
+    params["studio_name"] = branding.studioName;
+    return FormatString(kAddressTakenSubjectTemplate, params);
+}
+
+std::string GenerateEmailChangeAddressTakenMailBody(
+    const ::Mail::TenantBranding& branding) {
+    KeyValueTable params;
+    params["studio_name"] = branding.studioName;
+    return NormalizeCrLf(FormatHtml(kAddressTakenBodyTemplate, params));
 }
 
 std::string GenerateEmailChangedNoticeSubject(

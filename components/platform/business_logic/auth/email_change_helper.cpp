@@ -53,6 +53,44 @@ std::string LookupConfirmPath(
     return std::string(kDefaultConfirmPath);
 }
 
+// The confirmation link, to the new address.
+::Mail::MailMessage MakeConfirmMail(
+    Transaction& transaction,
+    const Secrets::SecretsHelperPtr& secrets,
+    const ::Mail::TenantBranding& branding,
+    const KeyValueTable& person,
+    const std::string& newEmail,
+    const std::string& secret) {
+    Mail::EmailChangeMailData data;
+    data.firstName = ReadColumn(person, DbSchema::kPeopleFirstName);
+    data.currentEmail = ReadColumn(person, DbSchema::kPeopleEmail);
+    data.newEmail = newEmail;
+    data.secret = secret;
+    data.confirmPath = LookupConfirmPath(transaction, secrets);
+    data.ttlHours = EmailChangeHelper::kLinkTtlHours;
+
+    ::Mail::MailMessage message(
+        ::Mail::LoadSenderAddress(*secrets, transaction),
+        ::Mail::MailAddress{
+            data.firstName + " " + ReadColumn(person, DbSchema::kPeopleLastName),
+            newEmail });
+    message.SetSubject(Mail::GenerateEmailChangeConfirmMailSubject(branding));
+    message.SetBodyHtml(Mail::GenerateEmailChangeConfirmMailBody(data, branding));
+    return message;
+}
+
+// The note to the owner of an address that has an account. No name with the
+// address: see email_change_mail.h.
+::Mail::MailMessage MakeAddressTakenMail(
+    const ::Mail::MailAddress& sender,
+    const ::Mail::TenantBranding& branding,
+    const std::string& ownerEmail) {
+    ::Mail::MailMessage message(sender, ::Mail::MailAddress{ "", ownerEmail });
+    message.SetSubject(Mail::GenerateEmailChangeAddressTakenMailSubject(branding));
+    message.SetBodyHtml(Mail::GenerateEmailChangeAddressTakenMailBody(branding));
+    return message;
+}
+
 // Sends on the ThreadPool: the SMTP round trip stays out of the response, and
 // the task never touches the database.
 void QueueMail(::Mail::MailHelperPtr mail, ::Mail::MailMessage message) {
@@ -176,9 +214,6 @@ EmailChangeRequestOutcome EmailChangeHelper::RequestChange(
     case PersonHelper::CurrentPasswordResult::TooManyAttempts:
         return EmailChangeRequestOutcome::TooManyPasswordAttempts;
     }
-    if (!people_.LookupPersonByEmail(transaction, wanted).empty()) {
-        return EmailChangeRequestOutcome::AddressTaken;
-    }
     LoginGate gate(databaseHelper_);
     if (gate.CheckBeforeEmailChangeMail(transaction, secrets, wanted, personId) !=
         LoginGateResult::Allow) {
@@ -200,24 +235,22 @@ EmailChangeRequestOutcome EmailChangeHelper::RequestChange(
         transaction, personId, wanted, HashLink(secret, wanted),
         nowUs + kLinkTtlHours * kHourUs);
 
-    Mail::EmailChangeMailData data;
-    data.firstName = ReadColumn(person, DbSchema::kPeopleFirstName);
-    data.currentEmail = currentEmail;
-    data.newEmail = wanted;
-    data.secret = secret;
-    data.confirmPath = LookupConfirmPath(transaction, secrets);
-    data.ttlHours = kLinkTtlHours;
-
+    // Only now is the address looked up, and nothing but the mail depends on
+    // the answer. The confirmation is written either way, so whatever fails or
+    // takes time does so for both kinds of address.
     const ::Mail::TenantBranding branding =
         ::Mail::LoadTenantBranding(*secrets, transaction);
-    ::Mail::MailMessage message(
-        ::Mail::LoadSenderAddress(*secrets, transaction),
-        ::Mail::MailAddress{
-            data.firstName + " " + ReadColumn(person, DbSchema::kPeopleLastName),
-            wanted });
-    message.SetSubject(Mail::GenerateEmailChangeConfirmMailSubject(branding));
-    message.SetBodyHtml(Mail::GenerateEmailChangeConfirmMailBody(data, branding));
-    QueueMail(mail, message);
+    const ::Mail::MailMessage confirmation = MakeConfirmMail(
+        transaction, secrets, branding, person, wanted, secret);
+    const KeyValueTable owner = people_.LookupPersonByEmail(transaction, wanted);
+    if (owner.empty()) {
+        QueueMail(mail, confirmation);
+    } else {
+        // `secret` goes no further, so nobody can confirm the row above, even
+        // if the address is free again by then.
+        QueueMail(mail, MakeAddressTakenMail(
+            confirmation.GetFrom(), branding, ReadColumn(owner, DbSchema::kPeopleEmail)));
+    }
     return EmailChangeRequestOutcome::Mailed;
 }
 
