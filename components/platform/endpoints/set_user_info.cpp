@@ -121,7 +121,8 @@ void SetUserInfo(
 
             // Security finding S3: a new address is never written here. With
             // the current password, a confirmation link goes to it, and the
-            // account keeps its old address until the link is followed. The
+            // account keeps its old address until the link is followed. An
+            // address another account has is answered the same. The
             // account's own address (as the account page always sends it) is
             // no change and needs no password. A refused change changes
             // nothing, the names included.
@@ -157,10 +158,6 @@ void SetUserInfo(
                         TableHelpers::IsReservedEmailAddress(newEmail)
                             ? std::string(Auth::kUnreachableEmailMessage)
                             : "That email address can't be used.");
-                    return;
-                case Auth::EmailChangeRequestOutcome::AddressTaken:
-                    resp = ErrorResponse::ValidationError(
-                        "Another account already uses that email address.");
                     return;
                 case Auth::EmailChangeRequestOutcome::TooManyPasswordAttempts:
                     resp = ErrorResponse::TooManyAttempts();
@@ -206,8 +203,8 @@ void SetUserInfo(
                     personId, clientIp, userAgent, /*detailJson=*/"");
             }
 
-            // email_change: "pending" when a confirmation link went to the
-            // new address, "none" otherwise.
+            // email_change: "pending" when a new address was asked for,
+            // "none" otherwise.
             resp = crow::response(200);
             resp.set_header("Content-Type", "application/json");
             resp.write(Json::Value(Json::JsonObject{

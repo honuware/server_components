@@ -1,6 +1,9 @@
 #include "set_user_info.h"
 
+#include <map>
 #include <regex>
+#include <string>
+#include <vector>
 
 #include <gtest/gtest.h>
 #include <gmock/gmock.h>
@@ -214,31 +217,6 @@ TEST(SetUserInfoTest, ANewEmailWithoutTheRightCurrentPasswordIsRefused) {
     Auth::ServerConfig::Shutdown();
 }
 
-TEST(SetUserInfoTest, AnEmailAnotherAccountHasIsRefused) {
-    Auth::ServerConfig::Shutdown();
-    Auth::ServerConfig::InitializeTestMode();
-
-    TestDatabaseUtil testDb;
-    testDb.RunInTransaction("SetUserInfoEmailTaken", [&](Transaction& transaction) {
-        EndpointTestHelper endpointHelper(transaction, testDb);
-        Auth::PersonHelper personHelper(testDb.GetDatabaseHelper());
-        personHelper.CreateFullyValidatedUser(
-            transaction, Auth::PersonInfo{ "taken@example.com", "Bob", "Jones" }, "pw");
-        Auth::PersonInfo info{ "info_user@example.com", "First", "Last" };
-        const int64_t personId = SignIn(transaction, testDb, endpointHelper, info, "MyPassword!");
-
-        crow::response resp = Post(endpointHelper, "/api/set_user_info", Json::JsonObject{
-            { "email", std::string("taken@example.com") },
-            { "current_password", std::string("MyPassword!") } });
-
-        EXPECT_EQ(resp.code, 400);
-        EXPECT_EQ(Lookup(transaction, testDb, personId).email, "info_user@example.com");
-        EXPECT_TRUE(endpointHelper.GetMailHelper()->GetMessages().empty());
-    });
-
-    Auth::ServerConfig::Shutdown();
-}
-
 // Asks to move the account to `newEmail`, renaming it "Renamed" with it.
 crow::response AskToMove(
     EndpointTestHelper& endpointHelper, const std::string& newEmail,
@@ -255,6 +233,115 @@ std::string TypeOf(const crow::response& resp) {
 }
 
 constexpr int64_t kHourUs = 3600LL * 1000000LL;
+
+// The whole of an answer: its status, every header and its body.
+std::string WholeAnswer(const crow::response& resp) {
+    std::multimap<std::string, std::string> headers(resp.headers.begin(), resp.headers.end());
+    std::string text = std::to_string(resp.code) + "\n";
+    for (const auto& [name, value] : headers) {
+        text += name + ": " + value + "\n";
+    }
+    return text + "\n" + resp.body;
+}
+
+// What a member sees who asks to move to each of `addresses` in turn, and the
+// account page's answer after each. With `taken`, every one of the addresses
+// has an account; without, none does.
+struct AskedAddresses {
+    std::vector<std::string> answers;
+    std::vector<int> codes;
+    std::vector<std::string> subjects;
+};
+
+AskedAddresses AskForEach(
+    const std::vector<std::string>& addresses, bool taken,
+    std::string_view capKey, const std::string& cap) {
+    AskedAddresses seen;
+    TestDatabaseUtil testDb;
+    testDb.RunInTransaction("SetUserInfoTakenOrFree", [&](Transaction& transaction) {
+        EndpointTestHelper endpointHelper(transaction, testDb);
+        endpointHelper.GetSecretsHelper()->AddSecret(transaction, capKey, cap);
+        Auth::PersonHelper personHelper(testDb.GetDatabaseHelper());
+        for (const std::string& address : addresses) {
+            if (taken && !personHelper.IsPerson(transaction, address)) {
+                personHelper.CreateFullyValidatedUser(
+                    transaction, Auth::PersonInfo{ address, "Bob", "Jones" }, "pw");
+            }
+        }
+        const int64_t personId = SignIn(transaction, testDb, endpointHelper,
+            Auth::PersonInfo{ "info_user@example.com", "First", "Last" }, "MyPassword!");
+
+        for (const std::string& address : addresses) {
+            const crow::response answer = AskToMove(endpointHelper, address, "MyPassword!");
+            seen.codes.push_back(answer.code);
+            seen.answers.push_back(WholeAnswer(answer));
+
+            crow::response page = Post(endpointHelper, "/api/get_user_info", Json::JsonObject{});
+            EXPECT_EQ(page.code, 200);
+            // These two belong to the run, not to the address.
+            Json::Value shown = Json::Value::FromText(page.body);
+            shown.GetChildren().erase("person_id");
+            shown.GetChildren().erase("created_at");
+            page.body = shown.ToString();
+            page.headers.erase("Content-Length");
+            seen.answers.push_back(WholeAnswer(page));
+        }
+        EXPECT_EQ(Lookup(transaction, testDb, personId).email, "info_user@example.com");
+        // The same rows are written for both, so the same work is done.
+        for (const char* sql : {
+                 "SELECT COUNT(*) FROM auth_events WHERE kind = 'email_change_requested'",
+                 "SELECT COUNT(*) FROM login_attempts WHERE kind = 'email_change'",
+                 "SELECT COUNT(*) FROM email_verifications WHERE new_email IS NOT NULL" }) {
+            seen.answers.push_back(transaction.RunSqlStatementReturningOneValue(sql));
+        }
+        for (const auto& message : endpointHelper.GetMailHelper()->GetMessages()) {
+            seen.subjects.push_back(message.GetSubject());
+        }
+    });
+    return seen;
+}
+
+// A member could otherwise find out here who has an account.
+TEST(SetUserInfoTest, AnAddressAnotherAccountHasIsAnsweredAsAFreeOneToTheAddressLimit) {
+    Auth::ServerConfig::Shutdown();
+    Auth::ServerConfig::InitializeTestMode();
+
+    const std::vector<std::string> addresses(4, "asked@example.com");
+    const AskedAddresses free = AskForEach(
+        addresses, false, Secrets::kAuthEmailChangeMaxMailsPerAddressPerWindow, "2");
+    const AskedAddresses taken = AskForEach(
+        addresses, true, Secrets::kAuthEmailChangeMaxMailsPerAddressPerWindow, "2");
+
+    EXPECT_EQ(free.codes, (std::vector<int>{ 200, 200, 429, 429 }));
+    EXPECT_EQ(taken.codes, free.codes);
+    EXPECT_EQ(taken.answers, free.answers);
+    // Only the mail differs, and only the address's owner reads that.
+    ASSERT_EQ(free.subjects.size(), 2u);
+    ASSERT_EQ(taken.subjects.size(), 2u);
+    EXPECT_NE(taken.subjects, free.subjects);
+
+    Auth::ServerConfig::Shutdown();
+}
+
+TEST(SetUserInfoTest, AskingAboutManyAddressesMeetsTheAccountLimitTakenOrFree) {
+    Auth::ServerConfig::Shutdown();
+    Auth::ServerConfig::InitializeTestMode();
+
+    const std::vector<std::string> addresses{
+        "one@example.com", "two@example.com", "three@example.com", "four@example.com" };
+    const AskedAddresses free = AskForEach(
+        addresses, false, Secrets::kAuthEmailChangeMaxMailsPerAccountPerWindow, "3");
+    const AskedAddresses taken = AskForEach(
+        addresses, true, Secrets::kAuthEmailChangeMaxMailsPerAccountPerWindow, "3");
+
+    EXPECT_EQ(free.codes, (std::vector<int>{ 200, 200, 200, 429 }));
+    EXPECT_EQ(taken.codes, free.codes);
+    EXPECT_EQ(taken.answers, free.answers);
+    EXPECT_EQ(free.subjects.size(), 3u);
+    EXPECT_EQ(taken.subjects.size(), 3u);
+
+    Auth::ServerConfig::Shutdown();
+}
 
 TEST(SetUserInfoTest, PastTheGuessLimitEvenTheRightPasswordIsRefused) {
     Auth::ServerConfig::Shutdown();
