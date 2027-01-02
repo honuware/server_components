@@ -12,6 +12,7 @@
 namespace TableHelpers {
 namespace {
 
+using ::testing::ElementsAre;
 using ::testing::UnorderedElementsAre;
 
 TEST(AdminNestedTablesTest, AddAndGetAdminNestedTablesBasic)
@@ -27,6 +28,28 @@ TEST(AdminNestedTablesTest, AddAndGetAdminNestedTablesBasic)
         EXPECT_THAT(
             adminNestedTables.GetAdminNestedTables(transaction),
             UnorderedElementsAre("table1", "table2"));
+        });
+}
+
+// Without an ORDER BY, Postgres gives the rows as they're stored: nearly always
+// as they were added, but now and then a row fills a gap an earlier test left.
+// So there are ten names, last one first: gaps can't put all ten in order.
+TEST(AdminNestedTablesTest, GetAdminNestedTablesComeInNameOrderHoweverTheyWereAdded)
+{
+    TestDatabaseUtil testDatabaseUtil;
+    testDatabaseUtil.RunInTransaction("GetAdminNestedTablesInNameOrder", [&](Transaction& transaction) {
+        DatabaseHelper databaseHelper = testDatabaseUtil.GetDatabaseHelper();
+
+        AdminNestedTables adminNestedTables(databaseHelper);
+        for (const char* name : { "table10", "table09", "table08", "table07", "table06",
+                                  "table05", "table04", "table03", "table02", "table01" }) {
+            adminNestedTables.AddAdminNestedTable(transaction, name);
+        }
+
+        EXPECT_THAT(
+            adminNestedTables.GetAdminNestedTables(transaction),
+            ElementsAre("table01", "table02", "table03", "table04", "table05",
+                        "table06", "table07", "table08", "table09", "table10"));
         });
 }
 

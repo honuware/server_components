@@ -47,6 +47,8 @@ StringArray AdminTopLevelTables::GetAdminTopLevelTables(Transaction& transaction
             transaction, DbSchema::kAdminTopLevelTablesTable);
     std::string sql = DbUtil::GenerateSelectStatementFromTableAndInfo(
         DbSchema::kAdminTopLevelTablesTable, databaseColumnInfoArray);
+    sql += " ORDER BY ";
+    sql += DbSchema::kAdminTopLevelTablesName;
     StringTable table = transaction.RunSqlStatementReturningStringTable(sql);
     StringArray names;
     for (const StringArray& row : table) {
