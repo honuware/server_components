@@ -100,7 +100,7 @@ namespace Endpoints {
   "display_templates": {},
   "fk_picker_preload_threshold": 50,
   "nested_tables": [],
-  "root_tables": ["people","orders"],
+  "root_tables": ["orders","people"],
   "tables": [
     {
       "columns": [

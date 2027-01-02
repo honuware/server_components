@@ -47,6 +47,8 @@ StringArray AdminNestedTables::GetAdminNestedTables(Transaction& transaction)
             transaction, DbSchema::kAdminNestedTablesTable);
     std::string sql = DbUtil::GenerateSelectStatementFromTableAndInfo(
         DbSchema::kAdminNestedTablesTable, databaseColumnInfoArray);
+    sql += " ORDER BY ";
+    sql += DbSchema::kAdminNestedTablesName;
     StringTable table = transaction.RunSqlStatementReturningStringTable(sql);
     StringArray names;
     for (const StringArray& row : table) {

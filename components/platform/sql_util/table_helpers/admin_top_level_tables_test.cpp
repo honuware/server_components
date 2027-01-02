@@ -12,6 +12,7 @@
 namespace TableHelpers {
 namespace {
 
+using ::testing::ElementsAre;
 using ::testing::UnorderedElementsAre;
 
 TEST(AdminTopLevelTablesTest, AddAdminTopLevelTablesAndGetAdminTopLevelTablesBasic)
@@ -27,6 +28,28 @@ TEST(AdminTopLevelTablesTest, AddAdminTopLevelTablesAndGetAdminTopLevelTablesBas
         EXPECT_THAT(
             adminTopLevelTables.GetAdminTopLevelTables(transaction), 
             UnorderedElementsAre("table1", "table2"));
+        });
+}
+
+// Without an ORDER BY, Postgres gives the rows as they're stored: nearly always
+// as they were added, but now and then a row fills a gap an earlier test left.
+// So there are ten names, last one first: gaps can't put all ten in order.
+TEST(AdminTopLevelTablesTest, GetAdminTopLevelTablesComeInNameOrderHoweverTheyWereAdded)
+{
+    TestDatabaseUtil testDatabaseUtil;
+    testDatabaseUtil.RunInTransaction("GetAdminTopLevelTablesInNameOrder", [&](Transaction& transaction) {
+        DatabaseHelper databaseHelper = testDatabaseUtil.GetDatabaseHelper();
+
+        AdminTopLevelTables adminTopLevelTables(databaseHelper);
+        for (const char* name : { "table10", "table09", "table08", "table07", "table06",
+                                  "table05", "table04", "table03", "table02", "table01" }) {
+            adminTopLevelTables.AddAdminTopLevelTable(transaction, name);
+        }
+
+        EXPECT_THAT(
+            adminTopLevelTables.GetAdminTopLevelTables(transaction),
+            ElementsAre("table01", "table02", "table03", "table04", "table05",
+                        "table06", "table07", "table08", "table09", "table10"));
         });
 }
 
